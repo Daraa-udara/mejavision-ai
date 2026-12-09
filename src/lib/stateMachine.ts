@@ -1,0 +1,289 @@
+// Pure, framework-free table state machine. Every input mode (CCTV upload,
+// demo footage, webcam, floor simulator) feeds observations through here, so
+// the four states and their timers mean the same thing everywhere.
+//
+//   AVAILABLE --(person dwell >= 1.5s, no tableware)--> WAITING
+//   WAITING   --(wait > SLA)---------------------------> URGENT
+//   WAITING/URGENT --(tableware/plate appears)---------> DINING   (logs SLA)
+//   WAITING/URGENT --(guests gone > grace)-------------> AVAILABLE (walk-away)
+//   DINING    --(guests gone > grace, tableware left)--> DIRTY
+//   DINING    --(guests gone > grace, table clear)-----> AVAILABLE
+//   DIRTY     --(tableware cleared)----------------------> AVAILABLE
+//   AVAILABLE --(tableware sits >= 2s, nobody seated)--> DIRTY
+
+import type {
+  FloorEventKind,
+  ManualEvent,
+  ROI,
+  TableObservation,
+  TableState,
+  TableStatus,
+  Zone,
+} from "./types";
+
+export interface SMConfig {
+  slaMs: number;
+  dwellMs: number;
+  graceMs: number;
+  /** Keep tableware "seen" this long after the last positive frame (round-robin zoom is sparse). */
+  tablewareHoldMs: number;
+  /** A person gap shorter than this does not break the dwell window (detector flicker). */
+  flickerMs: number;
+  /** Tableware must persist this long on an empty AVAILABLE table before it counts as DIRTY. */
+  strayTablewareMs: number;
+}
+
+export interface SMEvent {
+  kind: FloorEventKind;
+  waitMs?: number;
+  dirtyMs?: number;
+  slaMet?: boolean;
+  guests?: number;
+}
+
+export function defaultConfig(slaSeconds: number, dwellSeconds = 1.5, graceSeconds = 5): SMConfig {
+  return {
+    slaMs: slaSeconds * 1000,
+    dwellMs: dwellSeconds * 1000,
+    graceMs: graceSeconds * 1000,
+    tablewareHoldMs: 2500,
+    flickerMs: 700,
+    strayTablewareMs: 2000,
+  };
+}
+
+export function createTable(
+  id: string,
+  name: string,
+  zone: Zone,
+  roi: ROI,
+  now: number,
+  seats = 4,
+): TableState {
+  return {
+    id,
+    name,
+    zone,
+    roi,
+    seats,
+    status: "AVAILABLE",
+    statusSince: now,
+    personSince: null,
+    personLastSeen: null,
+    tablewareSince: null,
+    tablewareLastSeen: null,
+    waitStart: null,
+    diningStart: null,
+    dirtySince: null,
+    guests: 0,
+    kitchenPriority: "normal",
+    voucher: null,
+    overrideUntil: null,
+    lastObs: null,
+  };
+}
+
+function enter(t: TableState, status: TableStatus, now: number): TableState {
+  return { ...t, status, statusSince: now };
+}
+
+/** Advance one table by one observation. Pure: returns a new table + emitted events. */
+export function stepTable(
+  prev: TableState,
+  obs: TableObservation | null,
+  now: number,
+  cfg: SMConfig,
+): { table: TableState; events: SMEvent[] } {
+  const events: SMEvent[] = [];
+  let t: TableState = { ...prev, lastObs: obs ?? prev.lastObs };
+
+  // ---- 1. Evidence tracking -------------------------------------------------
+  if (obs) {
+    if (obs.personPresent) {
+      if (t.personSince === null) t.personSince = now;
+      t.personLastSeen = now;
+      if (obs.personCount > 0) t.guests = Math.max(t.guests, Math.min(obs.personCount, 12));
+    } else if (t.personLastSeen === null || now - t.personLastSeen > cfg.flickerMs) {
+      t.personSince = null;
+    }
+    if (obs.tablewarePresent) {
+      if (t.tablewareSince === null) t.tablewareSince = now;
+      t.tablewareLastSeen = now;
+    } else if (t.tablewareLastSeen === null || now - t.tablewareLastSeen > cfg.tablewareHoldMs) {
+      t.tablewareSince = null;
+    }
+  }
+
+  const overridden = t.overrideUntil !== null && now < t.overrideUntil;
+  const tablewareOn = t.tablewareLastSeen !== null && now - t.tablewareLastSeen <= cfg.tablewareHoldMs;
+  const personNow = t.personLastSeen !== null && now - t.personLastSeen <= cfg.flickerMs;
+  // Dwell = span of continuous evidence, and the person must still be here now.
+  const dwellOk =
+    personNow && t.personSince !== null && t.personLastSeen !== null && t.personLastSeen - t.personSince >= cfg.dwellMs;
+  const personGone = t.personLastSeen === null || now - t.personLastSeen > cfg.graceMs;
+  const strayTableware = t.tablewareSince !== null && now - t.tablewareSince >= cfg.strayTablewareMs;
+
+  // ---- 2. Time-based escalation (runs even under override) -----------------
+  if (t.status === "WAITING" && t.waitStart !== null && now - t.waitStart > cfg.slaMs) {
+    t = enter(t, "URGENT", now);
+    events.push({ kind: "SLA_ESCALATED", waitMs: now - t.waitStart! });
+  }
+
+  if (overridden) return { table: t, events };
+
+  // ---- 3. Observation-driven transitions ----------------------------------
+  switch (t.status) {
+    case "AVAILABLE": {
+      if (dwellOk) {
+        const guests = Math.max(1, t.guests || obs?.personCount || 1);
+        if (tablewareOn) {
+          // Already eating when first observed (e.g. zones locked mid-service).
+          // The wait was never seen, so it is not credited to SLA compliance.
+          t = { ...enter(t, "DINING", now), waitStart: null, diningStart: now, guests };
+          events.push({ kind: "SEATED", guests });
+        } else {
+          t = { ...enter(t, "WAITING", now), waitStart: now, diningStart: null, guests };
+          events.push({ kind: "SEATED", guests });
+        }
+      } else if (!personNow && strayTableware) {
+        t = { ...enter(t, "DIRTY", now), dirtySince: now };
+      }
+      break;
+    }
+    case "WAITING":
+    case "URGENT": {
+      if (tablewareOn) {
+        const waitMs = now - (t.waitStart ?? now);
+        t = { ...enter(t, "DINING", now), diningStart: now };
+        events.push({ kind: "SERVED", waitMs, slaMet: waitMs <= cfg.slaMs });
+      } else if (personGone) {
+        const waitMs = now - (t.waitStart ?? now);
+        events.push({ kind: "WALKAWAY", waitMs, guests: t.guests });
+        t = resetToAvailable(t, now);
+      }
+      break;
+    }
+    case "DINING": {
+      if (personGone) {
+        events.push({ kind: "LEFT", guests: t.guests });
+        if (tablewareOn) {
+          t = { ...enter(t, "DIRTY", now), dirtySince: now, personSince: null };
+        } else {
+          events.push({ kind: "CLEANED", dirtyMs: 0 });
+          t = resetToAvailable(t, now);
+        }
+      }
+      break;
+    }
+    case "DIRTY": {
+      // Tableware cleared = table reset, even if the next party is already sitting
+      // down; the dwell filter then decides whether they start a WAITING timer.
+      if (!tablewareOn) {
+        events.push({ kind: "CLEANED", dirtyMs: now - (t.dirtySince ?? now) });
+        t = resetToAvailable(t, now);
+      }
+      break;
+    }
+  }
+
+  return { table: t, events };
+}
+
+function resetToAvailable(t: TableState, now: number): TableState {
+  return {
+    ...enter(t, "AVAILABLE", now),
+    waitStart: null,
+    diningStart: null,
+    dirtySince: null,
+    guests: 0,
+    voucher: null,
+    kitchenPriority: "normal",
+    personSince: null,
+  };
+}
+
+/**
+ * Apply a human action (floor-plan click or staff task completion). The
+ * override window stops lagging CV evidence from immediately undoing it.
+ */
+export function applyManualEvent(
+  prev: TableState,
+  kind: ManualEvent,
+  now: number,
+  cfg: SMConfig,
+  overrideMs = 4000,
+): { table: TableState; events: SMEvent[] } {
+  const events: SMEvent[] = [];
+  let t: TableState = { ...prev, overrideUntil: now + overrideMs };
+  switch (kind) {
+    case "seat": {
+      if (t.status !== "AVAILABLE") break;
+      const guests = t.guests || 2 + Math.floor(Math.random() * 3);
+      t = {
+        ...enter(t, "WAITING", now),
+        waitStart: now,
+        guests,
+        personSince: now - cfg.dwellMs,
+        personLastSeen: now,
+        tablewareSince: null,
+        tablewareLastSeen: null,
+      };
+      events.push({ kind: "SEATED", guests });
+      break;
+    }
+    case "serve": {
+      if (t.status !== "WAITING" && t.status !== "URGENT") break;
+      const waitMs = now - (t.waitStart ?? now);
+      t = {
+        ...enter(t, "DINING", now),
+        diningStart: now,
+        tablewareSince: now,
+        tablewareLastSeen: now,
+        personLastSeen: now,
+      };
+      events.push({ kind: "SERVED", waitMs, slaMet: waitMs <= cfg.slaMs });
+      break;
+    }
+    case "leave": {
+      if (t.status !== "DINING") break;
+      events.push({ kind: "LEFT", guests: t.guests });
+      t = {
+        ...enter(t, "DIRTY", now),
+        dirtySince: now,
+        personSince: null,
+        personLastSeen: null,
+        tablewareSince: now,
+        tablewareLastSeen: now,
+      };
+      break;
+    }
+    case "clean": {
+      if (t.status !== "DIRTY") break;
+      events.push({ kind: "CLEANED", dirtyMs: now - (t.dirtySince ?? now) });
+      t = {
+        ...resetToAvailable(t, now),
+        overrideUntil: now + overrideMs,
+        tablewareSince: null,
+        tablewareLastSeen: null,
+        personLastSeen: null,
+      };
+      break;
+    }
+  }
+  return { table: t, events };
+}
+
+/** Elapsed ms of the timer that matters for this status. */
+export function activeTimerMs(t: TableState, now: number): number {
+  switch (t.status) {
+    case "WAITING":
+    case "URGENT":
+      return t.waitStart !== null ? now - t.waitStart : 0;
+    case "DINING":
+      return t.diningStart !== null ? now - t.diningStart : 0;
+    case "DIRTY":
+      return t.dirtySince !== null ? now - t.dirtySince : 0;
+    default:
+      return now - t.statusSince;
+  }
+}

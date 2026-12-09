@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --color-st-available: #10b981;
+  --color-st-waiting: #f59e0b;
+  --color-st-urgent: #f43f5e;
+  --color-st-dining: #06b6d4;
+  --color-st-dirty: #a855f7;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: #09090b;
+  color: #e4e4e7;
+}
+
+body {
+  font-feature-settings: "tnum" 1, "cv11" 1;
+  -webkit-font-smoothing: antialiased;
+}
+
+@utility panel {
+  @apply rounded-xl border border-zinc-800/80 bg-zinc-900/60 backdrop-blur-sm;
+}
+
+@utility panel-title {
+  @apply text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-400;
+}
+
+@utility btn {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40;
+}
+@utility btn-primary {
+  @apply btn bg-emerald-500 text-zinc-950 hover:bg-emerald-400;
+}
+@utility btn-ghost {
+  @apply btn border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800;
+}
+@utility btn-danger {
+  @apply btn border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20;
+}
+
+@utility chip {
+  @apply inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider;
+}
+
+@keyframes pulse-ring {
+  0% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55); }
+  100% { box-shadow: 0 0 0 10px rgba(244, 63, 94, 0); }
+}
+.urgent-pulse {
+  animation: pulse-ring 1.2s ease-out infinite;
+}
+
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.fade-up {
+  animation: fade-up 0.25s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .urgent-pulse, .fade-up { animation: none; }
+}
