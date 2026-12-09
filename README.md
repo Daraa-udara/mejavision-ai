@@ -13,15 +13,12 @@ npm run build        # production build
 
 No AI API key is needed: without one, `/api/agent` runs a deterministic local planner with the same tools, the same trace format and the same HITL gates. To use Claude, copy `.env.example` to `.env.local` and set `ANTHROPIC_API_KEY` (optional `AGENT_MODEL`, default `claude-opus-5-5`).
 
-### Google Sign-In Setup (Required for Dashboard Access)
+### Firebase Google Sign-In Setup (Dashboard Access)
 
-Protected operational routes (`/dashboard`, `/analytics`, `/staff`, and `POST /api/agent`) require signing in with a Google account at `/login`:
+Protected operational routes (`/dashboard`, `/analytics`, `/staff`, and `POST /api/agent`) authenticate users via **Firebase Authentication (Google Sign-In)** connected to Firebase project `mejavision-6d21b` (`src/lib/firebase.ts`), with server-side RS256 ID token verification via Google SecureToken JWKS:
 
-1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), create an **OAuth 2.0 Client ID** (Application type: *Web application*).
-2. Add your Authorized Redirect URI:
-   - Local dev: `http://localhost:3000/api/auth/google/callback`
-   - Production: `https://<your-domain>/api/auth/google/callback`
-3. Copy `.env.example` to `.env.local` and set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `AUTH_SECRET`.
+1. In [Firebase Console → Authentication → Sign-in method](https://console.firebase.google.com/project/mejavision-6d21b/authentication/providers), make sure the **Google** provider is **Enabled**.
+2. In **Firebase Console → Authentication → Settings → Authorized domains**, ensure both `localhost` and your deployed production domain (e.g., `your-site.netlify.app`, hostname only without `https://` or port) are listed.
 
 ## Pages
 

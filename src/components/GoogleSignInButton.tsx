@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
+import { useAuth } from "./AuthProvider";
 
 export function GoogleLogo({ className = "h-4 w-4" }: { className?: string }) {
   return (
@@ -31,15 +33,39 @@ export default function GoogleSignInButton({
   label = "Continue with Google",
   variant = "primary",
   className = "",
+  onError,
 }: {
   callbackUrl?: string;
   label?: string;
   variant?: "primary" | "outline";
   className?: string;
+  onError?: (code: string, message: string) => void;
 }) {
+  const { signInWithGoogle } = useAuth();
+  const router = useRouter();
   const [pending, setPending] = useState(false);
 
-  const href = `/api/auth/google?callbackUrl=${encodeURIComponent(callbackUrl)}`;
+  const handleClick = async () => {
+    if (pending) return;
+    setPending(true);
+    try {
+      const outcome = await signInWithGoogle(callbackUrl);
+      if (!outcome.ok && outcome.errorCode) {
+        if (onError) {
+          onError(outcome.errorCode, outcome.errorMessage || "Google sign-in failed.");
+        } else if (
+          outcome.errorCode !== "auth/popup-closed-by-user" &&
+          outcome.errorCode !== "auth/cancelled-popup-request"
+        ) {
+          router.push(
+            `/login?error=${encodeURIComponent(outcome.errorCode)}&callbackUrl=${encodeURIComponent(callbackUrl)}`,
+          );
+        }
+      }
+    } finally {
+      setPending(false);
+    }
+  };
 
   const styles =
     variant === "primary"
@@ -47,10 +73,11 @@ export default function GoogleSignInButton({
       : "bg-white text-zinc-900 hover:bg-zinc-50 border border-black/15 shadow-xs hover:border-black/25";
 
   return (
-    <a
-      href={href}
-      onClick={() => setPending(true)}
-      className={`inline-flex items-center justify-center gap-2.5 rounded-xl px-5 py-3 text-sm font-semibold transition-all active:scale-[0.98] ${styles} ${className}`}
+    <button
+      type="button"
+      disabled={pending}
+      onClick={handleClick}
+      className={`inline-flex cursor-pointer items-center justify-center gap-2.5 rounded-xl px-5 py-3 text-sm font-semibold transition-all active:scale-[0.98] disabled:cursor-wait disabled:opacity-75 ${styles} ${className}`}
     >
       {pending ? (
         <Loader2 className="h-4 w-4 animate-spin" />
@@ -59,7 +86,7 @@ export default function GoogleSignInButton({
           <GoogleLogo className="h-3.5 w-3.5" />
         </span>
       )}
-      <span>{pending ? "Redirecting to Google…" : label}</span>
-    </a>
+      <span>{pending ? "Signing in with Google…" : label}</span>
+    </button>
   );
 }

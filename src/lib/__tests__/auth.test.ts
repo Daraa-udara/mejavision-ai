@@ -5,6 +5,7 @@ import {
   sanitizeCallbackUrl,
   signOAuthState,
   signSession,
+  verifyFirebaseIdToken,
   verifyOAuthState,
   verifySession,
 } from "../auth";
@@ -70,4 +71,21 @@ test("readCookieFromHeader extracts named cookie safely", () => {
   assert.equal(readCookieFromHeader(header, "mejavision_session"), "abc.123=");
   assert.equal(readCookieFromHeader(header, "missing"), undefined);
   assert.equal(readCookieFromHeader(null, "mejavision_session"), undefined);
+});
+
+test("verifyFirebaseIdToken rejects malformed or wrong-audience JWTs without network", async () => {
+  assert.equal(await verifyFirebaseIdToken(undefined), null);
+  assert.equal(await verifyFirebaseIdToken("not-a-jwt"), null);
+
+  const b64 = (obj: unknown) =>
+    Buffer.from(JSON.stringify(obj)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const wrongAud = `${b64({ alg: "RS256", kid: "k1" })}.${b64({
+    aud: "wrong-project",
+    iss: "https://securetoken.google.com/wrong-project",
+    sub: "uid123",
+    iat: now - 10,
+    exp: now + 3600,
+  })}.fakesig`;
+  assert.equal(await verifyFirebaseIdToken(wrongAud, "mejavision-6d21b"), null);
 });

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import {
   AlertCircle,
@@ -10,43 +11,52 @@ import {
   Camera,
   Check,
   Copy,
-  KeyRound,
+  Flame,
   Lock,
   ShieldCheck,
   Smartphone,
 } from "lucide-react";
 import GoogleSignInButton from "./GoogleSignInButton";
+import { useAuth } from "./AuthProvider";
+import { FIREBASE_PROJECT_ID } from "@/lib/firebase";
 
-const ERROR_MESSAGES: Record<string, { title: string; body: string }> = {
-  access_denied: {
-    title: "Google sign-in was cancelled",
-    body: "You declined the Google sign-in prompt. Click Continue with Google whenever you are ready to try again.",
-  },
-  invalid_state: {
-    title: "Sign-in session expired",
-    body: "Your OAuth verification state expired or didn't match. Please start the Google sign-in again.",
-  },
-  token_exchange_failed: {
-    title: "Could not verify Google credentials",
-    body: "Google rejected the authorization exchange. Check that your GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and Authorized Redirect URI match.",
-  },
-  profile_fetch_failed: {
-    title: "Could not load Google profile",
-    body: "Signed in with Google, but fetching your basic profile failed. Please try again.",
-  },
-  profile_incomplete: {
-    title: "Incomplete Google profile",
-    body: "Google did not return an email address for this account. Please choose another Google account.",
-  },
-  not_configured: {
-    title: "Google OAuth environment variables required",
-    body: "Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env.local (or your host environment) to enable Google sign-in.",
-  },
-  oauth_failed: {
-    title: "Google sign-in failed",
-    body: "Something interrupted the Google OAuth flow. Please try again.",
-  },
-};
+function describeAuthError(
+  code: string,
+  hostname: string,
+): { title: string; body: string; showDomainHelp?: boolean; showProviderHelp?: boolean } {
+  switch (code) {
+    case "auth/popup-closed-by-user":
+    case "auth/cancelled-popup-request":
+    case "access_denied":
+      return {
+        title: "Google sign-in popup was closed",
+        body: "You closed the Google sign-in window before finishing. Click Continue with Google whenever you are ready.",
+      };
+    case "auth/unauthorized-domain":
+      return {
+        title: `Domain "${hostname}" is not authorized in Firebase`,
+        body: `Add "${hostname}" (hostname only, without http:// or port) in Firebase Console → Authentication → Settings → Authorized domains.`,
+        showDomainHelp: true,
+      };
+    case "auth/operation-not-allowed":
+    case "auth/configuration-not-found":
+      return {
+        title: "Enable Google Sign-In in Firebase Console",
+        body: `Open Firebase Console for project "${FIREBASE_PROJECT_ID}" → Authentication → Sign-in method → enable the Google provider and click Save.`,
+        showProviderHelp: true,
+      };
+    case "session_sync_failed":
+      return {
+        title: "Could not verify Firebase ID token",
+        body: "Google authentication succeeded, but verifying the session cookie on the server failed. Check your internet connection and try again.",
+      };
+    default:
+      return {
+        title: "Google sign-in could not be completed",
+        body: `Firebase returned "${code}". Please make sure Google Sign-In is enabled in your Firebase project and try again.`,
+      };
+  }
+}
 
 const WORKSPACE_MODULES = [
   {
@@ -74,27 +84,39 @@ const WORKSPACE_MODULES = [
 export default function LoginView({
   callbackUrl,
   errorCode,
-  googleConfigured,
 }: {
   callbackUrl: string;
   errorCode: string | null;
-  googleConfigured: boolean;
+  googleConfigured?: boolean;
 }) {
-  const [origin, setOrigin] = useState("http://localhost:3000");
+  const router = useRouter();
+  const { authenticated } = useAuth();
+  const [liveErrorCode, setLiveErrorCode] = useState<string | null>(errorCode);
+  const [hostname, setHostname] = useState("localhost");
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      setOrigin(window.location.origin);
+      setHostname(window.location.hostname);
     }
   }, []);
 
-  const redirectUri = `${origin}/api/auth/google/callback`;
-  const err = errorCode ? ERROR_MESSAGES[errorCode] ?? ERROR_MESSAGES.oauth_failed : null;
+  useEffect(() => {
+    setLiveErrorCode(errorCode);
+  }, [errorCode]);
 
-  const copyUri = async () => {
+  // If Firebase already has an active authenticated session (e.g. silent token refresh), forward directly
+  useEffect(() => {
+    if (authenticated) {
+      router.replace(callbackUrl);
+    }
+  }, [authenticated, callbackUrl, router]);
+
+  const err = liveErrorCode ? describeAuthError(liveErrorCode, hostname) : null;
+
+  const copyHostname = async () => {
     try {
-      await navigator.clipboard.writeText(redirectUri);
+      await navigator.clipboard.writeText(hostname);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -134,8 +156,8 @@ export default function LoginView({
             </h1>
             <p className="mt-3 max-w-xl text-sm leading-relaxed text-zinc-600 sm:text-[15px]">
               The 3D architectural tour is open to everyone. Live floor telemetry, Edge CV camera
-              inputs, AI Cashflow HITL approvals, and Staff dispatch require an authenticated Google
-              manager account.
+              inputs, AI Cashflow HITL approvals, and Staff dispatch require signing in with your
+              Google account via Firebase Authentication.
             </p>
           </div>
 
@@ -168,7 +190,7 @@ export default function LoginView({
           </div>
         </motion.div>
 
-        {/* Right column: Google Sign-In Card */}
+        {/* Right column: Firebase Google Sign-In Card */}
         <motion.div
           initial={{ opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
@@ -176,32 +198,63 @@ export default function LoginView({
           className="rounded-3xl border border-black/[0.09] bg-white p-6 shadow-[0_20px_60px_rgba(24,24,27,0.09)] sm:p-8"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-zinc-100 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-700">
-              <KeyRound className="h-3 w-3 text-[#EA580C]" />
-              Google OAuth 2.0
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-orange-500/20 bg-orange-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#EA580C]">
+              <Flame className="h-3 w-3 text-[#EA580C]" />
+              Firebase Auth · {FIREBASE_PROJECT_ID}
             </span>
-            <span className="font-mono text-[11px] text-zinc-400">
-              → {callbackUrl}
-            </span>
+            <span className="font-mono text-[11px] text-zinc-400">→ {callbackUrl}</span>
           </div>
 
           <h2 className="mt-4 font-display text-2xl font-bold tracking-tight text-zinc-950">
             Manager Sign In
           </h2>
           <p className="mt-1.5 text-sm text-zinc-600">
-            Authenticate with your Google account to enter the MejaVision AI dashboard.
+            Sign in with your Google account to enter the MejaVision AI dashboard.
           </p>
 
           {err && (
             <div
               role="alert"
-              className="mt-5 flex items-start gap-2.5 rounded-2xl border border-red-600/25 bg-red-50/90 p-3.5 text-xs text-red-800"
+              className="mt-5 rounded-2xl border border-red-600/25 bg-red-50/90 p-3.5 text-xs text-red-800"
             >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-              <div>
-                <div className="font-bold text-red-900">{err.title}</div>
-                <p className="mt-0.5 leading-relaxed">{err.body}</p>
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-red-900">{err.title}</div>
+                  <p className="mt-0.5 leading-relaxed">{err.body}</p>
+                </div>
               </div>
+
+              {err.showDomainHelp && (
+                <div className="mt-3 flex items-center gap-1.5 rounded-xl border border-red-600/20 bg-white px-2.5 py-1.5">
+                  <code className="flex-1 truncate font-mono text-[11px] text-zinc-800">
+                    {hostname}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={copyHostname}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-zinc-100 px-2 py-1 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-200"
+                  >
+                    {copied ? (
+                      <Check className="h-3 w-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copied ? "Copied" : "Copy domain"}
+                  </button>
+                </div>
+              )}
+
+              {err.showProviderHelp && (
+                <a
+                  href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2.5 inline-block font-semibold text-red-900 underline underline-offset-4"
+                >
+                  Open Firebase Auth Providers Console →
+                </a>
+              )}
             </div>
           )}
 
@@ -211,53 +264,16 @@ export default function LoginView({
               label="Continue with Google"
               variant="primary"
               className="w-full py-3.5 text-[15px]"
+              onError={(code) => setLiveErrorCode(code)}
             />
           </div>
-
-          {!googleConfigured && (
-            <div className="mt-5 rounded-2xl border border-amber-500/35 bg-amber-50/90 p-4 text-xs text-amber-950">
-              <div className="font-display font-bold text-amber-900">
-                Setup needed: Google OAuth credentials not detected
-              </div>
-              <p className="mt-1 leading-relaxed text-amber-800">
-                Create an OAuth 2.0 Web Client in Google Cloud Console and add these variables to{" "}
-                <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">
-                  .env.local
-                </code>
-                :
-              </p>
-              <pre className="mt-2.5 overflow-x-auto rounded-xl bg-[#18181B] p-3 font-mono text-[11px] leading-relaxed text-zinc-100">
-{`GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=your-client-secret
-AUTH_SECRET=any-random-32-character-secret`}
-              </pre>
-              <div className="mt-2.5">
-                <div className="text-[11px] font-semibold text-amber-900">
-                  Authorized Redirect URI to add in Google Cloud Console:
-                </div>
-                <div className="mt-1 flex items-center gap-1.5 rounded-xl border border-amber-600/20 bg-white px-2.5 py-1.5">
-                  <code className="flex-1 truncate font-mono text-[11px] text-zinc-800">
-                    {redirectUri}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={copyUri}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-zinc-100 px-2 py-1 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-200"
-                  >
-                    {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                    {copied ? "Copied" : "Copy"}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
 
           <div className="mt-6 space-y-2.5 border-t border-black/[0.07] pt-5 text-xs text-zinc-500">
             <div className="flex items-start gap-2">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
               <span>
-                Signed <code className="font-mono text-[11px] text-zinc-700">HttpOnly</code> session
-                cookie (HMAC-SHA256). We only read your name, email, and avatar via OpenID Connect.
+                Firebase RS256 ID Token verified server-side via Google SecureToken JWKS and stored
+                in an <code className="font-mono text-[11px] text-zinc-700">HttpOnly</code> cookie.
               </span>
             </div>
             <div className="flex items-start gap-2">

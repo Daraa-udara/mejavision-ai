@@ -1,13 +1,21 @@
 /**
- * Edge- & Node-compatible Google OAuth 2.0 session helpers.
- * Uses Web Crypto API (HMAC-SHA256) so middleware.ts (Edge Runtime),
- * Route Handlers (Node Runtime), and Server Components share one implementation.
+ * Edge- & Node-compatible authentication helpers supporting:
+ * 1. Firebase Authentication RS256 ID Tokens (verified via Web Crypto against Google's
+ *    official SecureToken public JWKS — works out of the box with zero server secrets).
+ * 2. Optional HMAC-SHA256 signed session cookies when AUTH_SECRET is set.
  */
 
 export const SESSION_COOKIE = "mejavision_session";
 export const OAUTH_STATE_COOKIE = "mejavision_oauth_state";
-export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days (HMAC session)
+export const FIREBASE_COOKIE_TTL_SECONDS = 60 * 58; // ~58 mins (refreshed by Firebase SDK)
 export const OAUTH_STATE_TTL_SECONDS = 60 * 10; // 10 minutes
+export const DEFAULT_FIREBASE_PROJECT_ID =
+  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() || "mejavision-6d21b";
+
+const FIREBASE_JWKS_URL =
+  "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+const CLOCK_SKEW_SECONDS = 300; // 5-minute tolerance for local/host clock drift
 
 export interface SessionUser {
   sub: string;
@@ -25,6 +33,29 @@ interface OAuthStatePayload {
   state: string;
   callbackUrl: string;
   exp: number;
+}
+
+interface FirebaseJwtHeader {
+  alg?: string;
+  kid?: string;
+  typ?: string;
+}
+
+interface FirebaseJwtPayload {
+  iss?: string;
+  aud?: string;
+  sub?: string;
+  user_id?: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+  iat?: number;
+  exp?: number;
+  auth_time?: number;
+}
+
+interface JwkKey extends JsonWebKey {
+  kid?: string;
 }
 
 const encoder = new TextEncoder();
@@ -53,14 +84,20 @@ function base64UrlToBytes(input: string): Uint8Array | null {
   }
 }
 
+export function isFirebaseConfigured(): boolean {
+  return Boolean(DEFAULT_FIREBASE_PROJECT_ID);
+}
+
 export function isGoogleAuthConfigured(): boolean {
-  return Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
+  return (
+    isFirebaseConfigured() ||
+    Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim())
+  );
 }
 
 /**
- * Resolves the HMAC secret used to sign session & OAuth state cookies.
- * Prefers AUTH_SECRET (or NEXTAUTH_SECRET), falling back to GOOGLE_CLIENT_SECRET
- * so Google OAuth works smoothly even if the user only sets the two Google vars.
+ * Resolves an optional HMAC secret if configured in the environment.
+ * Never falls back to a hardcoded secret in source code.
  */
 export function getAuthSecret(): string | null {
   const s =
@@ -68,9 +105,124 @@ export function getAuthSecret(): string | null {
     process.env.NEXTAUTH_SECRET?.trim() ||
     process.env.GOOGLE_CLIENT_SECRET?.trim() ||
     "";
-  return s.length >= 8 ? s : null;
+  return s.length >= 16 ? s : null;
 }
 
+// ---------------------------------------------------------------------------
+// Firebase RS256 ID Token Verification (Web Crypto + Cached Google JWKS)
+// ---------------------------------------------------------------------------
+let jwkCache: { keys: Map<string, CryptoKey>; expiresAt: number } | null = null;
+
+function parseMaxAgeSeconds(cacheControl: string | null): number {
+  if (!cacheControl) return 3600;
+  const match = /max-age=(\d+)/i.exec(cacheControl);
+  return match ? Math.max(300, Math.min(21600, Number(match[1]))) : 3600;
+}
+
+async function fetchFirebasePublicKeys(forceRefresh = false): Promise<Map<string, CryptoKey>> {
+  const nowMs = Date.now();
+  if (!forceRefresh && jwkCache && nowMs < jwkCache.expiresAt) {
+    return jwkCache.keys;
+  }
+
+  const res = await fetch(FIREBASE_JWKS_URL, { cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Firebase JWKS: HTTP ${res.status}`);
+  }
+  const ttlSec = parseMaxAgeSeconds(res.headers.get("cache-control"));
+  const data = (await res.json()) as { keys?: JwkKey[] };
+  const map = new Map<string, CryptoKey>();
+
+  for (const jwk of data.keys ?? []) {
+    if (!jwk.kid || jwk.kty !== "RSA") continue;
+    const cryptoKey = await crypto.subtle.importKey(
+      "jwk",
+      jwk,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"],
+    );
+    map.set(jwk.kid, cryptoKey);
+  }
+
+  jwkCache = {
+    keys: map,
+    expiresAt: nowMs + ttlSec * 1000,
+  };
+  return map;
+}
+
+export async function verifyFirebaseIdToken(
+  idToken: string | undefined,
+  expectedProjectId = DEFAULT_FIREBASE_PROJECT_ID,
+): Promise<SessionUser | null> {
+  if (!idToken) return null;
+  const parts = idToken.split(".");
+  if (parts.length !== 3) return null;
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  const headerBytes = base64UrlToBytes(headerB64);
+  const payloadBytes = base64UrlToBytes(payloadB64);
+  const sigBytes = base64UrlToBytes(sigB64);
+  if (!headerBytes || !payloadBytes || !sigBytes) return null;
+
+  let header: FirebaseJwtHeader;
+  let payload: FirebaseJwtPayload;
+  try {
+    header = JSON.parse(decoder.decode(headerBytes)) as FirebaseJwtHeader;
+    payload = JSON.parse(decoder.decode(payloadBytes)) as FirebaseJwtPayload;
+  } catch {
+    return null;
+  }
+
+  if (header.alg !== "RS256" || !header.kid) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIssuer = `https://securetoken.google.com/${expectedProjectId}`;
+  const uid = payload.sub || payload.user_id;
+
+  if (payload.aud !== expectedProjectId) return null;
+  if (payload.iss !== expectedIssuer) return null;
+  if (!uid || typeof uid !== "string") return null;
+  if (typeof payload.exp !== "number" || nowSec >= payload.exp + CLOCK_SKEW_SECONDS) return null;
+  if (typeof payload.iat !== "number" || payload.iat > nowSec + CLOCK_SKEW_SECONDS) return null;
+
+  try {
+    let keys = await fetchFirebasePublicKeys(false);
+    let pubKey = keys.get(header.kid);
+    if (!pubKey) {
+      // Key rotation may have occurred; force-refresh once.
+      keys = await fetchFirebasePublicKeys(true);
+      pubKey = keys.get(header.kid);
+    }
+    if (!pubKey) return null;
+
+    const signingInput = encoder.encode(`${headerB64}.${payloadB64}`);
+    const valid = await crypto.subtle.verify(
+      "RSASSA-PKCS1-v1_5",
+      pubKey,
+      sigBytes as unknown as BufferSource,
+      signingInput,
+    );
+    if (!valid) return null;
+
+    const email = payload.email || `${uid}@firebase.user`;
+    const name = payload.name || (payload.email ? payload.email.split("@")[0] : "Operator");
+
+    return {
+      sub: uid,
+      email,
+      name,
+      ...(payload.picture ? { picture: payload.picture } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// HMAC-SHA256 Session & State Helpers
+// ---------------------------------------------------------------------------
 async function importHmacKey(secret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey(
     "raw",
@@ -84,7 +236,7 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 async function signPayload(payload: unknown, secret?: string | null): Promise<string> {
   const keyStr = secret ?? getAuthSecret();
   if (!keyStr) {
-    throw new Error("AUTH_SECRET or GOOGLE_CLIENT_SECRET must be configured.");
+    throw new Error("AUTH_SECRET must be at least 16 characters to sign HMAC tokens.");
   }
   const body = bytesToBase64Url(encoder.encode(JSON.stringify(payload)));
   const key = await importHmacKey(keyStr);
@@ -144,10 +296,20 @@ export async function signSession(
   return signPayload(payload, options?.secret);
 }
 
+/**
+ * Verifies either:
+ * - A 3-part RS256 Firebase ID Token (zero server secrets required), OR
+ * - A 2-part HMAC-SHA256 session cookie (when AUTH_SECRET is set or passed explicitly).
+ */
 export async function verifySession(
   token: string | undefined,
-  options?: { secret?: string },
+  options?: { secret?: string; firebaseProjectId?: string },
 ): Promise<SessionUser | null> {
+  if (!token) return null;
+  const segments = token.split(".");
+  if (segments.length === 3 && !options?.secret) {
+    return verifyFirebaseIdToken(token, options?.firebaseProjectId ?? DEFAULT_FIREBASE_PROJECT_ID);
+  }
   const payload = await verifyPayload<SessionPayload>(token, options?.secret);
   if (!payload || !payload.sub || !payload.email || !payload.name) return null;
   return {
@@ -205,10 +367,6 @@ export function sanitizeCallbackUrl(raw: string | null | undefined, fallback = "
   return trimmed;
 }
 
-/**
- * Resolves the canonical public origin for constructing the Google OAuth callback URL,
- * supporting proxies (Netlify / Vercel / reverse proxies) via x-forwarded-* headers.
- */
 export function getRequestOrigin(req: Request): string {
   const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
   if (configured) return configured.replace(/\/+$/, "");
@@ -221,7 +379,6 @@ export function getRequestOrigin(req: Request): string {
   return new URL(req.url).origin;
 }
 
-/** Extracts a named cookie from a raw Cookie header string. */
 export function readCookieFromHeader(cookieHeader: string | null, name: string): string | undefined {
   if (!cookieHeader) return undefined;
   const parts = cookieHeader.split(";");
