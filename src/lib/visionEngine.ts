@@ -32,6 +32,66 @@ export const PERSON_MIN_SCORE = 0.3;
  * had some; tables with just a menu, or nothing, stayed clear.
  */
 const ZOOM_WARE_MIN_SCORE = 0.15;
+const PERSON_HOLD_MS = 1200;
+/** Walking: the box centre moved more than this share of its width within MOTION_WINDOW_MS. */
+const MOTION_FRAC = 0.45;
+const MOTION_WINDOW_MS = 1200;
+
+interface Track {
+  box: Detection;
+  hist: { t: number; cx: number; cy: number }[];
+  lastSeen: number;
+}
+
+/**
+ * Minimal person tracker (greedy IoU matching frame to frame). Its only job
+ * is to tell a walking person from a seated one, so a waiter or a guest on
+ * the way out is never counted as sitting at the tables they pass.
+ */
+export class MotionTracker {
+  private tracks: Track[] = [];
+
+  /** Returns the persons that are NOT moving (seated or standing still). */
+  update(persons: Detection[], now: number): Set<Detection> {
+    this.tracks = this.tracks.filter((tr) => now - tr.lastSeen < 1500);
+    const free = new Set(this.tracks);
+    const still = new Set<Detection>();
+    const pairs: { d: Detection; tr: Track; o: number }[] = [];
+    for (const d of persons) for (const tr of this.tracks) {
+      const o = iou(d, tr.box);
+      if (o > 0.2) pairs.push({ d, tr, o });
+    }
+    pairs.sort((a, b) => b.o - a.o);
+    const matched = new Map<Detection, Track>();
+    for (const { d, tr } of pairs) {
+      if (matched.has(d) || !free.has(tr)) continue;
+      matched.set(d, tr);
+      free.delete(tr);
+    }
+    for (const d of persons) {
+      const c = center(d);
+      let tr = matched.get(d);
+      if (!tr) {
+        tr = { box: d, hist: [], lastSeen: now };
+        this.tracks.push(tr);
+      }
+      tr.box = d;
+      tr.lastSeen = now;
+      tr.hist = tr.hist.filter((h) => now - h.t <= MOTION_WINDOW_MS);
+      tr.hist.push({ t: now, cx: c.cx, cy: c.cy });
+      const scale = Math.max(d.w, 0.08);
+      const moved = Math.max(...tr.hist.map((h) => Math.hypot(h.cx - c.cx, h.cy - c.cy)));
+      if (moved <= MOTION_FRAC * scale) still.add(d);
+    }
+    return still;
+  }
+
+  clear() {
+    this.tracks = [];
+  }
+}
+const WARE_CONFIRM_MS = 3000;
+const WARE_HOLD_MS = 2500;
 /** A cup or bowl larger than this share of its table is a misread (e.g. a pendant lamp read as "bowl"). */
 const MAX_WARE_TABLE_SHARE = 0.6;
 
@@ -101,14 +161,21 @@ const interArea = (a: ROI, b: ROI) =>
  * table zooms see the same objects, so without this one guest is counted
  * two or three times.
  */
-export function dedupeDetections(dets: Detection[], iouThr = 0.45, containThr = 0.75): Detection[] {
+export function dedupeDetections(dets: Detection[], iouThr = 0.6, containThr = 0.75): Detection[] {
   const kept: Detection[] = [];
+  // A tile often returns only the upper body of a guest the full frame saw
+  // whole: one box inside the other, same top edge, similar width. Two
+  // different people who overlap (a waiter passing a seated guest) differ in
+  // top edge or width, and must both survive.
+  const sameObject = (k: Detection, d: Detection) => {
+    if (iou(k, d) > iouThr) return true;
+    if (interArea(k, d) / Math.max(1e-9, Math.min(area(k), area(d))) <= containThr) return false;
+    const widthRatio = Math.min(k.w, d.w) / Math.max(k.w, d.w);
+    const topGap = Math.abs(k.y - d.y) / Math.max(k.h, d.h);
+    return widthRatio > 0.7 && topGap < 0.15;
+  };
   for (const d of [...dets].sort((a, b) => b.score - a.score)) {
-    const dup = kept.some(
-      (k) =>
-        k.label === d.label &&
-        (iou(k, d) > iouThr || interArea(k, d) / Math.max(1e-9, Math.min(area(k), area(d))) > containThr),
-    );
+    const dup = kept.some((k) => k.label === d.label && sameObject(k, d));
     if (!dup) kept.push(d);
   }
   return kept;
@@ -371,8 +438,11 @@ export function observeTables(
   baselines: Map<string, number>,
   now = performance.now(),
   freshMs = 4000,
+  stillPersons?: Set<Detection>,
 ): Record<string, TableObservation> {
-  const persons = frameDets.filter((d) => d.label === "person" && d.score >= PERSON_MIN_SCORE);
+  const persons = frameDets.filter(
+    (d) => d.label === "person" && d.score >= PERSON_MIN_SCORE && (!stillPersons || stillPersons.has(d)),
+  );
   const seated = assignPersons(tables, persons);
   const out: Record<string, TableObservation> = {};
   for (const t of tables) {
@@ -417,9 +487,15 @@ export class VisionPipeline {
   zooms = new Map<string, ZoomResult>();
   baselines = new Map<string, number>();
   private tiles = new Map<number, { dets: Detection[]; t: number }>();
+  /** Per table: recent guest counts, to bridge one-frame detector dropouts. */
+  private personHist = new Map<string, { t: number; n: number }[]>();
+  /** Per table and label: times the label was seen, to confirm before trusting it. */
+  private wareHits = new Map<string, Map<string, number[]>>();
   private running = false;
   private rr = 0;
   private tileRr = 0;
+  private tracker = new MotionTracker();
+  private still = new Set<Detection>();
   private fps = 0;
 
   constructor(private video: HTMLVideoElement, private deps: PipelineDeps) {}
@@ -434,6 +510,60 @@ export class VisionPipeline {
     this.running = false;
   }
 
+  /** Forget cached tile and zoom detections (the scene jumped, e.g. a looped clip). */
+  resetEvidence() {
+    this.tiles.clear();
+    this.zooms.clear();
+    this.personHist.clear();
+    this.wareHits.clear();
+    this.tracker.clear();
+    this.detections = [];
+  }
+
+  /**
+   * Video evidence over time. A guest count is the highest in the last
+   * PERSON_HOLD_MS (the detector drops a seated guest for a frame now and
+   * then). A tableware label counts once it was seen in at least two passes
+   * within WARE_CONFIRM_MS, then stays until WARE_HOLD_MS after its last
+   * sighting: one stray low-confidence hit never changes a table.
+   */
+  private smooth(
+    raw: Record<string, TableObservation>,
+    fresh: Map<string, Set<string>>,
+    now: number,
+  ): Record<string, TableObservation> {
+    const out: Record<string, TableObservation> = {};
+    for (const [id, o] of Object.entries(raw)) {
+      const hist = (this.personHist.get(id) ?? []).filter((h) => now - h.t <= PERSON_HOLD_MS);
+      hist.push({ t: now, n: o.personCount });
+      this.personHist.set(id, hist);
+      const personCount = Math.max(...hist.map((h) => h.n));
+
+      const hits = this.wareHits.get(id) ?? new Map<string, number[]>();
+      for (const label of fresh.get(id) ?? []) hits.set(label, [...(hits.get(label) ?? []), now]);
+      const confirmed: string[] = [];
+      for (const [label, times] of hits) {
+        const recent = times.filter((x) => now - x <= Math.max(WARE_CONFIRM_MS, WARE_HOLD_MS));
+        if (!recent.length) {
+          hits.delete(label);
+          continue;
+        }
+        hits.set(label, recent);
+        const inWindow = recent.filter((x) => now - x <= WARE_CONFIRM_MS).length;
+        if (inWindow >= 2 && now - recent[recent.length - 1] <= WARE_HOLD_MS) confirmed.push(label);
+      }
+      this.wareHits.set(id, hits);
+      out[id] = {
+        ...o,
+        personCount,
+        personPresent: personCount > 0,
+        tablewareLabels: confirmed,
+        tablewarePresent: confirmed.length > 0,
+      };
+    }
+    return out;
+  }
+
   private async loop() {
     let last = performance.now();
     while (this.running) {
@@ -444,22 +574,25 @@ export class VisionPipeline {
         const tables = this.deps.getTables();
         try {
           let fullDets: Detection[] = [];
+          let tileDetsNow: Detection[] = [];
           if (model) {
             fullDets = (await detectRegion(model, v, { x: 0, y: 0, w: 1, h: 1 }, 800, "coco", 30, PERSON_MIN_SCORE)).dets;
             // One 2x2 HD tile per loop: small, distant guests that the
             // downscaled full frame misses are found here.
             const ti = this.tileRr++ % TILES.length;
-            const td = (await detectRegion(model, v, TILES[ti], 1280, "coco", 40, PERSON_MIN_SCORE)).dets;
-            this.tiles.set(ti, { dets: td, t: performance.now() });
+            tileDetsNow = (await detectRegion(model, v, TILES[ti], 1280, "coco", 40, PERSON_MIN_SCORE)).dets;
+            this.tiles.set(ti, { dets: tileDetsNow, t: performance.now() });
           }
           let zoomTable: TableState | null = null;
           let zoomFactor = 0;
+          let zoomNow: ZoomResult | null = null;
           if (tables.length) {
             zoomTable = tables[this.rr++ % tables.length];
             const z = await zoomInspect(model, v, zoomTable.roi);
             z.dets.forEach((d) => (d.tableId = zoomTable!.id));
             this.zooms.set(zoomTable.id, z);
             zoomFactor = z.zoom;
+            zoomNow = z;
           }
           // Drop zoom caches for tables that no longer exist.
           for (const id of this.zooms.keys()) if (!tables.some((t) => t.id === id)) this.zooms.delete(id);
@@ -470,9 +603,27 @@ export class VisionPipeline {
           const freshMs = Math.min(4000, Math.max(800, cycleMs * 2.5));
           const tileDets = [...this.tiles.values()].filter((x) => now - x.t < freshMs).flatMap((x) => x.dets);
           const frameDets = dedupeDetections(fullDets.concat(tileDets));
-          const obs = observeTables(tables, frameDets, this.zooms, this.baselines, now, freshMs);
+          this.still = this.tracker.update(
+            frameDets.filter((d) => d.label === "person" && d.score >= PERSON_MIN_SCORE),
+            now,
+          );
+          const raw = observeTables(tables, frameDets, this.zooms, this.baselines, now, freshMs, this.still);
+          // Tableware sightings that are NEW in this loop (cached tiles and zooms
+          // are not re-counted), so confirmation needs two separate passes.
+          const fresh = new Map<string, Set<string>>();
+          const newDets = fullDets.concat(tileDetsNow);
+          for (const t of tables) {
+            const set = new Set<string>();
+            for (const d of newDets) if (isPlausibleTableware(d, t.roi)) set.add(d.label);
+            if (zoomNow && zoomTable?.id === t.id) {
+              for (const d of zoomNow.dets) if (isPlausibleTableware(d, expand(t.roi, 0.06))) set.add(d.label);
+              if (raw[t.id]?.tablewareLabels.includes("plate")) set.add("plate");
+            }
+            fresh.set(t.id, set);
+          }
+          const obs = this.smooth(raw, fresh, now);
           this.deps.onObservations(obs);
-          this.detections = this.overlayDetections(tables, frameDets, now, freshMs);
+          this.detections = this.overlayDetections(tables, frameDets, now, freshMs, obs);
           const dt = now - last;
           last = now;
           this.fps = this.fps ? this.fps * 0.85 + (1000 / Math.max(1, dt)) * 0.15 : 1000 / Math.max(1, dt);
@@ -492,18 +643,26 @@ export class VisionPipeline {
   }
 
   /** Only the evidence the state machine actually used, so the overlay never shows a box that was ignored. */
-  private overlayDetections(tables: TableState[], frameDets: Detection[], now: number, freshMs: number): Detection[] {
+  private overlayDetections(
+    tables: TableState[],
+    frameDets: Detection[],
+    now: number,
+    freshMs: number,
+    obs: Record<string, TableObservation>,
+  ): Detection[] {
     const persons = frameDets.filter((d) => d.label === "person" && d.score >= PERSON_MIN_SCORE);
-    const seated = assignPersons(tables, persons);
+    const seated = assignPersons(tables, persons.filter((d) => this.still.has(d)));
     const owner = new Map<Detection, string>();
     for (const [id, ps] of seated) for (const p of ps) owner.set(p, id);
     const out: Detection[] = persons.map((p) => ({ ...p, tableId: owner.get(p) }));
     const ware: Detection[] = [];
     for (const t of tables) {
-      for (const d of frameDets) if (isPlausibleTableware(d, t.roi)) ware.push({ ...d, tableId: t.id });
+      const ok = new Set(obs[t.id]?.tablewareLabels ?? []); // only confirmed tableware is drawn
+      for (const d of frameDets) if (ok.has(d.label) && isPlausibleTableware(d, t.roi)) ware.push({ ...d, tableId: t.id });
       const z = this.zooms.get(t.id);
       if (z && now - z.t < freshMs)
-        for (const d of z.dets) if (isPlausibleTableware(d, expand(t.roi, 0.06))) ware.push({ ...d, tableId: t.id });
+        for (const d of z.dets)
+          if (ok.has(d.label) && isPlausibleTableware(d, expand(t.roi, 0.06))) ware.push({ ...d, tableId: t.id });
     }
     return out.concat(dedupeDetections(ware));
   }

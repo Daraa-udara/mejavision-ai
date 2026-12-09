@@ -28,7 +28,7 @@ const VisionMonitor = dynamic(() => import("@/components/VisionMonitor"), {
 
 const MODES: { id: SourceMode; label: string; icon: typeof Film; hint: string }[] = [
   { id: "sim", label: "2D Rush Simulator", icon: LayoutGrid, hint: "Mode 1 · Interactive rush-hour A/B" },
-  { id: "demo", label: "Demo CCTV", icon: Film, hint: "Mode 2 · Sample café CCTV frame" },
+  { id: "demo", label: "Demo CCTV", icon: Film, hint: "Mode 2 · 35-s real café CCTV clip" },
   { id: "webcam", label: "Live Camera", icon: Camera, hint: "Mode 3 · Webcam / rear phone camera" },
 ];
 
@@ -52,7 +52,7 @@ export default function DashboardPage() {
         </div>
         <span className="chip border border-black/[0.08] bg-white text-zinc-700 shadow-xs">
           <span className="h-2 w-2 rounded-full bg-[#10B981]" />
-          {source === "sim" ? "Simulated Live Telemetry" : source === "demo" ? "Demo CCTV · Still Frame" : `Live Edge Input · ${source.toUpperCase()}`}
+          {source === "sim" ? "Simulated Live Telemetry" : source === "demo" ? "Demo CCTV · Recorded Café Clip" : `Live Edge Input · ${source.toUpperCase()}`}
         </span>
       </div>
 

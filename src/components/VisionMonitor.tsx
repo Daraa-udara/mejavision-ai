@@ -22,12 +22,12 @@ import {
 } from "lucide-react";
 import { floorEngine } from "@/lib/floorEngine";
 import { getState, setState, useStore } from "@/lib/store";
-import { CctvStillRenderer, DEMO_H, DEMO_W, DEMO_ZONES } from "@/lib/cctvStill";
+import { DEMO_H, DEMO_SRC, DEMO_W, DEMO_ZONES } from "@/lib/cafeCctv";
 import { VisionPipeline, autoScanTables, expand, loadModel } from "@/lib/visionEngine";
 import { STATUS_META } from "@/lib/status";
 import { activeTimerMs } from "@/lib/stateMachine";
 import { formatClock } from "@/lib/economics";
-import type { ROI, TableState } from "@/lib/types";
+import type { FloorEvent, ROI, TableState } from "@/lib/types";
 
 type CocoModel = import("@tensorflow-models/coco-ssd").ObjectDetection;
 type Mode = "demo" | "webcam";
@@ -53,7 +53,6 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<CocoModel | null>(null);
   const pipelineRef = useRef<VisionPipeline | null>(null);
-  const rendererRef = useRef<CctvStillRenderer | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const dragRef = useRef<Drag | null>(null);
   const selectedRef = useRef<string | null>(null);
@@ -67,6 +66,8 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const [instant, setInstant] = useState(false);
   const [camError, setCamError] = useState<string | null>(null);
   const [showBoxes, setShowBoxes] = useState(true);
+  const [clip, setClip] = useState({ t: 0, dur: 0, replay: 1 });
+  const replayRef = useRef(1);
   const showBoxesRef = useRef(true);
   showBoxesRef.current = showBoxes;
   const vision = useStore((s) => s.vision);
@@ -185,8 +186,6 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   // ---- sources --------------------------------------------------------------
   const teardownSource = () => {
     stopPipeline();
-    rendererRef.current?.stop();
-    rendererRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     const v = videoRef.current;
@@ -202,23 +201,39 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const loadDemo = useCallback(() => {
     teardownSource();
     setCamError(null);
-    const r = new CctvStillRenderer();
-    rendererRef.current = r;
-    r.start()
-      .then((stream) => {
-        if (rendererRef.current !== r) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
-        const v = videoRef.current!;
-        v.srcObject = stream;
-        void v.play().catch(() => undefined);
-      })
-      .catch(() => {
-        if (rendererRef.current === r) setCamError("Could not load the café CCTV frame.");
-      });
+    replayRef.current = 1;
+    setClip({ t: 0, dur: 0, replay: 1 });
+    const v = videoRef.current!;
+    v.loop = true;
+    v.src = DEMO_SRC;
+    void v.play().catch(() => undefined);
   }, []);
+
+  // The demo clip loops: when it jumps back to the start, the tables start
+  // fresh, otherwise the end of the clip (an empty seat, a glass left behind)
+  // would carry over onto guests who are sitting there again.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || mode !== "demo") return;
+    let last = 0;
+    let lastUi = 0;
+    const onTime = () => {
+      const t = v.currentTime;
+      if (t + 1 < last) {
+        const replay = ++replayRef.current;
+        pipelineRef.current?.resetEvidence();
+        floorEngine.resetTableStates(`demo clip replay ${replay}: tables start fresh`);
+        setClip({ t, dur: v.duration || 0, replay });
+        lastUi = t;
+      } else if (Math.abs(t - lastUi) >= 0.25) {
+        lastUi = t;
+        setClip((c) => ({ ...c, t, dur: v.duration || c.dur }));
+      }
+      last = t;
+    };
+    v.addEventListener("timeupdate", onTime);
+    return () => v.removeEventListener("timeupdate", onTime);
+  }, [mode]);
 
   const startCamera = useCallback(async (face: "environment" | "user") => {
     teardownSource();
@@ -366,7 +381,8 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         }
         // Compact tag: table number + status + timer. Details live in the panel below.
         const num = t.name.replace(/\D/g, "") || t.name;
-        const label = `${num} · ${m.label.toUpperCase()} ${formatClock(activeTimerMs(t, s.clock))}`;
+        // Narrow screens (phones): number only, in the status colour, so tags do not overlap.
+        const label = cr.w < 640 ? num : `${num} · ${m.label.toUpperCase()} ${formatClock(activeTimerMs(t, s.clock))}`;
         ctx.font = "700 11px ui-sans-serif, system-ui";
         const tw = ctx.measureText(label).width + 10;
         const lx = Math.min(Math.max(cr.x, x), cr.x + cr.w - tw);
@@ -574,7 +590,22 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         className="relative mx-auto w-full overflow-hidden rounded-xl border border-black/15 bg-[#09090B] shadow-md"
         style={{ aspectRatio: String(aspect), maxHeight: "62vh", maxWidth: `calc(62vh * ${aspect})` }}
       >
-        <video ref={videoRef} className="absolute inset-0 h-full w-full object-fill" muted playsInline onLoadedData={onVideoReady} />
+        <video
+          ref={videoRef}
+          className="absolute inset-0 h-full w-full object-fill"
+          muted
+          playsInline
+          onLoadedData={onVideoReady}
+          onError={() => {
+            if (mode === "demo") setCamError("Could not load the café CCTV video.");
+          }}
+        />
+        {mode === "demo" && hasVideo && clip.dur > 0 && (
+          <div className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/65 px-2 py-1 font-mono text-[11px] text-zinc-100">
+            ▶ {formatClock(clip.t * 1000)} / {formatClock(clip.dur * 1000)}
+            {clip.replay > 1 && <span className="text-zinc-400"> · replay {clip.replay}</span>}
+          </div>
+        )}
         <canvas
           ref={canvasRef}
           className={`absolute inset-0 h-full w-full ${drawMode ? "cursor-crosshair" : "cursor-default"}`}
@@ -613,6 +644,7 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
       {hasVideo && tables.length > 0 && (
         <TableEvidence tables={tables} clock={clock} selected={selected} onSelect={(id) => setSelected(id === selected ? null : id)} />
       )}
+      {hasVideo && tables.length > 0 && <ChangeFeed />}
 
       <p className="flex items-center gap-1.5 text-[11px] text-zinc-500">
         <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
@@ -639,7 +671,7 @@ function TableEvidence({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
         <span className="font-semibold uppercase tracking-wide text-zinc-600">What the AI sees</span>
         <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-[#facc15] ring-1 ring-black/40" />guest, linked to their table</span>
-        <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm border-2 border-dashed border-zinc-400" />person not at a table</span>
+        <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm border-2 border-dashed border-zinc-400" />passer-by / not seated</span>
         <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm border-2 border-[#f472b6]" />cup / plate / food</span>
       </div>
       <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-5">
@@ -676,6 +708,39 @@ function TableEvidence({
           );
         })}
       </div>
+    </div>
+  );
+}
+
+const EVENT_TEXT: Record<FloorEvent["kind"], (e: FloorEvent) => string> = {
+  SEATED: () => "guests sat down → Waiting",
+  SERVED: (e) => `food or drinks seen → Dining${e.waitMs !== undefined ? ` (waited ${formatClock(e.waitMs)})` : ""}`,
+  SLA_ESCALATED: () => "no food or drinks within the SLA → Urgent",
+  LEFT: () => "guests left",
+  CLEANED: () => "table clear → Available",
+  WALKAWAY: () => "guests left before being served",
+};
+
+/** The last status changes, in plain words, so a viewer can follow the clip. */
+function ChangeFeed() {
+  const events = useStore((s) => s.events);
+  const recent = events.slice(0, 5);
+  return (
+    <div className="rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-[11px] shadow-xs">
+      <div className="mb-0.5 font-semibold uppercase tracking-wide text-zinc-600">Latest changes</div>
+      {recent.length === 0 ? (
+        <div className="text-zinc-500">Watching… changes appear here as guests arrive, eat and leave.</div>
+      ) : (
+        <ul className="space-y-0.5">
+          {recent.map((e) => (
+            <li key={e.id} className="flex gap-2 text-zinc-700">
+              <span className="shrink-0 font-mono text-zinc-400">{new Date(e.wall).toLocaleTimeString([], { hour12: false })}</span>
+              <span className="font-semibold text-zinc-900">{e.tableName}</span>
+              <span>{EVENT_TEXT[e.kind](e)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

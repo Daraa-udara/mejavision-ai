@@ -140,7 +140,7 @@ const PRIVACY_PILLARS = [
   {
     icon: EyeOff,
     title: "Zero Cloud Video Egress",
-    desc: "The demo CCTV frame is analysed in the browser and webcams stay strictly in-memory under Permissions-Policy: camera=(self).",
+    desc: "The demo CCTV clip is analysed in the browser and webcams stay strictly in-memory under Permissions-Policy: camera=(self).",
   },
   {
     icon: ShieldCheck,

@@ -91,8 +91,20 @@ class FloorEngine {
   }
 
   private cfg() {
-    const s = getState().settings;
-    return defaultConfig(s.slaSeconds, s.dwellSeconds, s.graceSeconds);
+    const st = getState();
+    const s = st.settings;
+    const cfg = defaultConfig(s.slaSeconds, s.dwellSeconds, s.graceSeconds);
+    if (st.source !== "sim") {
+      // Real cameras: a seated guest is often hidden for a few seconds by
+      // someone walking past, so "they left" needs a longer absence, and
+      // leftover tableware must stay put for longer before a table is DIRTY.
+      cfg.graceMs = Math.max(cfg.graceMs, 10_000);
+      cfg.strayTablewareMs = Math.max(cfg.strayTablewareMs, 4_000);
+      // Someone pausing next to a table for a moment is not a seated party.
+      cfg.dwellMs = Math.max(cfg.dwellMs, 3_000);
+      cfg.minWalkawayMs = 8_000;
+    }
+    return cfg;
   }
 
   private newWorld(aiAssisted: boolean, rush = true) {
@@ -173,6 +185,18 @@ class FloorEngine {
 
   removeZone(id: string) {
     setState((s) => ({ tables: s.tables.filter((t) => t.id !== id) }));
+  }
+
+  /**
+   * Start every table from a clean slate but keep the zones. Used when the
+   * demo clip loops: the scene jumps back 35 s, and evidence from the end of
+   * the clip (an empty seat, a glass left behind) must not carry over.
+   */
+  resetTableStates(reason: string) {
+    const s = getState();
+    this.visionObs = {};
+    setState({ tables: s.tables.map((t) => createTable(t.id, t.name, t.zone, t.roi, s.clock, t.seats)) });
+    audit("system", "tables_reset", reason);
   }
 
   setVisionObservations(obs: Record<string, TableObservation>) {

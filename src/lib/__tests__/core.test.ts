@@ -4,7 +4,7 @@ import { applyManualEvent, createTable, defaultConfig, stepTable } from "../stat
 import type { TableObservation, TableState } from "../types";
 import { SimWorld } from "../simulation";
 import { analyzePlate, isPlatePositive } from "../plateAnalyzer";
-import { assignPersons, clusterTableZones, dedupeDetections, isPlausibleTableware, observeTables } from "../visionEngine";
+import { MotionTracker, assignPersons, clusterTableZones, dedupeDetections, isPlausibleTableware, observeTables } from "../visionEngine";
 import type { Detection } from "../types";
 import { runLocalPlanner, resumeLocalPlanner } from "../agent/localPlanner";
 import { normalizeAction, parseBudgetIdr } from "../agent/tools";
@@ -254,4 +254,45 @@ test("observeTables: one guest, no double count, ignored lamp", () => {
   const obs = observeTables([t1, t2], [det("person", 0.8, 0.37, 0.28, 0.1, 0.3), det("bowl", 0.5, 0.3, 0.2, 0.3, 0.3)], new Map(), new Map(), 0);
   assert.equal(obs.T1.personCount + obs.T2.personCount, 1);
   assert.ok(!obs.T1.tablewarePresent && !obs.T2.tablewarePresent);
+});
+
+test("one false tableware sighting does not make an empty table DIRTY", () => {
+  let t = createTable("T1", "Meja 1", "A", { x: 0.1, y: 0.1, w: 0.1, h: 0.1 }, 0);
+  t = stepTable(t, obs(false, true), 0, cfg).table; // a single blip
+  for (let now = 100; now <= 2400; now += 100) t = stepTable(t, obs(false, false), now, cfg).table;
+  assert.equal(t.status, "AVAILABLE");
+  // real tableware, seen continuously for 2 s, does
+  for (let now = 3000; now <= 5200; now += 100) t = stepTable(t, obs(false, true), now, cfg).table;
+  assert.equal(t.status, "DIRTY");
+});
+
+test("a waiter passing a seated guest is not merged into the guest", () => {
+  const seated = det("person", 0.6, 0.75, 0.34, 0.13, 0.26); // white jacket at the table
+  const waiter = det("person", 0.5, 0.73, 0.2, 0.16, 0.45); // standing behind: box fully contains the guest's
+  assert.equal(dedupeDetections([seated, waiter]).length, 2);
+});
+
+test("a walking person is not 'still', a seated guest with jittery boxes is", () => {
+  const tr = new MotionTracker();
+  let walkerStill = true, seatedStill = true;
+  for (let i = 0; i <= 12; i++) {
+    const now = i * 100;
+    const walker = det("person", 0.8, 0.4 + i * 0.011, 0.3, 0.2, 0.5); // ~95 px/s on 848 px, like the old man walking out
+    const seated = det("person", 0.6, 0.75 + (i % 2) * 0.01, 0.35, 0.13, 0.26); // detector jitter only
+    const still = tr.update([walker, seated], now);
+    if (i >= 10) { walkerStill = still.has(walker); seatedStill = still.has(seated); }
+  }
+  assert.equal(walkerStill, false);
+  assert.equal(seatedStill, true);
+});
+
+test("a passer-by who pauses at a table is not booked as a walk-away on camera", () => {
+  const cam = { ...defaultConfig(15), graceMs: 10_000, dwellMs: 3_000, minWalkawayMs: 8_000 };
+  let t = createTable("T1", "Meja 1", "A", { x: 0.1, y: 0.1, w: 0.1, h: 0.1 }, 0);
+  const evs: string[] = [];
+  for (let now = 0; now <= 4000; now += 100) { const r = stepTable(t, obs(true, false, 1), now, cam); t = r.table; evs.push(...r.events.map((e) => e.kind)); }
+  assert.equal(t.status, "WAITING");
+  for (let now = 4100; now <= 16000; now += 100) { const r = stepTable(t, obs(false, false), now, cam); t = r.table; evs.push(...r.events.map((e) => e.kind)); }
+  assert.equal(t.status, "AVAILABLE");
+  assert.ok(!evs.includes("WALKAWAY"), evs.join(","));
 });

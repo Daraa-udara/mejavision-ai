@@ -31,6 +31,11 @@ export interface SMConfig {
   flickerMs: number;
   /** Tableware must persist this long on an empty AVAILABLE table before it counts as DIRTY. */
   strayTablewareMs: number;
+  /**
+   * A party seen for less than this before vanishing was a passer-by, not a
+   * walk-away: the table resets silently instead of booking lost revenue.
+   */
+  minWalkawayMs: number;
 }
 
 export interface SMEvent {
@@ -49,6 +54,7 @@ export function defaultConfig(slaSeconds: number, dwellSeconds = 1.5, graceSecon
     tablewareHoldMs: 2500,
     flickerMs: 700,
     strayTablewareMs: 2000,
+    minWalkawayMs: 0,
   };
 }
 
@@ -127,7 +133,14 @@ export function stepTable(
   const dwellOk =
     personNow && t.personSince !== null && t.personLastSeen !== null && t.personLastSeen - t.personSince >= cfg.dwellMs;
   const personGone = t.personLastSeen === null || now - t.personLastSeen > cfg.graceMs;
-  const strayTableware = t.tablewareSince !== null && now - t.tablewareSince >= cfg.strayTablewareMs;
+  // Like dwell: a continuous span of evidence. Measuring from the first sighting
+  // to "now" let one false detection, kept alive by the hold window, turn an
+  // empty table DIRTY.
+  const strayTableware =
+    tablewareOn &&
+    t.tablewareSince !== null &&
+    t.tablewareLastSeen !== null &&
+    t.tablewareLastSeen - t.tablewareSince >= cfg.strayTablewareMs;
 
   // ---- 2. Time-based escalation (runs even under override) -----------------
   if (t.status === "WAITING" && t.waitStart !== null && now - t.waitStart > cfg.slaMs) {
@@ -164,7 +177,8 @@ export function stepTable(
         events.push({ kind: "SERVED", waitMs, slaMet: waitMs <= cfg.slaMs });
       } else if (personGone) {
         const waitMs = now - (t.waitStart ?? now);
-        events.push({ kind: "WALKAWAY", waitMs, guests: t.guests });
+        const seenMs = (t.personLastSeen ?? now) - (t.waitStart ?? now);
+        if (seenMs >= cfg.minWalkawayMs) events.push({ kind: "WALKAWAY", waitMs, guests: t.guests });
         t = resetToAvailable(t, now);
       }
       break;
