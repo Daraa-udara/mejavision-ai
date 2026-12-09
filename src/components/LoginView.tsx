@@ -51,6 +51,25 @@ function describeAuthError(
         body: "Google authentication succeeded, but verifying the session cookie on the server failed. Check your internet connection and try again.",
       };
     default:
+      if (code.startsWith("session_sync:")) {
+        const detail = code.slice("session_sync:".length);
+        if (detail === "jwks_fetch_failed") {
+          return {
+            title: "Local server could not reach Google verification servers",
+            body: "Your browser reached Google, but Node.js could not reach googleapis.com (often caused by ISP IPv6/DNS filtering or a firewall). Check your network/DNS (e.g. 1.1.1.1 or 8.8.8.8) and try again.",
+          };
+        }
+        if (detail === "project_mismatch") {
+          return {
+            title: "Firebase Project ID mismatch",
+            body: `The signed-in token audience did not match project "${FIREBASE_PROJECT_ID}". Check NEXT_PUBLIC_FIREBASE_PROJECT_ID in .env.local.`,
+          };
+        }
+        return {
+          title: "Server session verification failed",
+          body: `Google sign-in succeeded, but server token verification returned "${detail}". Please try again.`,
+        };
+      }
       return {
         title: "Google sign-in could not be completed",
         body: `Firebase returned "${code}". Please make sure Google Sign-In is enabled in your Firebase project and try again.`,

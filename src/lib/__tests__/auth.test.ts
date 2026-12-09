@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  importJwkSet,
   readCookieFromHeader,
   sanitizeCallbackUrl,
   signOAuthState,
@@ -88,4 +89,50 @@ test("verifyFirebaseIdToken rejects malformed or wrong-audience JWTs without net
     exp: now + 3600,
   })}.fakesig`;
   assert.equal(await verifyFirebaseIdToken(wrongAud, "mejavision-6d21b"), null);
+});
+
+test("verifyFirebaseIdToken verifies valid RS256 JWT even when local PC clock is 24h skewed", async () => {
+  const { publicKey, privateKey } = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  const pubJwk = await crypto.subtle.exportKey("jwk", publicKey);
+
+  // Simulate Google's authoritative clock being 24 hours behind the laptop's local clock
+  const simulatedGoogleNowSec = Math.floor(Date.now() / 1000) - 86_400;
+  const googleDateHeader = new Date(simulatedGoogleNowSec * 1000).toUTCString();
+  await importJwkSet([{ ...pubJwk, kid: "test-kid-rs256" }], googleDateHeader, 3600);
+
+  const b64 = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+  const headerB64 = b64({ alg: "RS256", kid: "test-kid-rs256", typ: "JWT" });
+  const payloadB64 = b64({
+    iss: "https://securetoken.google.com/mejavision-6d21b",
+    aud: "mejavision-6d21b",
+    sub: "friend-uid-999",
+    email: "friend@gmail.com",
+    name: "Friend Tester",
+    iat: simulatedGoogleNowSec - 5,
+    exp: simulatedGoogleNowSec + 3600,
+  });
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const sigBuf = await crypto.subtle.sign(
+    { name: "RSASSA-PKCS1-v1_5" },
+    privateKey,
+    new TextEncoder().encode(signingInput),
+  );
+  const sigB64 = Buffer.from(sigBuf).toString("base64url");
+  const jwt = `${signingInput}.${sigB64}`;
+
+  const verified = await verifyFirebaseIdToken(jwt, "mejavision-6d21b");
+  assert.deepEqual(verified, {
+    sub: "friend-uid-999",
+    email: "friend@gmail.com",
+    name: "Friend Tester",
+  });
 });

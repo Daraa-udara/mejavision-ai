@@ -43,16 +43,62 @@ const AuthContext = createContext<AuthContextValue>({
   signOut: async () => {},
 });
 
-async function syncFirebaseTokenToCookie(fbUser: FirebaseUser): Promise<SessionUser | null> {
-  const idToken = await fbUser.getIdToken();
-  const res = await fetch("/api/auth/session", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ idToken }),
+interface SyncResult {
+  user: SessionUser | null;
+  reason?: string;
+}
+
+// Deduplicate concurrent session sync requests (e.g. signInWithPopup + onIdTokenChanged firing together)
+let inflightSync: { uid: string; promise: Promise<SyncResult> } | null = null;
+
+async function postIdTokenToServer(idToken: string): Promise<SyncResult> {
+  try {
+    const res = await fetch("/api/auth/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ idToken }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      authenticated?: boolean;
+      user?: SessionUser | null;
+      reason?: string;
+      error?: string;
+    };
+    if (res.ok && data.authenticated && data.user) {
+      return { user: data.user };
+    }
+    return { user: null, reason: data.reason || data.error || `http_${res.status}` };
+  } catch (err) {
+    return {
+      user: null,
+      reason: err instanceof Error ? err.message : "network_error",
+    };
+  }
+}
+
+async function syncFirebaseTokenToCookie(fbUser: FirebaseUser): Promise<SyncResult> {
+  if (inflightSync && inflightSync.uid === fbUser.uid) {
+    return inflightSync.promise;
+  }
+
+  const run = async (): Promise<SyncResult> => {
+    const idToken = await fbUser.getIdToken(false);
+    const first = await postIdTokenToServer(idToken);
+    if (first.user) return first;
+
+    // Retry once after force-refreshing the Firebase ID token (handles stale cached tokens & dev cold-start)
+    await new Promise((r) => setTimeout(r, 350));
+    const freshToken = await fbUser.getIdToken(true);
+    return postIdTokenToServer(freshToken);
+  };
+
+  const promise = run().finally(() => {
+    if (inflightSync?.promise === promise) {
+      inflightSync = null;
+    }
   });
-  if (!res.ok) return null;
-  const data = (await res.json()) as { authenticated: boolean; user: SessionUser | null };
-  return data.authenticated ? data.user : null;
+  inflightSync = { uid: fbUser.uid, promise };
+  return promise;
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -87,12 +133,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const auth = getFirebaseAuth();
 
-    // Complete any pending signInWithRedirect result (used when popups are blocked)
     getRedirectResult(auth)
       .then(async (cred) => {
         if (cred?.user) {
           const synced = await syncFirebaseTokenToCookie(cred.user);
-          if (synced) setUser(synced);
+          if (synced.user) setUser(synced.user);
         }
       })
       .catch(() => {
@@ -104,20 +149,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (fbUser) {
         try {
           const synced = await syncFirebaseTokenToCookie(fbUser);
-          if (synced) {
-            setUser(synced);
+          if (synced.user) {
+            setUser(synced.user);
             setLoading(false);
             return;
           }
         } catch {
-          // Fallback to display values while network recovers
+          // Wait for explicit signInWithGoogle error handling
         }
-        setUser({
-          sub: fbUser.uid,
-          email: fbUser.email || "",
-          name: fbUser.displayName || fbUser.email?.split("@")[0] || "Operator",
-          picture: fbUser.photoURL || undefined,
-        });
         setLoading(false);
       } else {
         await refresh();
@@ -139,14 +178,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const result = await signInWithPopup(auth, provider);
         const synced = await syncFirebaseTokenToCookie(result.user);
-        if (!synced) {
+        if (!synced.user) {
           return {
             ok: false,
-            errorCode: "session_sync_failed",
+            errorCode: synced.reason ? `session_sync:${synced.reason}` : "session_sync_failed",
             errorMessage: "Signed in with Google, but establishing the server session cookie failed.",
           };
         }
-        setUser(synced);
+        setUser(synced.user);
         router.push(callbackUrl);
         router.refresh();
         return { ok: true };
@@ -158,7 +197,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const message =
           err instanceof Error ? err.message : "Google sign-in could not be completed.";
 
-        // Automatically fall back to redirect flow if browser blocked the popup window
         if (code === "auth/popup-blocked") {
           await signInWithRedirect(auth, provider);
           return { ok: true };
