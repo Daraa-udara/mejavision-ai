@@ -11,16 +11,27 @@ npm run typecheck    # tsc --noEmit
 npm run build        # production build
 ```
 
-No API key is needed: without one, `/api/agent` runs a deterministic local planner with the same tools, the same trace format and the same HITL gates. To use Claude, copy `.env.example` to `.env.local` and set `ANTHROPIC_API_KEY` (optional `AGENT_MODEL`, default `claude-opus-5-5`).
+No AI API key is needed: without one, `/api/agent` runs a deterministic local planner with the same tools, the same trace format and the same HITL gates. To use Claude, copy `.env.example` to `.env.local` and set `ANTHROPIC_API_KEY` (optional `AGENT_MODEL`, default `claude-opus-5-5`).
+
+### Google Sign-In Setup (Required for Dashboard Access)
+
+Protected operational routes (`/dashboard`, `/analytics`, `/staff`, and `POST /api/agent`) require signing in with a Google account at `/login`:
+
+1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), create an **OAuth 2.0 Client ID** (Application type: *Web application*).
+2. Add your Authorized Redirect URI:
+   - Local dev: `http://localhost:3000/api/auth/google/callback`
+   - Production: `https://<your-domain>/api/auth/google/callback`
+3. Copy `.env.example` to `.env.local` and set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `AUTH_SECRET`.
 
 ## Pages
 
-| Route | What it is |
-|---|---|
-| `/` | Value proposition, privacy architecture, interactive ROI preview |
-| `/dashboard` | Live Command Center: 3-mode vision engine, floor telemetry, KPIs, Agentic Copilot + HITL drawer, audit trail & economic ledger |
-| `/analytics` | Recharts: Manual vs MejaVision AI turnover, SLA, idle-dirty minutes saved, monthly IDR uplift (every chart has a table view) |
-| `/staff` | Mobile floor-runner queue (`URGENT` / `DIRTY` / `SERVING`), 1-tap completion synced to the Command Center over `BroadcastChannel` |
+| Route | Auth | What it is |
+|---|---|---|
+| `/` | Public | Interactive 6-station 3D architectural tour, system architecture, state machine pipeline, interactive ROI calculator, privacy-by-design, and Google Sign-In portal |
+| `/login` | Public | Dedicated Google OAuth 2.0 sign-in page for accessing the protected operations workspace |
+| `/dashboard` | Google Sign-In | Live Command Center: 4-mode vision engine, cashflow supervisor, floor telemetry, KPIs, Agentic Copilot + HITL drawer, audit trail & economic ledger |
+| `/analytics` | Google Sign-In | Recharts: Manual vs MejaVision AI turnover, SLA, idle-dirty minutes saved, monthly IDR uplift (every chart has a table view) |
+| `/staff` | Google Sign-In | Mobile floor-runner queue (`URGENT` / `DIRTY` / `SERVING`), 1-tap completion synced to the Command Center over `BroadcastChannel` |
 
 ## Architecture (`src/lib`)
 

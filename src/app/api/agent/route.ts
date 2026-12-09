@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
+import { SESSION_COOKIE, readCookieFromHeader, verifySession } from "@/lib/auth";
 import type {
   AgentAction,
   AgentRequest,
@@ -204,6 +205,12 @@ async function runOpenAiAgent(body: AgentRequest): Promise<AgentResponse> {
 }
 
 export async function POST(req: Request) {
+  const sessionToken = readCookieFromHeader(req.headers.get("cookie"), SESSION_COOKIE);
+  const sessionUser = await verifySession(sessionToken);
+  if (!sessionUser) {
+    return NextResponse.json({ error: "Authentication required. Sign in with Google to use the Agent Copilot." }, { status: 401 });
+  }
+
   const len = Number(req.headers.get("content-length") ?? 0);
   if (len > MAX_BODY_BYTES) return NextResponse.json({ error: "Request too large" }, { status: 413 });
 

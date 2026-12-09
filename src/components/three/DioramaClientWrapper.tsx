@@ -6,6 +6,7 @@ import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowRight,
   BarChart3,
   Bot,
@@ -16,6 +17,7 @@ import {
   Footprints,
   Home,
   Layers,
+  Lock,
   Pause,
   Play,
   RotateCcw,
@@ -23,6 +25,7 @@ import {
   Sparkles,
   Tag,
 } from "lucide-react";
+import { useAuth } from "@/components/AuthProvider";
 import { useFloorStore, selectLiveMetrics } from "@/store/useFloorStore";
 import {
   getDisplayStatus,
@@ -209,6 +212,7 @@ class WebGLErrorBoundary extends Component<
 }
 
 export default function DioramaClientWrapper() {
+  const { authenticated } = useAuth();
   const [station, setStation] = useState(0);
   const [roofOverride, setRoofOverride] = useState<boolean | null>(null);
   const [autoTour, setAutoTour] = useState(false);
@@ -318,9 +322,14 @@ export default function DioramaClientWrapper() {
     return `SLA ${metrics.slaCompliancePct}% · Turns ${kpis.turns} · Est. monthly uplift ${formatIdrShort(econ.monthlyUplift)}`;
   }, [station, metrics, sim.queueDepth, meja2, meja2Dwell, meja2Opp, ledger.length, station5Approved, audit.length, kpis.turns, econ.monthlyUplift]);
 
+  const dashboardHref = authenticated ? "/dashboard" : "/login?callbackUrl=/dashboard";
+
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#F6F6F4] text-zinc-900">
-      {/* Full-viewport 3D Architectural Canvas (with WebGL fallback) */}
+    <div
+      id="tour"
+      className="relative h-[calc(100dvh-3.5rem)] min-h-[620px] max-h-[960px] w-full overflow-hidden border-b border-black/[0.07] bg-[#F5F3EE] text-zinc-900"
+    >
+      {/* Full-stage 3D Architectural Canvas (with WebGL fallback) */}
       <div className="absolute inset-0">
         {webglOk ? (
           <WebGLErrorBoundary fallback={<IsometricFallback station={station} roofOpen={roofOpen} />}>
@@ -341,23 +350,23 @@ export default function DioramaClientWrapper() {
       {debugMode && perf && (
         <div
           data-testid="perf-debug"
-          className="fixed left-5 top-[70px] z-30 rounded-full border border-black/10 bg-[#18181B]/95 px-3 py-1 font-mono text-[11px] font-semibold text-white shadow-md"
+          className="absolute left-5 top-4 z-30 rounded-full border border-black/10 bg-[#18181B]/95 px-3 py-1 font-mono text-[11px] font-semibold text-white shadow-md"
         >
           {perf.calls} draw calls · {perf.fps} FPS · {perf.triangles.toLocaleString()} tris
         </div>
       )}
 
-      {/* Subtle top-right Simulated Live Telemetry status strip (below h-14 navbar) */}
-      <div className="pointer-events-none fixed right-5 top-[70px] z-20 hidden flex-col items-end gap-1.5 sm:flex">
+      {/* Subtle top-right Simulated Live Telemetry status strip */}
+      <div className="pointer-events-none absolute right-5 top-4 z-20 hidden flex-col items-end gap-1.5 sm:flex">
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-black/8 bg-white/95 px-3 py-1.5 text-[11px] font-medium text-zinc-700 shadow-sm">
           <span className="h-2 w-2 rounded-full bg-[#10B981]" />
-          <span>Simulated Live Telemetry</span>
+          <span>Interactive 3D Tour · Simulated Telemetry</span>
           <span className="text-zinc-300">·</span>
           <span className="font-mono font-semibold text-zinc-900">{formatIdrShort(kpis.revenueIdr)}</span>
         </div>
         {metrics.urgentCount > 0 && (
           <Link
-            href="/dashboard"
+            href={dashboardHref}
             className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-red-600/45 bg-red-50/96 px-3 py-1 text-[11px] font-semibold text-red-700 shadow-sm transition-transform hover:scale-[1.02]"
           >
             <AlertTriangle className="h-3 w-3 text-red-600" />
@@ -374,7 +383,7 @@ export default function DioramaClientWrapper() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.96 }}
             transition={{ type: "spring", stiffness: 360, damping: 28 }}
-            className="fixed bottom-20 right-5 z-30 w-[calc(100vw-2.5rem)] max-w-[350px] rounded-2xl border border-black/10 bg-white/96 p-4 shadow-xl sm:bottom-20"
+            className="absolute bottom-20 right-5 z-30 w-[calc(100vw-2.5rem)] max-w-[350px] rounded-2xl border border-black/10 bg-white/96 p-4 shadow-xl sm:bottom-20"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#EA580C]">
@@ -441,7 +450,7 @@ export default function DioramaClientWrapper() {
       </AnimatePresence>
 
       {/* Bottom-Left Anchored Frosted Storytelling HUD Card + Horizontal 6-Station Icon Dock */}
-      <div className="fixed bottom-5 left-4 z-30 flex w-[calc(100vw-2rem)] max-w-[408px] flex-col gap-2.5 sm:left-16">
+      <div className="absolute bottom-5 left-4 z-30 flex w-[calc(100vw-2rem)] max-w-[408px] flex-col gap-2.5 sm:left-8">
         <AnimatePresence mode="wait">
           <motion.div
             key={station}
@@ -478,10 +487,11 @@ export default function DioramaClientWrapper() {
             {/* Dual CTA row: Primary Matte Charcoal + Secondary Outline */}
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <Link
-                href="/dashboard"
+                href={dashboardHref}
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-zinc-800 active:scale-[0.98]"
               >
-                Launch Live Workspace
+                {!authenticated && <Lock className="h-3 w-3 text-[#EA580C]" />}
+                {authenticated ? "Open Live Dashboard" : "Sign In for Dashboard"}
                 <ArrowRight className="h-3.5 w-3.5" />
               </Link>
               <button
@@ -524,8 +534,17 @@ export default function DioramaClientWrapper() {
         </div>
       </div>
 
+      {/* Bottom-Center Scroll Prompt to System Details */}
+      <a
+        href="#capabilities"
+        className="absolute bottom-5 left-1/2 z-20 hidden -translate-x-1/2 items-center gap-1.5 rounded-full border border-black/10 bg-white/90 px-3.5 py-2 text-[11px] font-semibold text-zinc-700 shadow-sm backdrop-blur-md transition-all hover:border-black/25 hover:bg-white hover:text-zinc-950 xl:inline-flex"
+      >
+        <span>Explore System Architecture</span>
+        <ArrowDown className="h-3.5 w-3.5 text-[#EA580C]" />
+      </a>
+
       {/* Bottom-Right Micro Controls (Auto-Tour, Toggle Roof Cutaway, Toggle Labels, Reset Camera) */}
-      <div className="fixed bottom-5 right-5 z-30 hidden items-center gap-2 sm:flex">
+      <div className="absolute bottom-5 right-5 z-30 hidden items-center gap-2 sm:flex">
         <button
           onClick={() => setAutoTour((v) => !v)}
           title={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
