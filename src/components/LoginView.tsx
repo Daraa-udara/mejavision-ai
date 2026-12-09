@@ -81,7 +81,7 @@ const WORKSPACE_MODULES = [
   {
     icon: Camera,
     title: "Edge Vision Command Center",
-    desc: "Switch between 2D Rush Simulator, Demo CCTV, Local Video Upload, and Live Webcam with 0 frames uploaded.",
+    desc: "Switch between 2D Rush Simulator, Demo CCTV, and Live Webcam with 0 frames uploaded.",
   },
   {
     icon: Bot,

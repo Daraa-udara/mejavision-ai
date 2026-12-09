@@ -3,7 +3,7 @@
 export type TableStatus = "AVAILABLE" | "WAITING" | "URGENT" | "DINING" | "DIRTY";
 export type DisplayStatus = TableStatus | "LOW_YIELD";
 export type Zone = "A" | "B";
-export type SourceMode = "demo" | "upload" | "webcam" | "sim";
+export type SourceMode = "demo" | "webcam" | "sim";
 export type KitchenPriority = "normal" | "high" | "critical";
 export type ManualEvent = "seat" | "serve" | "leave" | "clean";
 

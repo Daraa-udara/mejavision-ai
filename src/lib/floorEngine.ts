@@ -43,12 +43,9 @@ class FloorEngine {
   private epoch = 0;
   simAI: SimWorld | null = null;
   simManual: SimWorld | null = null;
-  demoWorld: SimWorld | null = null;
   private visionObs: Record<string, TableObservation> = {};
   private lastQueueLost = 0;
   private lastQueueCount = 0;
-  /** Demo CCTV runs on sim time so dwell/grace windows scale with demo speed. */
-  private demoClock = 0;
   private seed = 20261208;
   private eventSeq = 0;
 
@@ -118,7 +115,7 @@ class FloorEngine {
     this.visionObs = {};
     this.lastQueueLost = 0;
     this.lastQueueCount = 0;
-    this.simAI = this.simManual = this.demoWorld = null;
+    this.simAI = this.simManual = null;
     let tables: TableState[] = [];
     let clock = this.realClock();
 
@@ -127,20 +124,8 @@ class FloorEngine {
       this.simManual = this.newWorld(false);
       clock = keepKpis ? s.clock : 0;
       tables = keepKpis && s.tables.length > 0 ? s.tables : buildShowcaseTables(s.settings.tableCount, 0);
-    } else if (mode === "demo") {
-      this.demoClock = keepKpis && s.source === "demo" ? s.clock : 0;
-      clock = this.demoClock;
-      this.demoWorld = new SimWorld({
-        tableCount: 8,
-        slaMs: s.settings.slaSeconds * 1000,
-        avgCheckIdr: s.settings.avgCheckIdr,
-        aiAssisted: false,
-        seed: this.seed + 1,
-        rush: true,
-      });
-      this.demoWorld.setRunning(true);
-      tables = keepKpis && s.source === "demo" ? s.tables : [];
     } else {
+      // Demo CCTV and the webcam are camera inputs: real time, no hidden simulation.
       tables = keepKpis && s.source === mode ? s.tables : [];
     }
 
@@ -216,7 +201,6 @@ class FloorEngine {
   applySettingsChange() {
     const s = getState();
     if (s.source === "sim") this.setSource("sim");
-    else if (this.demoWorld) this.demoWorld.cfg.slaMs = s.settings.slaSeconds * 1000;
   }
 
   private displayedWorld(): SimWorld | null {
@@ -293,11 +277,6 @@ class FloorEngine {
       const world = (s.sim.aiMode ? this.simAI : this.simManual)!;
       clock = world.t;
       obs = world.observe();
-    } else if (s.source === "demo" && this.demoWorld) {
-      this.demoWorld.step(dtReal * speed);
-      this.demoClock += dtReal * speed;
-      clock = this.demoClock;
-      obs = this.visionObs;
     } else {
       clock = this.realClock();
       obs = this.visionObs;
@@ -311,7 +290,9 @@ class FloorEngine {
       let nextTable = r.table;
       // Populate live POS check when table enters DINING with no bill yet.
       if (nextTable.status === "DINING" && nextTable.posBillIdr === 0) {
-        const isCamper = nextTable.id === "T2";
+        // Scripted showcase: in the simulator Meja 2 is the low-spend "camper".
+        // Camera modes never single out a table by its id.
+        const isCamper = s.source === "sim" && nextTable.id === "T2";
         if (isCamper) {
           nextTable = {
             ...nextTable,
@@ -414,7 +395,7 @@ class FloorEngine {
 
   tableEvent(tableId: string, event: ManualEvent, actor: "staff" | "manager") {
     const s = getState();
-    const world = s.source === "sim" ? this.displayedWorld() : s.source === "demo" ? this.demoWorld : null;
+    const world = s.source === "sim" ? this.displayedWorld() : null;
     world?.command(tableId, event);
     if (s.source === "sim") {
       const shadow = s.sim.aiMode ? this.simManual : this.simAI;
@@ -482,7 +463,6 @@ class FloorEngine {
       setState({ tables: s.tables.map((t) => (t.id === table_id ? { ...t, kitchenPriority: priority_level } : t)) });
       this.simAI?.setPriority(table_id, priority_level);
       this.simManual?.setPriority(table_id, priority_level);
-      this.demoWorld?.setPriority(table_id, priority_level);
       addLedger({ kind: "kitchen_priority", label: meta.title, costIdr: 0, protectedIdr: meta.protectedIdr });
     } else if (action.tool === "draft_recovery_voucher") {
       const { table_id, discount_pct, max_value_idr } = action.input;
@@ -510,7 +490,6 @@ class FloorEngine {
       });
       store.pushDispatchAnimation(table_id, `Recovery Voucher → ${target?.name ?? table_id}`, "serve");
       this.displayedWorld()?.setVoucher(table_id);
-      this.demoWorld?.setVoucher(table_id);
       addLedger({ kind: "voucher", label: meta.title, costIdr: meta.costIdr, protectedIdr: meta.protectedIdr });
     } else if (action.tool === "draft_staff_reassignment") {
       const { staff_id, target_zone, shift_extension_mins } = action.input;
@@ -532,7 +511,6 @@ class FloorEngine {
         store.pushDispatchAnimation(targetDirty.id, `Runner dispatched → Zone ${target_zone}`, "clean");
       }
       this.displayedWorld()?.addRunner(target_zone);
-      this.demoWorld?.addRunner(target_zone);
       addLedger({ kind: "reassignment", label: meta.title, costIdr: meta.costIdr, protectedIdr: meta.protectedIdr });
     } else if (action.tool === "propose_floor_policy") {
       if (action.input.policy !== "pause_walkins") {
@@ -553,7 +531,7 @@ class FloorEngine {
     const s = getState();
     const now = s.clock;
     const sec = (v: number | null) => (v === null ? 0 : Math.max(0, Math.round((now - v) / 1000)));
-    const qDepth = s.source === "sim" ? s.sim.queueDepth : this.demoWorld?.queue.length ?? s.sim.queueDepth;
+    const qDepth = s.sim.queueDepth;
     return {
       capturedAt: new Date().toISOString(),
       source: s.source,

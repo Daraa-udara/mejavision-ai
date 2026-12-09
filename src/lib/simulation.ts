@@ -1,5 +1,5 @@
 // Ground-truth restaurant world used by the 2D floor plan (Mode C) and by the
-// synthetic demo CCTV renderer. Two worlds built from the same seed see the
+// guest queue behind demo CCTV mode. Two worlds built from the same seed see the
 // exact same guest arrivals, so "With MejaVision AI" vs "Manual" differ only
 // in how fast staff notice and react.
 

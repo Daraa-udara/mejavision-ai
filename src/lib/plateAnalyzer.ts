@@ -144,8 +144,13 @@ export function analyzePlate(buf: PixelBuffer): PlateResult {
   return { score, circleScore, whiteFrac, edgeDensity, circle };
 }
 
-/** Plate decision with a per-table empty-surface baseline. */
-export function isPlatePositive(score: number, baseline: number | null): boolean {
-  if (baseline === null) return score >= 0.58;
+/**
+ * Plate decision. With a per-table empty-surface baseline the score must rise
+ * clearly above it. Without one (the table was never seen empty), white paper
+ * such as a menu or a receipt scores high on whiteness and edges alone, so a
+ * strong round rim is also required.
+ */
+export function isPlatePositive(score: number, baseline: number | null, circleScore = 1): boolean {
+  if (baseline === null) return score >= 0.58 && circleScore >= 0.75;
   return score >= Math.max(0.45, baseline + 0.18);
 }

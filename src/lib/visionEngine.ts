@@ -8,8 +8,9 @@
 //                       clusters dining tables / chairs / tableware into locked zones
 //   zoomInspect()     – per-table crop at native resolution, upscaled 6-8x, secondary
 //                       inference for small tableware + Tabletop Surface Analyzer
-//   observeTables()   – person ↔ seating-perimeter overlap + tableware evidence
-//   VisionPipeline    – round-robin inference loop, decoupled from the 60fps overlay
+//   observeTables()   – deduped persons, each assigned to ONE table + tableware evidence
+//   VisionPipeline    – full frame + one 2x2 HD tile + one table zoom per loop,
+//                       decoupled from the 60fps overlay
 
 import type { Detection, ROI, TableObservation, TableState } from "./types";
 import { analyzePlate, isPlatePositive, type PlateResult } from "./plateAnalyzer";
@@ -21,6 +22,18 @@ export const TABLEWARE = new Set([
   "pizza", "sandwich", "cake", "donut", "broccoli", "carrot", "hot dog", "banana", "apple", "orange",
 ]);
 const SCAN_LABELS = new Set(["dining table", "chair", ...TABLEWARE]);
+
+/** Minimum confidence for a person to count as a guest (after deduplication). */
+export const PERSON_MIN_SCORE = 0.3;
+/**
+ * Inside a known table zone a cup or glass is expected, and on real CCTV it is
+ * only a few pixels wide, so the zoom pass accepts lower confidence. Tested on
+ * the café frame: at this level tableware appeared only on tables that really
+ * had some; tables with just a menu, or nothing, stayed clear.
+ */
+const ZOOM_WARE_MIN_SCORE = 0.15;
+/** A cup or bowl larger than this share of its table is a misread (e.g. a pendant lamp read as "bowl"). */
+const MAX_WARE_TABLE_SHARE = 0.6;
 
 // ---------------------------------------------------------------------------
 // Model loading
@@ -78,6 +91,77 @@ const clampRoi = (r: ROI): ROI => {
 
 const center = (r: ROI) => ({ cx: r.x + r.w / 2, cy: r.y + r.h / 2 });
 const inside = (px: number, py: number, r: ROI) => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+const area = (r: ROI) => Math.max(0, r.w) * Math.max(0, r.h);
+const interArea = (a: ROI, b: ROI) =>
+  Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
+  Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+
+/**
+ * Non-maximum suppression per label. The full frame, the HD tiles and the
+ * table zooms see the same objects, so without this one guest is counted
+ * two or three times.
+ */
+export function dedupeDetections(dets: Detection[], iouThr = 0.45, containThr = 0.75): Detection[] {
+  const kept: Detection[] = [];
+  for (const d of [...dets].sort((a, b) => b.score - a.score)) {
+    const dup = kept.some(
+      (k) =>
+        k.label === d.label &&
+        (iou(k, d) > iouThr || interArea(k, d) / Math.max(1e-9, Math.min(area(k), area(d))) > containThr),
+    );
+    if (!dup) kept.push(d);
+  }
+  return kept;
+}
+
+/** Tableware must sit on the table and be table-sized or smaller. */
+export function isPlausibleTableware(d: Detection, roi: ROI): boolean {
+  if (!TABLEWARE.has(d.label)) return false;
+  const c = center(d);
+  return inside(c.cx, c.cy, roi) && area(d) <= area(roi) * MAX_WARE_TABLE_SHARE;
+}
+
+/**
+ * Assign every person to at most ONE table: the one whose seating perimeter
+ * overlaps the person's upper body (where a seated guest meets the table)
+ * the most. Previously a guest between two tables was counted at both, and a
+ * waiter walking past counted at every table they overlapped.
+ */
+export function assignPersons(tables: { id: string; roi: ROI }[], persons: Detection[]): Map<string, Detection[]> {
+  const out = new Map<string, Detection[]>(tables.map((t) => [t.id, []]));
+  for (const p of persons) {
+    const upper: ROI = { x: p.x, y: p.y, w: p.w, h: p.h * 0.5 };
+    const uc = center(upper);
+    let best: { id: string; score: number } | null = null;
+    for (const t of tables) {
+      const perimeter = expand(t.roi, 0.35);
+      const frac = interArea(upper, perimeter) / Math.max(1e-9, area(upper));
+      if (frac <= 0.3 && !inside(uc.cx, uc.cy, perimeter)) continue;
+      const tc = center(t.roi);
+      const score = frac - 0.5 * Math.hypot(tc.cx - uc.cx, tc.cy - uc.cy);
+      if (!best || score > best.score) best = { id: t.id, score };
+    }
+    if (best) out.get(best.id)!.push(p);
+  }
+  return out;
+}
+
+/** Tiny grayscale signature, used to tell a still frame from a moving one. */
+function frameSignature(src: HTMLCanvasElement): Float32Array {
+  const c = document.createElement("canvas");
+  c.width = c.height = 16;
+  const ctx = c.getContext("2d", { willReadFrequently: true })!;
+  ctx.drawImage(src, 0, 0, 16, 16);
+  const d = ctx.getImageData(0, 0, 16, 16).data;
+  const sig = new Float32Array(256);
+  for (let i = 0; i < 256; i++) sig[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  return sig;
+}
+const signatureDiff = (a: Float32Array, b: Float32Array) => {
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]);
+  return s / a.length;
+};
 
 type Frame = HTMLVideoElement | HTMLCanvasElement;
 const frameSize = (f: Frame) =>
@@ -145,12 +229,14 @@ export interface ScanResult {
 export async function autoScanTables(
   model: CocoModel | null,
   video: HTMLVideoElement,
-  opts: { frames?: number; gt?: () => Detection[]; onProgress?: (p: number, label: string) => void } = {},
+  opts: { frames?: number; onProgress?: (p: number, label: string) => void } = {},
 ): Promise<ScanResult> {
   const frames = opts.frames ?? 4;
   const raw: Detection[] = [];
   const snap = document.createElement("canvas");
   let passes = 0;
+  let distinct = 0;
+  let prevSig: Float32Array | null = null;
   for (let f = 0; f < frames; f++) {
     await new Promise((r) => setTimeout(r, f === 0 ? 0 : 280));
     const { w, h } = frameSize(video);
@@ -159,6 +245,12 @@ export async function autoScanTables(
     snap.width = w;
     snap.height = h;
     snap.getContext("2d")!.drawImage(video, 0, 0, w, h);
+    // A frame that is (nearly) identical to the previous one is not new
+    // evidence: re-detecting it would make one false positive look confirmed.
+    const sig = frameSignature(snap);
+    if (prevSig && signatureDiff(sig, prevSig) < 1.5) continue;
+    prevSig = sig;
+    distinct++;
     if (model) {
       opts.onProgress?.((f * 5) / (frames * 5), `Frame ${f + 1}/${frames}: full-frame pass`);
       raw.push(...(await detectRegion(model, snap, { x: 0, y: 0, w: 1, h: 1 }, 960, "coco", 40, 0.3)).dets);
@@ -169,10 +261,9 @@ export async function autoScanTables(
         passes++;
       }
     }
-    if (opts.gt) raw.push(...opts.gt());
   }
   opts.onProgress?.(1, "Clustering table zones");
-  return { zones: clusterTableZones(raw.filter((d) => SCAN_LABELS.has(d.label)), Math.max(1, frames)), raw, passes };
+  return { zones: clusterTableZones(raw.filter((d) => SCAN_LABELS.has(d.label)), Math.max(1, distinct)), raw, passes };
 }
 
 /** Exported for testing. Greedy merge of table boxes + clustering of orphan chairs/tableware. */
@@ -197,7 +288,10 @@ export function clusterTableZones(dets: Detection[], frames: number): ROI[] {
 
   // 2. Orphan chairs / tableware (wide-angle CCTV often misses the table itself).
   const orphans = dets.filter(
-    (d) => d.label !== "dining table" && !zones.some((z) => inside(d.x + d.w / 2, d.y + d.h / 2, expand(z, 0.25))),
+    (d) =>
+      d.label !== "dining table" &&
+      !(TABLEWARE.has(d.label) && area(d) > 0.02) && // a "bowl" 2% of the frame is a lamp or a sofa, not a bowl
+      !zones.some((z) => inside(d.x + d.w / 2, d.y + d.h / 2, expand(z, 0.25))),
   );
   const clusters: Detection[][] = [];
   for (const d of orphans) {
@@ -237,13 +331,15 @@ export async function zoomInspect(model: CocoModel | null, frame: Frame, roi: RO
   const { w: FW, h: FH } = frameSize(frame);
   const region = clampRoi(expand(roi, 0.06));
   const longPx = Math.max(region.w * FW, region.h * FH);
-  // Native-resolution crop, upscaled 6-8x (bounded so the tensor stays ~1024 px).
+  // Native-resolution crop, upscaled 2-8x (bounded so the tensor stays ~1024 px).
   const zoom = Math.max(2, Math.min(8, 1024 / longPx));
   let dets: Detection[] = [];
   if (model) {
-    dets = (await detectRegion(model, frame, region, longPx * zoom, "zoom", 30, 0.28)).dets.filter(
-      (d) => TABLEWARE.has(d.label) || d.label === "person",
-    );
+    // Two scales: SSD anchors suit different object sizes, and on real CCTV a
+    // cup found at 300 px can vanish at 1024 px (and the other way round).
+    const near = (await detectRegion(model, frame, region, longPx * zoom, "zoom", 30, ZOOM_WARE_MIN_SCORE)).dets;
+    const far = (await detectRegion(model, frame, region, Math.max(longPx * 2, 300), "zoom", 30, ZOOM_WARE_MIN_SCORE)).dets;
+    dets = dedupeDetections(near.concat(far).filter((d) => TABLEWARE.has(d.label)));
   }
   // Surface analyzer on the centre 60% of the table ROI, at 96x96.
   const pc = canvas("plate");
@@ -276,30 +372,19 @@ export function observeTables(
   now = performance.now(),
   freshMs = 4000,
 ): Record<string, TableObservation> {
-  const persons = frameDets.filter((d) => d.label === "person" && d.score >= 0.4);
-  const ware = frameDets.filter((d) => TABLEWARE.has(d.label));
+  const persons = frameDets.filter((d) => d.label === "person" && d.score >= PERSON_MIN_SCORE);
+  const seated = assignPersons(tables, persons);
   const out: Record<string, TableObservation> = {};
   for (const t of tables) {
-    const perimeter = expand(t.roi, 0.35);
-    let personCount = 0;
-    for (const p of persons) {
-      const ix = Math.max(0, Math.min(p.x + p.w, perimeter.x + perimeter.w) - Math.max(p.x, perimeter.x));
-      const iy = Math.max(0, Math.min(p.y + p.h, perimeter.y + perimeter.h) - Math.max(p.y, perimeter.y));
-      const frac = (ix * iy) / Math.max(1e-6, p.w * p.h);
-      const c = center(p);
-      if (frac > 0.3 || inside(c.cx, c.cy, perimeter)) personCount++;
-    }
+    const personCount = seated.get(t.id)?.length ?? 0;
     const z = zooms.get(t.id);
     const fresh = z && now - z.t < freshMs;
     const labels = new Set<string>();
-    if (fresh) for (const d of z!.dets) if (TABLEWARE.has(d.label)) labels.add(d.label);
-    for (const d of ware) {
-      const c = center(d);
-      if (inside(c.cx, c.cy, t.roi)) labels.add(d.label);
-    }
+    if (fresh) for (const d of z!.dets) if (isPlausibleTableware(d, expand(t.roi, 0.06))) labels.add(d.label);
+    for (const d of frameDets) if (isPlausibleTableware(d, t.roi)) labels.add(d.label);
     const plateScore = fresh ? z!.plate.score : t.lastObs?.plateScore ?? 0;
     const base = baselines.get(t.id) ?? null;
-    const platePos = fresh ? isPlatePositive(plateScore, base) : false;
+    const platePos = fresh ? isPlatePositive(plateScore, base, z!.plate.circleScore) : false;
     if (platePos) labels.add("plate");
     // Learn the empty-surface baseline only while the table is idle and clean.
     if (fresh && t.status === "AVAILABLE" && personCount === 0 && labels.size === 0 && plateScore < 0.5) {
@@ -322,17 +407,19 @@ export function observeTables(
 export interface PipelineDeps {
   getModel: () => CocoModel | null;
   getTables: () => TableState[];
-  gt?: () => Detection[];
   onObservations: (obs: Record<string, TableObservation>) => void;
   onStats: (s: { inferenceMs: number; loopFps: number; lastZoomTable: string | null; lastZoomFactor: number }) => void;
 }
 
 export class VisionPipeline {
+  /** What the overlay draws: deduped guests (tableId set when assigned) + accepted tableware. */
   detections: Detection[] = [];
   zooms = new Map<string, ZoomResult>();
   baselines = new Map<string, number>();
+  private tiles = new Map<number, { dets: Detection[]; t: number }>();
   private running = false;
   private rr = 0;
+  private tileRr = 0;
   private fps = 0;
 
   constructor(private video: HTMLVideoElement, private deps: PipelineDeps) {}
@@ -355,10 +442,16 @@ export class VisionPipeline {
         const t0 = performance.now();
         const model = this.deps.getModel();
         const tables = this.deps.getTables();
-        let frameDets: Detection[] = [];
         try {
-          if (model) frameDets = (await detectRegion(model, v, { x: 0, y: 0, w: 1, h: 1 }, 800, "coco", 30, 0.4)).dets;
-          if (this.deps.gt) frameDets = frameDets.concat(this.deps.gt());
+          let fullDets: Detection[] = [];
+          if (model) {
+            fullDets = (await detectRegion(model, v, { x: 0, y: 0, w: 1, h: 1 }, 800, "coco", 30, PERSON_MIN_SCORE)).dets;
+            // One 2x2 HD tile per loop: small, distant guests that the
+            // downscaled full frame misses are found here.
+            const ti = this.tileRr++ % TILES.length;
+            const td = (await detectRegion(model, v, TILES[ti], 1280, "coco", 40, PERSON_MIN_SCORE)).dets;
+            this.tiles.set(ti, { dets: td, t: performance.now() });
+          }
           let zoomTable: TableState | null = null;
           let zoomFactor = 0;
           if (tables.length) {
@@ -373,11 +466,13 @@ export class VisionPipeline {
           const now = performance.now();
           // A zoom result stays valid for ~2.5 round-robin cycles, so cleared
           // tableware stops counting soon after the next visit.
-          const cycleMs = this.fps > 0 ? (tables.length / this.fps) * 1000 : 4000;
+          const cycleMs = this.fps > 0 ? (Math.max(tables.length, TILES.length) / this.fps) * 1000 : 4000;
           const freshMs = Math.min(4000, Math.max(800, cycleMs * 2.5));
-          const zoomDets = [...this.zooms.values()].filter((z) => now - z.t < freshMs).flatMap((z) => z.dets);
-          this.detections = frameDets.concat(zoomDets);
-          this.deps.onObservations(observeTables(tables, frameDets, this.zooms, this.baselines, now, freshMs));
+          const tileDets = [...this.tiles.values()].filter((x) => now - x.t < freshMs).flatMap((x) => x.dets);
+          const frameDets = dedupeDetections(fullDets.concat(tileDets));
+          const obs = observeTables(tables, frameDets, this.zooms, this.baselines, now, freshMs);
+          this.deps.onObservations(obs);
+          this.detections = this.overlayDetections(tables, frameDets, now, freshMs);
           const dt = now - last;
           last = now;
           this.fps = this.fps ? this.fps * 0.85 + (1000 / Math.max(1, dt)) * 0.15 : 1000 / Math.max(1, dt);
@@ -394,5 +489,22 @@ export class VisionPipeline {
       // Yield to the UI thread; without a model the analyzer alone runs ~8 Hz.
       await new Promise((r) => setTimeout(r, this.deps.getModel() ? 10 : 120));
     }
+  }
+
+  /** Only the evidence the state machine actually used, so the overlay never shows a box that was ignored. */
+  private overlayDetections(tables: TableState[], frameDets: Detection[], now: number, freshMs: number): Detection[] {
+    const persons = frameDets.filter((d) => d.label === "person" && d.score >= PERSON_MIN_SCORE);
+    const seated = assignPersons(tables, persons);
+    const owner = new Map<Detection, string>();
+    for (const [id, ps] of seated) for (const p of ps) owner.set(p, id);
+    const out: Detection[] = persons.map((p) => ({ ...p, tableId: owner.get(p) }));
+    const ware: Detection[] = [];
+    for (const t of tables) {
+      for (const d of frameDets) if (isPlausibleTableware(d, t.roi)) ware.push({ ...d, tableId: t.id });
+      const z = this.zooms.get(t.id);
+      if (z && now - z.t < freshMs)
+        for (const d of z.dets) if (isPlausibleTableware(d, expand(t.roi, 0.06))) ware.push({ ...d, tableId: t.id });
+    }
+    return out.concat(dedupeDetections(ware));
   }
 }

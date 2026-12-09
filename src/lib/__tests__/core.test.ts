@@ -4,6 +4,8 @@ import { applyManualEvent, createTable, defaultConfig, stepTable } from "../stat
 import type { TableObservation, TableState } from "../types";
 import { SimWorld } from "../simulation";
 import { analyzePlate, isPlatePositive } from "../plateAnalyzer";
+import { assignPersons, clusterTableZones, dedupeDetections, isPlausibleTableware, observeTables } from "../visionEngine";
+import type { Detection } from "../types";
 import { runLocalPlanner, resumeLocalPlanner } from "../agent/localPlanner";
 import { normalizeAction, parseBudgetIdr } from "../agent/tools";
 import type { FloorSnapshot } from "../agent/protocol";
@@ -197,4 +199,59 @@ test("audit trail is a verifiable hash chain", () => {
 test("economics model: AI uplift is positive", () => {
   const s = summarize({ tables: 8, avgCheckIdr: 85_000 });
   assert.ok(s.monthlyUplift > 0 && s.aiSla > s.manualSla && s.aiTurnsPerTable > s.manualTurnsPerTable);
+});
+
+// ---- vision evidence logic --------------------------------------------------
+const det = (label: string, score: number, x: number, y: number, w: number, h: number): Detection => ({ label, score, x, y, w, h, source: "coco" });
+
+test("duplicate detections of one guest (full frame + HD tile) are merged", () => {
+  const a = det("person", 0.89, 0.32, 0.4, 0.19, 0.44);
+  const b = det("person", 0.41, 0.33, 0.39, 0.19, 0.21); // same man, upper body only
+  const other = det("person", 0.6, 0.7, 0.3, 0.1, 0.3);
+  const out = dedupeDetections([b, a, other]);
+  assert.equal(out.length, 2);
+  assert.ok(out.includes(a) && out.includes(other));
+});
+
+test("a guest between two tables is counted at exactly one table", () => {
+  const tables = [
+    { id: "T1", roi: { x: 0.3, y: 0.3, w: 0.1, h: 0.1 } },
+    { id: "T2", roi: { x: 0.42, y: 0.3, w: 0.1, h: 0.1 } },
+  ];
+  const guest = det("person", 0.8, 0.33, 0.28, 0.1, 0.3); // upper body overlaps both perimeters, closer to T1
+  const seated = assignPersons(tables, [guest]);
+  const total = [...seated.values()].reduce((n, ps) => n + ps.length, 0);
+  assert.equal(total, 1);
+  assert.equal(seated.get("T1")!.length, 1);
+});
+
+test("a person far from every table is not counted as a guest", () => {
+  const seated = assignPersons([{ id: "T1", roi: { x: 0.1, y: 0.1, w: 0.1, h: 0.1 } }], [det("person", 0.9, 0.8, 0.6, 0.1, 0.3)]);
+  assert.equal(seated.get("T1")!.length, 0);
+});
+
+test("a lamp read as a giant 'bowl' is not tableware", () => {
+  const roi = { x: 0.4, y: 0.4, w: 0.13, h: 0.13 };
+  assert.ok(!isPlausibleTableware(det("bowl", 0.36, 0.38, 0.3, 0.21, 0.26), roi));
+  assert.ok(isPlausibleTableware(det("wine glass", 0.44, 0.45, 0.42, 0.03, 0.05), roi));
+  assert.ok(!isPlausibleTableware(det("laptop", 0.9, 0.45, 0.42, 0.03, 0.05), roi));
+});
+
+test("auto-scan clustering ignores a lamp-sized 'bowl' even when seen in every frame", () => {
+  const lamp = det("bowl", 0.36, 0.44, 0.24, 0.21, 0.26);
+  assert.equal(clusterTableZones([lamp, lamp, lamp, lamp], 4).length, 0);
+});
+
+test("white paper without a round rim is not a plate when the table was never seen empty", () => {
+  assert.ok(!isPlatePositive(0.77, null, 0.47)); // menu card: bright + edgy, no circle
+  assert.ok(isPlatePositive(0.68, null, 0.89)); // glasses / plate: strong round rim
+  assert.ok(isPlatePositive(0.7, 0.3, 0.2)); // with a baseline the rise above empty decides
+});
+
+test("observeTables: one guest, no double count, ignored lamp", () => {
+  const t1 = createTable("T1", "Meja 1", "A", { x: 0.3, y: 0.3, w: 0.1, h: 0.1 }, 0);
+  const t2 = createTable("T2", "Meja 2", "A", { x: 0.42, y: 0.3, w: 0.1, h: 0.1 }, 0);
+  const obs = observeTables([t1, t2], [det("person", 0.8, 0.37, 0.28, 0.1, 0.3), det("bowl", 0.5, 0.3, 0.2, 0.3, 0.3)], new Map(), new Map(), 0);
+  assert.equal(obs.T1.personCount + obs.T2.personCount, 1);
+  assert.ok(!obs.T1.tablewarePresent && !obs.T2.tablewarePresent);
 });

@@ -5,7 +5,10 @@ import {
   Camera,
   CameraOff,
   Crosshair,
+  Eye,
+  EyeOff,
   Film,
+  LayoutGrid,
   Loader2,
   MousePointer2,
   Plus,
@@ -14,19 +17,20 @@ import {
   ShieldCheck,
   SwitchCamera,
   Trash2,
-  Upload,
+  Users,
+  UtensilsCrossed,
 } from "lucide-react";
 import { floorEngine } from "@/lib/floorEngine";
 import { getState, setState, useStore } from "@/lib/store";
-import { DemoRenderer, DEMO_H, DEMO_W } from "@/lib/demoFootage";
+import { CctvStillRenderer, DEMO_H, DEMO_W, DEMO_ZONES } from "@/lib/cctvStill";
 import { VisionPipeline, autoScanTables, expand, loadModel } from "@/lib/visionEngine";
 import { STATUS_META } from "@/lib/status";
 import { activeTimerMs } from "@/lib/stateMachine";
 import { formatClock } from "@/lib/economics";
-import type { ROI } from "@/lib/types";
+import type { ROI, TableState } from "@/lib/types";
 
 type CocoModel = import("@tensorflow-models/coco-ssd").ObjectDetection;
-type Mode = "demo" | "upload" | "webcam";
+type Mode = "demo" | "webcam";
 
 /** Where the video's pixels actually land inside the element (handles any letterbox). */
 function contentRect(video: HTMLVideoElement, el: DOMRect) {
@@ -49,12 +53,10 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<CocoModel | null>(null);
   const pipelineRef = useRef<VisionPipeline | null>(null);
-  const rendererRef = useRef<DemoRenderer | null>(null);
+  const rendererRef = useRef<CctvStillRenderer | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const urlRef = useRef<string | null>(null);
   const dragRef = useRef<Drag | null>(null);
   const selectedRef = useRef<string | null>(null);
-  const gtRef = useRef(true);
 
   const [aspect, setAspect] = useState(16 / 9);
   const [hasVideo, setHasVideo] = useState(false);
@@ -63,13 +65,16 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [facing, setFacing] = useState<"environment" | "user">("environment");
   const [instant, setInstant] = useState(false);
-  const [gtAssist, setGtAssist] = useState(true);
   const [camError, setCamError] = useState<string | null>(null);
+  const [showBoxes, setShowBoxes] = useState(true);
+  const showBoxesRef = useRef(true);
+  showBoxesRef.current = showBoxes;
   const vision = useStore((s) => s.vision);
   const tableCount = useStore((s) => s.tables.length);
+  const tables = useStore((s) => s.tables);
+  const clock = useStore((s) => s.clock);
 
   selectedRef.current = selected;
-  gtRef.current = gtAssist;
 
   // ---- model -------------------------------------------------------------
   useEffect(() => {
@@ -108,8 +113,12 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     const p = new VisionPipeline(video, {
       getModel: () => modelRef.current,
       getTables: () => getState().tables,
-      gt: () => (rendererRef.current && gtRef.current ? rendererRef.current.groundTruth() : []),
-      onObservations: (obs) => floorEngine.setVisionObservations(obs),
+      // Do not judge tables while the person detector is still loading: an
+      // occupied table with a cup would read as "abandoned, dirty".
+      onObservations: (obs) => {
+        if (getState().vision.modelStatus === "loading") return;
+        floorEngine.setVisionObservations(obs);
+      },
       onStats: (st) => {
         const now = performance.now();
         if (now - lastStats < 400) return;
@@ -137,16 +146,20 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         model = (await loadModel()).model;
         modelRef.current = model;
       } catch {
-        model = null; // ground truth / manual zones still work
+        model = null; // manual zones still work
       }
     }
     const res = await autoScanTables(model, video, {
       frames: 4,
-      gt: rendererRef.current && gtRef.current ? () => rendererRef.current!.groundTruth() : undefined,
       onProgress: (p, label) => setScan({ p, label }),
     });
-    if (res.zones.length) floorEngine.setZones(res.zones, `auto-scan: ${res.passes} inference passes over 4 frames`);
-    setScan(res.zones.length ? null : { p: 1, label: "No tables found — draw zones with + Add Table Zone" });
+    if (res.zones.length) floorEngine.setZones(res.zones, `auto-scan: ${res.passes} inference passes`);
+    const kept = getState().tables.length;
+    setScan(
+      res.zones.length
+        ? null
+        : { p: 1, label: kept ? `No tables detected with confidence — kept your ${kept} current zones` : "No tables found — draw zones with + Add Table Zone" },
+    );
     if (!res.zones.length) setTimeout(() => setScan(null), 3500);
     startPipeline();
   }, [startPipeline]);
@@ -156,9 +169,18 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     if (!v || !v.videoWidth) return;
     setAspect(v.videoWidth / v.videoHeight);
     setHasVideo(true);
-    if (getState().tables.length === 0 && !instant) void runAutoScan();
-    else startPipeline();
-  }, [runAutoScan, startPipeline, instant]);
+    if (getState().tables.length === 0 && !instant) {
+      if (mode === "demo") {
+        floorEngine.setZones(DEMO_ZONES, "café camera calibration (fixed mount)");
+        startPipeline();
+      } else void runAutoScan();
+    } else startPipeline();
+  }, [runAutoScan, startPipeline, instant, mode]);
+
+  const applyCalibratedZones = () => {
+    floorEngine.setZones(DEMO_ZONES, "café camera calibration (fixed mount)");
+    setSelected(null);
+  };
 
   // ---- sources --------------------------------------------------------------
   const teardownSource = () => {
@@ -167,8 +189,6 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     rendererRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
-    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
-    urlRef.current = null;
     const v = videoRef.current;
     if (v) {
       v.pause();
@@ -181,14 +201,23 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
 
   const loadDemo = useCallback(() => {
     teardownSource();
-    if (!floorEngine.demoWorld) floorEngine.setSource("demo");
-    const world = floorEngine.demoWorld!;
-    const r = new DemoRenderer(world);
+    setCamError(null);
+    const r = new CctvStillRenderer();
     rendererRef.current = r;
-    const stream = r.start();
-    const v = videoRef.current!;
-    v.srcObject = stream;
-    void v.play().catch(() => undefined);
+    r.start()
+      .then((stream) => {
+        if (rendererRef.current !== r) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        const v = videoRef.current!;
+        v.srcObject = stream;
+        void v.play().catch(() => undefined);
+      })
+      .catch(() => {
+        if (rendererRef.current === r) setCamError("Could not load the café CCTV frame.");
+      });
   }, []);
 
   const startCamera = useCallback(async (face: "environment" | "user") => {
@@ -217,18 +246,6 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     return () => teardownSource();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
-
-  const onFile = (f: File | undefined) => {
-    if (!f) return;
-    teardownSource();
-    floorEngine.setSource("upload");
-    const url = URL.createObjectURL(f); // stays local: blob: URL, never uploaded
-    urlRef.current = url;
-    const v = videoRef.current!;
-    v.src = url;
-    v.loop = true;
-    void v.play().catch(() => undefined);
-  };
 
   const toggleInstant = (on: boolean) => {
     setInstant(on);
@@ -271,23 +288,45 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
       const sel = selectedRef.current;
       const pipe = pipelineRef.current;
 
-      // detections
-      if (pipe) {
+      // detections: only the evidence the state machine used. No text on the
+      // picture (the panel below lists it); a line links each guest to the
+      // table they are counted at.
+      if (pipe && showBoxesRef.current) {
+        const byId = new Map(s.tables.map((t) => [t.id, t]));
         for (const d of pipe.detections) {
-          if (d.label === "dining table") continue;
-          const person = d.label === "person";
           ctx.save();
-          ctx.strokeStyle = person ? "#facc15" : "#22d3ee";
-          ctx.lineWidth = person ? 1.5 : 1.2;
-          if (d.source === "sim") ctx.setLineDash([4, 3]);
-          ctx.strokeRect(X(d.x), Y(d.y), d.w * cr.w, d.h * cr.h);
-          ctx.setLineDash([]);
-          ctx.font = "10px ui-monospace, monospace";
-          const tag = `${d.label}${d.source === "sim" ? " SIM" : d.source === "zoom" ? " ZOOM" : ""} ${(d.score * 100) | 0}%`;
-          ctx.fillStyle = "rgba(6,8,13,0.75)";
-          ctx.fillRect(X(d.x), Y(d.y) - 12, ctx.measureText(tag).width + 6, 12);
-          ctx.fillStyle = person ? "#fde68a" : "#a5f3fc";
-          ctx.fillText(tag, X(d.x) + 3, Y(d.y) - 3);
+          if (d.label === "person") {
+            const table = d.tableId ? byId.get(d.tableId) : undefined;
+            if (table) {
+              const ux = X(d.x + d.w / 2), uy = Y(d.y + d.h * 0.25);
+              const tx = X(table.roi.x + table.roi.w / 2), ty = Y(table.roi.y + table.roi.h / 2);
+              ctx.strokeStyle = "rgba(250,204,21,0.45)";
+              ctx.lineWidth = 1;
+              ctx.strokeRect(X(d.x), Y(d.y), d.w * cr.w, d.h * cr.h);
+              ctx.strokeStyle = "#facc15";
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.moveTo(ux, uy);
+              ctx.lineTo(tx, ty);
+              ctx.stroke();
+              ctx.fillStyle = "#facc15";
+              ctx.beginPath();
+              ctx.arc(ux, uy, 4, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = "#06080d";
+              ctx.lineWidth = 1;
+              ctx.stroke();
+            } else {
+              ctx.strokeStyle = "rgba(228,228,231,0.55)";
+              ctx.lineWidth = 1;
+              ctx.setLineDash([4, 3]);
+              ctx.strokeRect(X(d.x), Y(d.y), d.w * cr.w, d.h * cr.h);
+            }
+          } else {
+            ctx.strokeStyle = "#f472b6";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(X(d.x), Y(d.y), d.w * cr.w, d.h * cr.h);
+          }
           ctx.restore();
         }
       }
@@ -316,7 +355,7 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         }
         // plate circle from the surface analyzer
         const z = pipe?.zooms.get(t.id);
-        if (z?.plate.circle && z.plate.score > 0.45) {
+        if (showBoxesRef.current && z?.plate.circle && t.lastObs?.tablewareLabels.includes("plate")) {
           const c = z.plate.circle;
           ctx.strokeStyle = "rgba(255,255,255,0.8)";
           ctx.setLineDash([3, 3]);
@@ -325,21 +364,17 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
           ctx.stroke();
           ctx.setLineDash([]);
         }
-        const label = `${t.name} · ${m.label.toUpperCase()} ${formatClock(activeTimerMs(t, s.clock))}`;
-        ctx.font = "600 11px ui-sans-serif, system-ui";
+        // Compact tag: table number + status + timer. Details live in the panel below.
+        const num = t.name.replace(/\D/g, "") || t.name;
+        const label = `${num} · ${m.label.toUpperCase()} ${formatClock(activeTimerMs(t, s.clock))}`;
+        ctx.font = "700 11px ui-sans-serif, system-ui";
         const tw = ctx.measureText(label).width + 10;
+        const lx = Math.min(Math.max(cr.x, x), cr.x + cr.w - tw);
+        const ly = y - 17 >= cr.y ? y - 17 : y + 1; // keep the tag inside the picture
         ctx.fillStyle = m.hex;
-        ctx.fillRect(x, y - 17, tw, 17);
+        ctx.fillRect(lx, ly, tw, 17);
         ctx.fillStyle = "#06080d";
-        ctx.fillText(label, x + 5, y - 5);
-        if (s.vision.lastZoomTable === t.name) {
-          const zt = `ZOOM ${s.vision.lastZoomFactor.toFixed(1)}x · plate ${(t.lastObs?.plateScore ?? 0).toFixed(2)}`;
-          ctx.font = "10px ui-monospace, monospace";
-          ctx.fillStyle = "rgba(6,8,13,0.78)";
-          ctx.fillRect(x, y + h + 2, ctx.measureText(zt).width + 8, 14);
-          ctx.fillStyle = "#67e8f9";
-          ctx.fillText(zt, x + 4, y + h + 12);
-        }
+        ctx.fillText(label, lx + 5, ly + 12);
       }
 
       const d = dragRef.current;
@@ -457,15 +492,8 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         {mode === "demo" && (
           <button className="btn-ghost !py-1.5 text-xs sm:text-sm" onClick={loadDemo}>
             <Film className="h-4 w-4 text-emerald-300" />
-            Load Demo Restaurant CCTV
+            Reload Café CCTV
           </button>
-        )}
-        {mode === "upload" && (
-          <label className="btn-ghost cursor-pointer !py-1.5 text-xs sm:text-sm">
-            <Upload className="h-4 w-4 text-cyan-300" />
-            Upload CCTV (.mp4/.webm)
-            <input type="file" accept="video/mp4,video/webm,video/*" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
-          </label>
         )}
         {mode === "webcam" && (
           <>
@@ -497,6 +525,12 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
             </button>
           </>
         )}
+        {mode === "demo" && (
+          <button className="btn-ghost !py-1.5 text-xs sm:text-sm" disabled={!hasVideo || !!scan} onClick={applyCalibratedZones} title="The 10 table outlines drawn for this fixed café camera">
+            <LayoutGrid className="h-4 w-4 text-emerald-500" />
+            Calibrated Zones
+          </button>
+        )}
         <button className="btn-ghost !py-1.5 text-xs sm:text-sm" disabled={!hasVideo || !!scan} onClick={() => void runAutoScan()}>
           <ScanSearch className="h-4 w-4 text-cyan-300" />
           Auto-Scan Tables
@@ -517,15 +551,11 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
             Delete zone
           </button>
         )}
-        {mode === "demo" && (
-          <label
-            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-black/10 bg-[#F6F6F4] px-2.5 py-1 text-xs font-medium text-zinc-700"
-            title="COCO-SSD is trained on photos, not drawn top-down people. Ground-truth person boxes are drawn dashed and tagged SIM. Plates are still detected from pixels."
-          >
-            <input type="checkbox" checked={gtAssist} onChange={(e) => setGtAssist(e.target.checked)} className="accent-[#18181B]" />
-            SIM person assist
-          </label>
-        )}
+
+        <button className="btn-ghost !py-1.5 text-xs sm:text-sm" onClick={() => setShowBoxes(!showBoxes)} aria-pressed={showBoxes}>
+          {showBoxes ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+          {showBoxes ? "AI boxes on" : "AI boxes off"}
+        </button>
 
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {statusChip}
@@ -554,14 +584,14 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         />
         {!hasVideo && (
           <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-zinc-400">
-            {mode === "upload" && "Upload a restaurant CCTV clip. It is decoded and analysed in this browser tab only."}
             {mode === "webcam" && (camError ?? "Start the camera. Use the back camera on a phone tripod for fixed zones, or Instant mode to point and detect.")}
-            {mode === "demo" && (
-              <span className="flex items-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin text-[#EA580C]" />
-                Rendering demo footage…
-              </span>
-            )}
+            {mode === "demo" &&
+              (camError ?? (
+                <span className="flex items-center gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#EA580C]" />
+                  Loading café CCTV…
+                </span>
+              ))}
           </div>
         )}
         {scan && (
@@ -580,10 +610,72 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         )}
       </div>
 
+      {hasVideo && tables.length > 0 && (
+        <TableEvidence tables={tables} clock={clock} selected={selected} onSelect={(id) => setSelected(id === selected ? null : id)} />
+      )}
+
       <p className="flex items-center gap-1.5 text-[11px] text-zinc-500">
         <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
         Privacy-by-design: frames are processed in-browser with TensorFlow.js. No face recognition, no video upload. Drag zones to move, drag the white corner to resize.
       </p>
+    </div>
+  );
+}
+
+/** Why each table has its status: what the camera saw, in plain words. */
+function TableEvidence({
+  tables,
+  clock,
+  selected,
+  onSelect,
+}: {
+  tables: TableState[];
+  clock: number;
+  selected: string | null;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
+        <span className="font-semibold uppercase tracking-wide text-zinc-600">What the AI sees</span>
+        <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-[#facc15] ring-1 ring-black/40" />guest, linked to their table</span>
+        <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm border-2 border-dashed border-zinc-400" />person not at a table</span>
+        <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm border-2 border-[#f472b6]" />cup / plate / food</span>
+      </div>
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-5">
+        {tables.map((t) => {
+          const m = STATUS_META[t.status];
+          const o = t.lastObs;
+          const people = o?.personCount ?? 0;
+          const ware = o?.tablewareLabels ?? [];
+          return (
+            <button
+              key={t.id}
+              onClick={() => onSelect(t.id)}
+              className={`rounded-lg border bg-white px-2 py-1.5 text-left text-[11px] shadow-xs transition hover:border-black/30 ${
+                selected === t.id ? "border-black/50 ring-1 ring-black/20" : "border-black/10"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="flex items-center gap-1.5 font-semibold text-zinc-900">
+                  <span className="h-2 w-2 rounded-full" style={{ background: m.hex }} />
+                  {t.name}
+                </span>
+                <span className="font-mono text-zinc-500">{formatClock(activeTimerMs(t, clock))}</span>
+              </div>
+              <div className={`mt-0.5 font-semibold ${m.textLight}`}>{m.label}</div>
+              <div className="mt-0.5 flex items-center gap-1 text-zinc-600">
+                <Users className="h-3 w-3 shrink-0" />
+                {people === 0 ? "nobody seated" : `${people} ${people === 1 ? "guest" : "guests"}`}
+              </div>
+              <div className="flex items-center gap-1 text-zinc-600">
+                <UtensilsCrossed className="h-3 w-3 shrink-0" />
+                <span className="truncate">{ware.length ? ware.join(", ") : "no tableware seen"}</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

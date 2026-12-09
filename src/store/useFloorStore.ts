@@ -486,6 +486,8 @@ export function startSync() {
         const cur = useFloorStore.getState();
         useFloorStore.setState({
           ...saved,
+          // Older saves may hold a removed input mode (e.g. "upload"): fall back to the simulator.
+          source: saved.source === "demo" || saved.source === "webcam" || saved.source === "sim" ? saved.source : "sim",
           settings: { ...DEFAULT_SETTINGS, ...saved.settings },
           vision: cur.vision,
           staffTasks: Array.isArray(saved.staffTasks) ? saved.staffTasks : cur.staffTasks,

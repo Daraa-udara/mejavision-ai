@@ -33,7 +33,7 @@ Protected operational routes (`/dashboard`, `/analytics`, `/staff`, and `POST /a
 ## Architecture (`src/lib`)
 
 ```
- CCTV upload / demo canvas / webcam ─┐            Floor simulator (SimWorld ×2) ─┐
+           café CCTV frame / webcam ─┐            Floor simulator (SimWorld ×2) ─┐
                                      ▼                                          │
  visionEngine.ts  COCO-SSD mobilenet_v2 (tfjs WebGL)                            │
    autoScanTables   4 frames × (full + 4 overlapping 2x2 HD tiles) → zones      │
@@ -63,8 +63,11 @@ Money is never taken from the model's arithmetic: payroll cost is recomputed fro
 
 ## Honesty notes (read before judging)
 
-* **Demo CCTV is synthetic.** It is a canvas-rendered top-down restaurant, streamed via `captureStream()` into the same `<video>` pipeline used for uploads. COCO-SSD is trained on photos and does not reliably detect drawn top-down people, so the demo can add **ground-truth person/table boxes**, drawn dashed and tagged `SIM` (toggle: *SIM person assist*). **Plates and tableware are not ground truth**: the zoom pass and the surface analyzer detect them from rendered pixels. Uploaded footage and the webcam use real detections only.
+* **Demo CCTV is one still frame.** It is a real café CCTV image (`public/demo/cafe-interior-cctv.jpg`), streamed via `captureStream()` into the same `<video>` pipeline used for the webcam, on the real-time clock. Every person, cup and plate box is a real COCO-SSD / surface-analyzer detection; nothing is ground truth. Because the frame is still, people never move: table states settle on what the model sees and their timers keep running.
+* **Table zones for the demo camera are calibrated, not detected.** The 10 outlines in `src/lib/cctvStill.ts` were drawn once by hand, as a café would for a fixed camera. They say where the tables are; the status of each table still comes from live detection. COCO-SSD finds almost no tables from this fisheye angle, so *Auto-Scan Tables* keeps the current zones rather than inventing some.
+* **What the detector can and cannot see on this frame.** It finds most seated guests and some glasses and cups; it misses a few guests (e.g. at the front-left table) and some food, so a table where people are eating can still show *Waiting*, then *Urgent SLA*. Each table's evidence (guests counted, tableware seen) is listed under the video, so a wrong status is visible rather than hidden.
+* **How evidence is counted.** Detections from the full frame, one 2x2 HD tile per loop and a two-scale zoom on each table are merged (non-maximum suppression), so one guest is never counted twice; each guest is assigned to one table only; a cup or bowl bigger than its table (the pendant lamp reads as a "bowl") is ignored; white paper without a round rim is not a plate; and tables are not judged until the person detector has loaded.
 * **Analytics figures are a model, not customer data.** Assumptions are listed on `/analytics`. The Floor Simulator's live A/B (identical guest arrivals, AI vs. manual reaction times) measures the same mechanism.
-* **The model weights** (`@tensorflow-models/coco-ssd`) are downloaded once from the public TF Hub / GCS host. No frames are sent anywhere: uploads stay as local `blob:` URLs. If the weights can't load, the pipeline keeps running in analyzer-only mode.
+* **The model weights** (`@tensorflow-models/coco-ssd`) are downloaded once from the public TF Hub / GCS host. No frames are sent anywhere. If the weights can't load, the pipeline keeps running in analyzer-only mode.
 * **The agent session transcript round-trips through the browser**, which keeps the route stateless. It is a single-manager demo, so a production deployment should sign or store sessions server-side and add auth and rate limiting.
 * **The audit chain** uses FNV-1a: it is tamper-*evident* in the UI, not cryptographically secure.

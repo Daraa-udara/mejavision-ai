@@ -46,7 +46,7 @@ const CORE_PILLARS = [
     points: [
       "Decoupled 60 FPS overlay & ~20 FPS WebGL inference",
       "1.5s seating dwell filter & 5s restroom exit grace",
-      "Supports 2D Rush Simulator, Demo CCTV, Local Upload & Webcam",
+      "Supports 2D Rush Simulator, Demo CCTV & Live Webcam",
     ],
   },
   {
@@ -140,7 +140,7 @@ const PRIVACY_PILLARS = [
   {
     icon: EyeOff,
     title: "Zero Cloud Video Egress",
-    desc: "Uploaded footage stays as local browser blob URLs and webcams stay strictly in-memory under Permissions-Policy: camera=(self).",
+    desc: "The demo CCTV frame is analysed in the browser and webcams stay strictly in-memory under Permissions-Policy: camera=(self).",
   },
   {
     icon: ShieldCheck,
@@ -576,7 +576,7 @@ export default function LandingPage() {
                 </h2>
                 <p className="mt-3 text-sm leading-relaxed text-zinc-300 sm:text-[15px]">
                   Sign in with your Google account to enter the live Operations Command Center,
-                  test Edge CV with demo or uploaded CCTV footage, and review Economic Analytics.
+                  test Edge CV with demo CCTV footage or a live camera, and review Economic Analytics.
                 </p>
               </div>
 

@@ -1,5 +1,5 @@
-// Pure, framework-free table state machine. Every input mode (CCTV upload,
-// demo footage, webcam, floor simulator) feeds observations through here, so
+// Pure, framework-free table state machine. Every input mode (demo CCTV,
+// webcam, floor simulator) feeds observations through here, so
 // the four states and their timers mean the same thing everywhere.
 //
 //   AVAILABLE --(person dwell >= 1.5s, no tableware)--> WAITING
