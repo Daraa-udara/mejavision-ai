@@ -1,6 +1,6 @@
 // Deterministic local agent: same tools, same trace format, same HITL gates as
-// the Claude path. Used when no ANTHROPIC_API_KEY is configured so the demo
-// works offline and is reproducible for judges.
+// Claude/OpenAI. Runs when no API key is configured so judges get reliable,
+// multi-step reasoning offline.
 
 import type {
   AgentAction,
@@ -18,45 +18,76 @@ let seq = 0;
 const step = (s: Omit<TraceStep, "id">): TraceStep => ({ ...s, id: `l${Date.now().toString(36)}${seq++}` });
 
 export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResponse {
-  const goal = goalRaw.trim() || "Auto-analyze current floor state";
+  const goal = goalRaw.trim() || "Run Floor & Cashflow Audit";
   const trace: TraceStep[] = [];
   const budget = parseBudgetIdr(goal);
   const zoneFocus = goal.match(/zone\s+([AB])\b/i)?.[1]?.toUpperCase() as "A" | "B" | undefined;
   const sla = snap.settings.slaSeconds;
+  const minSpend = snap.settings.minSpendIdr ?? 50_000;
+  const maxDwell = snap.settings.maxDwellMins ?? 120;
 
   trace.push(step({ kind: "goal", title: goal }));
   const subtasks = [
-    "Read live CV telemetry (states, wait & dirty-idle timers, queue)",
-    "Read staff roster, payroll rates and kitchen backlog",
-    "Escalate kitchen priority for tables near/over SLA (autonomous, low-stakes)",
-    "Draft recovery vouchers for SLA breaches (needs approval)",
-    "Rebalance staff toward the bottleneck zone within budget (needs approval)",
-    "Summarize expected revenue protected vs. cost",
+    "Inspect live Edge-CV floor telemetry (states, wait/dirty timers, ROI-Zoom tableware, queue)",
+    "Cross-check table POS bills against minimum-spend policy & calculate opportunity cost",
+    "Escalate kitchen prep priority for tables near/over SLA (autonomous, low-stakes)",
+    "Draft hospitality soft upsell or policy check-in for LOW_YIELD / OVERTIME tables (HITL gate)",
+    "Draft SLA recovery vouchers & zone runner rebalancing within budget (HITL gate)",
+    "Summarize projected revenue protected vs. committed cost",
   ];
   trace.push(
     step({
       kind: "plan",
       title: "Task decomposition",
-      detail: subtasks.map((s, i) => `${i + 1}. ${s}`).join("\n") +
+      detail:
+        subtasks.map((s, i) => `${i + 1}. ${s}`).join("\n") +
         (budget ? `\nConstraint: extra payroll ≤ ${formatIdr(budget)}` : "") +
         (zoneFocus ? `\nFocus: Zone ${zoneFocus}` : ""),
     }),
   );
 
-  // 1-2: read tools
+  // 1: inspect_floor_telemetry
   trace.push(step({ kind: "tool_call", title: "inspect_floor_telemetry()", tool: "inspect_floor_telemetry" }));
   const tele = runReadTool("inspect_floor_telemetry", snap);
   const urgent = snap.tables.filter((t) => t.status === "URGENT");
   const nearing = snap.tables.filter((t) => t.status === "WAITING" && t.waitSec >= sla * 0.6);
   const dirty = snap.tables.filter((t) => t.status === "DIRTY");
+  const lowYield = snap.tables.filter((t) => t.isLowYield && !t.vipExempt);
   trace.push(
     step({
       kind: "tool_result",
-      title: `${urgent.length} urgent · ${nearing.length} near SLA · ${dirty.length} dirty · queue ${snap.queueDepth}`,
+      title: `${urgent.length} urgent · ${lowYield.length} low-yield/overtime · ${dirty.length} dirty · queue ${snap.queueDepth}`,
       tool: "inspect_floor_telemetry",
       data: tele,
     }),
   );
+
+  // 2: check_table_pos_bills + calculate_opportunity_cost + check_staff_roster_and_pos
+  trace.push(step({ kind: "tool_call", title: "check_table_pos_bills()", tool: "check_table_pos_bills" }));
+  const posBills = runReadTool("check_table_pos_bills", snap);
+  trace.push(
+    step({
+      kind: "tool_result",
+      title: `Policy ${formatIdr(minSpend)} / ${maxDwell}m · ${lowYield.length} table(s) below yield threshold`,
+      tool: "check_table_pos_bills",
+      data: posBills,
+    }),
+  );
+
+  trace.push(step({ kind: "tool_call", title: "calculate_opportunity_cost()", tool: "calculate_opportunity_cost" }));
+  const opp = runReadTool("calculate_opportunity_cost", snap) as {
+    total_low_yield_opportunity_cost_idr: number;
+    total_sla_walkaway_risk_idr: number;
+  };
+  trace.push(
+    step({
+      kind: "tool_result",
+      title: `Opportunity cost ${formatIdr(opp.total_low_yield_opportunity_cost_idr)} · SLA walk-away risk ${formatIdr(opp.total_sla_walkaway_risk_idr)}`,
+      tool: "calculate_opportunity_cost",
+      data: opp,
+    }),
+  );
+
   trace.push(step({ kind: "tool_call", title: "check_staff_roster_and_pos()", tool: "check_staff_roster_and_pos" }));
   const roster = runReadTool("check_staff_roster_and_pos", snap);
   const onShift = snap.staff.filter((s) => s.onShift);
@@ -74,7 +105,10 @@ export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResp
   for (const t of [...urgent, ...nearing]) {
     if (t.kitchenPriority === "critical" || (t.status === "WAITING" && t.kitchenPriority === "high")) continue;
     const level = t.status === "URGENT" ? "critical" : "high";
-    const action: AgentAction = { tool: "trigger_kitchen_prep_priority", input: { table_id: t.id, priority_level: level } };
+    const action: AgentAction = {
+      tool: "trigger_kitchen_prep_priority",
+      input: { table_id: t.id, priority_level: level },
+    };
     autoActions.push(action);
     trace.push(
       step({
@@ -86,9 +120,38 @@ export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResp
     );
   }
 
-  // 4-5: gated drafts
+  // 4: Gated Cashflow Supervisor drafts (LOW_YIELD / OVERTIME tables)
   const pending: PendingAction[] = [];
   let n = 0;
+
+  for (const t of lowYield) {
+    if (zoneFocus && t.zone !== zoneFocus) continue;
+    if (!t.softUpsellSent) {
+      const action: AgentAction = {
+        tool: "draft_soft_upsell_offer",
+        input: {
+          table_id: t.id,
+          offer_name: "Artisan Dessert & Signature Coffee Pairing",
+          offer_price_idr: 65_000,
+          estimated_cost_idr: 16_000,
+          rationale: `${t.name} has dwelled ${t.dwellMins ?? maxDwell}m with POS bill ${formatIdr(t.posBillIdr ?? 0)} (< ${formatIdr(minSpend)}/${maxDwell}m rule) while ${snap.queueDepth} parties wait. ROI-Zoom shows minimal tableware (${(t.tablewareLabels ?? ["cup"]).join(", ")}). A warm soft upsell preserves hospitality and closes the yield gap.`,
+        },
+      };
+      pending.push(assessAction(`local_${++n}`, action, snap, action.input.rationale, budget));
+    } else if (!t.courtesyReminderSent) {
+      const action: AgentAction = {
+        tool: "draft_policy_courtesy_reminder",
+        input: {
+          table_id: t.id,
+          message: `Friendly check-in at ${t.name}: offer a refill or politely note our peak-hour ${formatIdr(minSpend)}/${Math.round(maxDwell / 60)}h seating policy while ${snap.queueDepth} parties wait.`,
+          rationale: `${t.name} remains below minimum spend after soft upsell window with ${snap.queueDepth} queued parties.`,
+        },
+      };
+      pending.push(assessAction(`local_${++n}`, action, snap, action.input.rationale, budget));
+    }
+  }
+
+  // 5: Gated SLA recovery vouchers
   for (const t of urgent) {
     if (t.hasVoucher) continue;
     if (zoneFocus && t.zone !== zoneFocus) continue;
@@ -113,14 +176,21 @@ export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResp
     );
   }
 
+  // 6: Gated staff reassignment
   const zonePressure = (z: "A" | "B") =>
-    snap.tables.filter((t) => t.zone === z).reduce((a, t) => a + (t.status === "URGENT" ? 2 : t.status === "DIRTY" ? 1.5 : t.status === "WAITING" ? 0.5 : 0), 0);
+    snap.tables
+      .filter((t) => t.zone === z)
+      .reduce(
+        (a, t) =>
+          a + (t.status === "URGENT" ? 2 : t.status === "DIRTY" ? 1.5 : t.status === "WAITING" ? 0.5 : 0),
+        0,
+      );
   const pA = zonePressure("A");
   const pB = zonePressure("B");
   const hot: "A" | "B" = zoneFocus ?? (pA >= pB ? "A" : "B");
   const hotPressure = hot === "A" ? pA : pB;
+
   if (hotPressure >= 2.5 || (dirty.length >= 1 && snap.queueDepth > 0)) {
-    // Pick the least-needed on-shift runner/busser outside the hot zone; else call in the on-call runner.
     const candidates = snap.staff
       .filter((s) => (s.role === "runner" || s.role === "busser") && s.zone !== hot)
       .sort((a, b) => Number(b.onShift) - Number(a.onShift) || a.hourlyIdr - b.hourlyIdr);
@@ -128,9 +198,8 @@ export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResp
     if (pick) {
       const remainingBudget = budget === null ? null : budget - snap.committedPayrollIdr;
       let ext = pick.onShift ? (pick.shiftEndsInMins < 60 ? 60 : 0) : 90;
-      // Fit the extension inside the budget (round down to 15-minute blocks).
       if (remainingBudget !== null) {
-        const maxMins = Math.floor((remainingBudget / pick.hourlyIdr) * 60 / 15) * 15;
+        const maxMins = Math.floor(((remainingBudget / pick.hourlyIdr) * 60) / 15) * 15;
         ext = Math.max(0, Math.min(ext, maxMins));
       }
       const cost = Math.round((pick.hourlyIdr * ext) / 60);
@@ -141,18 +210,24 @@ export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResp
           target_zone: hot,
           shift_extension_mins: ext,
           payroll_cost_idr: cost,
-          rationale: `Zone ${hot} pressure score ${hotPressure.toFixed(1)} (urgent×2 + dirty×1.5) vs Zone ${hot === "A" ? "B" : "A"} ${(hot === "A" ? pB : pA).toFixed(1)}.`,
+          rationale: `Zone ${hot} pressure score ${hotPressure.toFixed(1)} vs Zone ${hot === "A" ? "B" : "A"} ${(hot === "A" ? pB : pA).toFixed(1)}.`,
         },
       };
       if (remainingBudget !== null && remainingBudget <= 0 && !pick.onShift) {
-        trace.push(step({ kind: "thought", title: "Budget exhausted", detail: `No payroll headroom left under ${formatIdr(budget!)}; skipping call-in.` }));
+        trace.push(
+          step({
+            kind: "thought",
+            title: "Budget exhausted",
+            detail: `No payroll headroom left under ${formatIdr(budget!)}; skipping call-in.`,
+          }),
+        );
       } else {
         pending.push(
           assessAction(
             `local_${++n}`,
             action,
             snap,
-            `Zone ${hot} is the bottleneck: ${snap.tables.filter((t) => t.zone === hot && t.status === "DIRTY").length} dirty tables idle and ${snap.tables.filter((t) => t.zone === hot && t.status === "URGENT").length} urgent while ${snap.queueDepth} parties wait at the door. Moving ${pick.name} cuts dirty-idle time and frees covers.`,
+            `Zone ${hot} has ${snap.tables.filter((t) => t.zone === hot && t.status === "DIRTY").length} dirty and ${snap.tables.filter((t) => t.zone === hot && t.status === "URGENT").length} urgent tables while ${snap.queueDepth} parties wait at the door. Dispatching ${pick.name} cuts dirty-idle time and protects revenue.`,
             budget,
           ),
         );
@@ -177,9 +252,9 @@ export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResp
     trace.push(
       step({
         kind: "hitl_request",
-        title: `⏸ Awaiting approval: ${p.title}`,
+        title: `⏸ Awaiting manager approval: ${p.title}`,
         tool: p.action.tool,
-        detail: `Cost ${formatIdr(p.costIdr)} vs protected ${formatIdr(p.protectedIdr)}`,
+        detail: `Action cost ${formatIdr(p.costIdr)} vs opportunity/revenue protected ${formatIdr(p.protectedIdr)}`,
       }),
     );
   }
@@ -195,27 +270,31 @@ export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResp
 
   if (pending.length === 0) {
     const summary = buildSummary(goal, snap, autoActions, [], []);
-    trace.push(step({ kind: "final", title: "Floor assessment complete", detail: summary }));
+    trace.push(step({ kind: "final", title: "Floor & Cashflow audit complete", detail: summary }));
     return { status: "completed", engine: "local", trace, pending: [], autoActions, session: null, summary };
   }
   return { status: "awaiting_approval", engine: "local", trace, pending, autoActions, session };
 }
 
-export function resumeLocalPlanner(session: AgentSession, decisions: Decision[], snap: FloorSnapshot): AgentResponse {
+export function resumeLocalPlanner(
+  session: AgentSession,
+  decisions: Decision[],
+  snap: FloorSnapshot,
+): AgentResponse {
   const trace: TraceStep[] = [];
   const approved: PendingAction[] = [];
-  const rejected: { p: PendingAction; note?: string }[] = [];
+  const rejected: { p: PendingAction; note?: string; vip?: boolean }[] = [];
   for (const p of session.pending) {
     const d = decisions.find((x) => x.toolUseId === p.toolUseId);
     if (d?.approved) {
       approved.push(p);
       trace.push(step({ kind: "hitl_decision", title: `✓ Approved & executed: ${p.title}`, tool: p.action.tool }));
     } else {
-      rejected.push({ p, note: d?.note });
+      rejected.push({ p, note: d?.note, vip: d?.markVipExempt });
       trace.push(
         step({
           kind: "hitl_decision",
-          title: `✗ Rejected: ${p.title}`,
+          title: `${d?.markVipExempt ? "★ VIP Exempt" : "✗ Rejected"}: ${p.title}`,
           tool: p.action.tool,
           detail: d?.note ? `Manager note: ${d.note}` : undefined,
         }),
@@ -233,7 +312,7 @@ function buildSummary(
   snap: FloorSnapshot,
   autos: unknown[],
   approved: PendingAction[],
-  rejected: { p: PendingAction; note?: string }[],
+  rejected: { p: PendingAction; note?: string; vip?: boolean }[],
 ): string {
   const cost = approved.reduce((a, p) => a + p.costIdr, 0);
   const prot = approved.reduce((a, p) => a + p.protectedIdr, 0);
@@ -242,15 +321,27 @@ function buildSummary(
     `• ${autos.length} kitchen-priority escalation(s) executed autonomously.`,
     `• ${approved.length} action(s) approved & executed; ${rejected.length} rejected.`,
   ];
-  if (approved.length) lines.push(`• Committed cost ${formatIdr(cost)} protecting ≈${formatIdr(prot)} of at-risk table revenue (${cost ? (prot / cost).toFixed(1) : "∞"}× ROI).`);
-  for (const r of rejected) lines.push(`• Respecting rejection of "${r.p.title}"${r.note ? ` (${r.note})` : ""} — will not retry this cycle.`);
+  if (approved.length) {
+    lines.push(
+      `• Committed cost ${formatIdr(cost)} protecting ≈${formatIdr(prot)} of at-risk table revenue (${
+        cost ? (prot / cost).toFixed(1) : "∞"
+      }× ROI).`,
+    );
+  }
+  for (const r of rejected) {
+    lines.push(
+      `• ${r.vip ? "Marked VIP exempt and skipped" : "Respecting rejection of"} "${r.p.title}"${
+        r.note ? ` (${r.note})` : ""
+      } — will not retry this cycle.`,
+    );
+  }
   const urgent = snap.tables.filter((t) => t.status === "URGENT").length;
   const dirty = snap.tables.filter((t) => t.status === "DIRTY").length;
-  if (!approved.length && !autos.length && urgent === 0 && dirty === 0) {
-    lines.push("• Service is on track: no SLA breaches or idle dirty tables. Monitoring continues.");
-    if (snap.queueDepth >= 3)
-      lines.push(`• Capacity-bound: ${snap.queueDepth} parties queued with tables turning normally. Gains now come from faster dining turnover or a waitlist, not floor fixes.`);
+  const lowYield = snap.tables.filter((t) => t.isLowYield && !t.vipExempt).length;
+  if (!approved.length && !autos.length && urgent === 0 && dirty === 0 && lowYield === 0) {
+    lines.push("• Floor & Cashflow are healthy: no SLA breaches, idle dirty tables, or overtime yield gaps.");
+  } else {
+    lines.push("• Next: continue live Edge-CV & POS monitoring and re-plan if SLA or yield thresholds trigger.");
   }
-  else lines.push("• Next: re-scan floor in 60s and re-plan if any table stays URGENT.");
   return lines.join("\n");
 }

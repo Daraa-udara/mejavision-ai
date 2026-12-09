@@ -1,71 +1,181 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, Roboto, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  --color-st-available: #10b981;
-  --color-st-waiting: #f59e0b;
-  --color-st-urgent: #f43f5e;
-  --color-st-dining: #06b6d4;
-  --color-st-dirty: #a855f7;
+  --font-display: var(--font-display), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --color-alabaster: #F6F6F4;
+  --color-concrete: #E5E7EB;
+  --color-oak: #D4A373;
+  --color-sage: #7EA89A;
+  --color-charcoal: #18181B;
+  --color-terracotta: #EA580C;
+
+  --color-st-available: #10B981;
+  --color-st-waiting: #F59E0B;
+  --color-st-urgent: #DC2626;
+  --color-st-dining: #06B6D4;
+  --color-st-dirty: #D97706;
+  --color-st-lowyield: #7C3AED;
 }
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 html,
 body {
-  background: #09090b;
-  color: #e4e4e7;
+  background-color: #F6F6F4;
+  color: #18181B;
+  overflow-x: clip;
 }
 
 body {
   font-feature-settings: "tnum" 1, "cv11" 1;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+}
+
+/* ---------- Scrollbars ---------- */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(24, 24, 27, 0.18);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(24, 24, 27, 0.32);
+}
+
+/* ---------- Minimalist Architectural Panels ---------- */
 @utility panel {
-  @apply rounded-xl border border-zinc-800/80 bg-zinc-900/60 backdrop-blur-sm;
+  @apply relative rounded-2xl border border-black/[0.07] bg-white shadow-[0_4px_20px_rgba(24,24,27,0.05)];
+}
+
+@utility panel-subtle {
+  @apply relative rounded-xl border border-black/[0.06] bg-[#F6F6F4]/90;
 }
 
 @utility panel-title {
-  @apply text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-400;
+  @apply text-[11px] font-semibold uppercase tracking-[0.15em] text-zinc-500;
 }
 
+/* ---------- UI Controls (Strict Matte Charcoal #18181B Separation) ---------- */
 @utility btn {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40;
+  @apply relative inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-medium transition-[transform,background-color,border-color,box-shadow,color] duration-200 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#18181B]/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[#F6F6F4];
 }
+
 @utility btn-primary {
-  @apply btn bg-emerald-500 text-zinc-950 hover:bg-emerald-400;
+  @apply btn bg-[#18181B] text-white font-semibold shadow-[0_2px_12px_rgba(24,24,27,0.18)] hover:bg-zinc-800;
 }
+
 @utility btn-ghost {
-  @apply btn border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800;
+  @apply btn border border-black/[0.11] bg-white/90 text-zinc-800 hover:border-black/[0.24] hover:bg-white hover:text-zinc-950;
 }
+
 @utility btn-danger {
-  @apply btn border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20;
+  @apply btn border border-red-600/35 bg-red-50 text-red-700 hover:border-red-600/60 hover:bg-red-100 hover:text-red-800;
 }
 
 @utility chip {
-  @apply inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider;
+  @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider;
 }
 
-@keyframes pulse-ring {
-  0% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55); }
-  100% { box-shadow: 0 0 0 10px rgba(244, 63, 94, 0); }
+/* ---------- Architectural Sliders ---------- */
+input[type="range"].mv-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(24, 24, 27, 0.12);
+  outline: none;
+  cursor: pointer;
 }
+input[type="range"].mv-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  background: #18181B;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 2px 8px rgba(24, 24, 27, 0.28);
+  transition: transform 0.15s ease;
+}
+input[type="range"].mv-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+input[type="range"].mv-slider::-moz-range-thumb {
+  width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  background: #18181B;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 2px 8px rgba(24, 24, 27, 0.28);
+}
+
+/* ---------- Urgent SLA Crimson Sonar Ring ---------- */
+@keyframes sonar-pulse {
+  0% {
+    transform: scale(0.99);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1.03);
+    opacity: 0;
+  }
+}
+
 .urgent-pulse {
-  animation: pulse-ring 1.2s ease-out infinite;
+  position: relative;
+}
+.urgent-pulse::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 1.5px solid rgba(220, 38, 38, 0.75);
+  pointer-events: none;
+  animation: sonar-pulse 1.35s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
 @keyframes fade-up {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
 .fade-up {
-  animation: fade-up 0.25s ease-out both;
+  animation: fade-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .urgent-pulse, .fade-up { animation: none; }
+  html {
+    scroll-behavior: auto;
+  }
+  .urgent-pulse::after,
+  .fade-up {
+    animation: none !important;
+  }
 }

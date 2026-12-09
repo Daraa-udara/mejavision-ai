@@ -1,10 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { Pause, Play, RotateCcw, Sparkles, Hand, TrendingUp } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import { Hand, Pause, Play, RotateCcw, Sparkles, TrendingUp } from "lucide-react";
 import { floorEngine } from "@/lib/floorEngine";
-import { updateSettings, useStore } from "@/lib/store";
-import { STATUS_META } from "@/lib/status";
+import { updateSettings } from "@/lib/store";
+import { useFloorStore } from "@/store/useFloorStore";
+import { getDisplayStatus, getStatusMeta } from "@/lib/status";
 import { activeTimerMs } from "@/lib/stateMachine";
 import { formatClock, formatIdrShort } from "@/lib/economics";
 import type { ManualEvent, SimStats, TableState } from "@/lib/types";
@@ -29,26 +31,30 @@ function Compare({ ai, manual }: { ai: SimStats; manual: SimStats }) {
     { k: "Door queue now", a: String(ai.queueDepth), m: String(manual.queueDepth), good: ai.queueDepth <= manual.queueDepth },
   ];
   const delta = ai.revenueIdr - manual.revenueIdr + (manual.lostRevenueIdr - ai.lostRevenueIdr);
+
   return (
-    <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-      <div className="mb-2 flex items-center justify-between">
+    <div className="panel-subtle p-3.5">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <span className="panel-title">Live A/B · identical guest arrivals</span>
-        <span className="chip bg-emerald-500/15 text-emerald-300"><TrendingUp className="h-3 w-3" />AI advantage {formatIdrShort(Math.max(0, delta))}</span>
+        <span className="chip border border-emerald-300 bg-emerald-50 text-emerald-800">
+          <TrendingUp className="h-3 w-3" />
+          AI advantage {formatIdrShort(Math.max(0, delta))}
+        </span>
       </div>
       <table className="w-full text-xs">
         <thead>
           <tr className="text-zinc-500">
-            <th className="py-1 text-left font-normal">Sim time {formatClock(ai.simMs)}</th>
-            <th className="py-1 text-right font-medium text-emerald-300">With MejaVision AI</th>
-            <th className="py-1 text-right font-medium text-zinc-400">Without AI (Manual)</th>
+            <th className="py-1.5 text-left font-mono font-normal">Sim time {formatClock(ai.simMs)}</th>
+            <th className="py-1.5 text-right font-semibold text-emerald-700">With MejaVision AI</th>
+            <th className="py-1.5 text-right font-medium text-zinc-500">Without AI (Manual)</th>
           </tr>
         </thead>
         <tbody className="font-mono tabular-nums">
           {rows.map((r) => (
-            <tr key={r.k} className="border-t border-zinc-800/70">
-              <td className="py-1 font-sans text-zinc-400">{r.k}</td>
-              <td className={`py-1 text-right ${r.good ? "text-emerald-300" : "text-zinc-200"}`}>{r.a}</td>
-              <td className={`py-1 text-right ${r.good ? "text-rose-300/90" : "text-zinc-200"}`}>{r.m}</td>
+            <tr key={r.k} className="border-t border-black/[0.06]">
+              <td className="py-1.5 font-sans text-zinc-700">{r.k}</td>
+              <td className={`py-1.5 text-right ${r.good ? "font-bold text-emerald-700" : "text-zinc-800"}`}>{r.a}</td>
+              <td className={`py-1.5 text-right ${r.good ? "text-red-700" : "text-zinc-800"}`}>{r.m}</td>
             </tr>
           ))}
         </tbody>
@@ -58,62 +64,120 @@ function Compare({ ai, manual }: { ai: SimStats; manual: SimStats }) {
 }
 
 export default function SimulationBoard() {
-  const tables = useStore((s) => s.tables);
-  const clock = useStore((s) => s.clock);
-  const sim = useStore((s) => s.sim);
-  const speed = useStore((s) => s.settings.demoSpeed);
-  const sla = useStore((s) => s.settings.slaSeconds);
+  const tables = useFloorStore((s) => s.tables);
+  const clock = useFloorStore((s) => s.clock);
+  const sim = useFloorStore((s) => s.sim);
+  const settings = useFloorStore((s) => s.settings);
+  const speed = settings.demoSpeed;
+  const sla = settings.slaSeconds;
   const [menu, setMenu] = useState<string | null>(null);
 
-  const VB_W = 1000, VB_H = 560;
+  const VB_W = 1000,
+    VB_H = 560;
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <button className={sim.running ? "btn-ghost" : "btn-primary"} onClick={() => floorEngine.setSimRunning(!sim.running)}>
+        <button
+          className={sim.running ? "btn-ghost" : "btn-primary"}
+          onClick={() => floorEngine.setSimRunning(!sim.running)}
+        >
           {sim.running ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           {sim.running ? "Pause rush hour" : "Run Auto Rush-Hour Simulation"}
         </button>
-        <div className="flex overflow-hidden rounded-lg border border-zinc-700">
-          {([1, 3, 10] as const).map((v) => (
-            <button key={v} onClick={() => updateSettings({ demoSpeed: v })} className={`px-3 py-1.5 text-sm ${speed === v ? "bg-zinc-200 text-zinc-900" : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"}`}>
-              {v}x
-            </button>
-          ))}
+
+        <div className="flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5">
+          {([1, 3, 10] as const).map((v) => {
+            const active = speed === v;
+            return (
+              <button
+                key={v}
+                onClick={() => updateSettings({ demoSpeed: v })}
+                className={`relative rounded-lg px-2.5 py-1 font-mono text-xs font-semibold transition-colors ${
+                  active ? "text-white" : "text-zinc-600 hover:text-zinc-950"
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="sim-speed-pill"
+                    transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-lg bg-[#18181B]"
+                  />
+                )}
+                <span className="relative z-10">{v}x</span>
+              </button>
+            );
+          })}
         </div>
-        <button className="btn-ghost" onClick={() => floorEngine.resetSim()}><RotateCcw className="h-4 w-4" />Reset</button>
-        <div className="ml-auto flex overflow-hidden rounded-lg border border-zinc-700 text-sm">
-          <button onClick={() => floorEngine.setSimAiMode(true)} className={`flex items-center gap-1.5 px-3 py-1.5 ${sim.aiMode ? "bg-emerald-500 text-zinc-950" : "bg-zinc-900 text-zinc-300"}`}>
-            <Sparkles className="h-4 w-4" />With MejaVision AI
+
+        <button className="btn-ghost" onClick={() => floorEngine.resetSim()}>
+          <RotateCcw className="h-4 w-4" />
+          Reset
+        </button>
+
+        <div className="ml-auto flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5 text-xs font-semibold">
+          <button
+            onClick={() => floorEngine.setSimAiMode(true)}
+            className={`relative flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${
+              sim.aiMode ? "text-white" : "text-zinc-600 hover:text-zinc-950"
+            }`}
+          >
+            {sim.aiMode && (
+              <motion.span
+                layoutId="sim-world-pill"
+                transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                className="absolute inset-0 rounded-lg bg-[#18181B]"
+              />
+            )}
+            <Sparkles className="relative z-10 h-3.5 w-3.5 text-[#10B981]" />
+            <span className="relative z-10">With MejaVision AI</span>
           </button>
-          <button onClick={() => floorEngine.setSimAiMode(false)} className={`flex items-center gap-1.5 px-3 py-1.5 ${!sim.aiMode ? "bg-rose-500 text-white" : "bg-zinc-900 text-zinc-300"}`}>
-            <Hand className="h-4 w-4" />Without AI (Manual)
+          <button
+            onClick={() => floorEngine.setSimAiMode(false)}
+            className={`relative flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${
+              !sim.aiMode ? "text-white" : "text-zinc-600 hover:text-zinc-950"
+            }`}
+          >
+            {!sim.aiMode && (
+              <motion.span
+                layoutId="sim-world-pill"
+                transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                className="absolute inset-0 rounded-lg bg-[#DC2626]"
+              />
+            )}
+            <Hand className="relative z-10 h-3.5 w-3.5" />
+            <span className="relative z-10">Without AI (Manual)</span>
           </button>
         </div>
       </div>
 
-      <div className="relative overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
+      {/* Architectural Alabaster 2D Floor Plan */}
+      <div className="relative overflow-hidden rounded-xl border border-black/[0.09] bg-[#EFECE6]">
         <svg viewBox={`0 0 ${VB_W} ${VB_H}`} className="block h-auto w-full select-none" role="img" aria-label="Restaurant floor plan">
           <defs>
-            <pattern id="tiles" width="40" height="40" patternUnits="userSpaceOnUse">
-              <path d="M40 0H0V40" fill="none" stroke="#27272a" strokeWidth="1" />
+            <pattern id="tiles-light" width="40" height="40" patternUnits="userSpaceOnUse">
+              <path d="M40 0H0V40" fill="none" stroke="rgba(24,24,27,0.06)" strokeWidth="1" />
             </pattern>
           </defs>
-          <rect width={VB_W} height={VB_H} fill="url(#tiles)" />
-          <line x1={VB_W / 2} y1={10} x2={VB_W / 2} y2={VB_H - 10} stroke="#3f3f46" strokeDasharray="6 6" />
-          <text x={20} y={26} fill="#71717a" fontSize="13" fontWeight={600}>ZONE A</text>
-          <text x={VB_W / 2 + 20} y={26} fill="#71717a" fontSize="13" fontWeight={600}>ZONE B</text>
-          <rect x={VB_W - 170} y={0} width={170} height={22} fill="#18181b" />
-          <text x={VB_W - 160} y={15} fill="#a1a1aa" fontSize="11">KITCHEN PASS</text>
-          <rect x={0} y={VB_H - 24} width={150} height={24} fill="#052e16" />
-          <text x={10} y={VB_H - 8} fill="#86efac" fontSize="11">ENTRANCE · queue {sim.queueDepth}</text>
+          <rect width={VB_W} height={VB_H} fill="url(#tiles-light)" />
+          <line x1={VB_W / 2} y1={10} x2={VB_W / 2} y2={VB_H - 10} stroke="rgba(24,24,27,0.16)" strokeDasharray="6 6" />
+          <text x={20} y={26} fill="#71717A" fontSize="13" fontWeight={700} letterSpacing="0.1em">ZONE A</text>
+          <text x={VB_W / 2 + 20} y={26} fill="#71717A" fontSize="13" fontWeight={700} letterSpacing="0.1em">ZONE B</text>
+          <rect x={VB_W - 175} y={0} width={175} height={26} fill="#18181B" />
+          <text x={VB_W - 158} y={17} fill="#FFFFFF" fontSize="11" fontWeight={600} letterSpacing="0.08em">KITCHEN PASS</text>
+          <rect x={0} y={VB_H - 28} width={168} height={28} fill="#EA580C" />
+          <text x={12} y={VB_H - 10} fill="#FFFFFF" fontSize="11" fontWeight={700}>ENTRANCE · queue {sim.queueDepth}</text>
           {Array.from({ length: Math.min(sim.queueDepth, 12) }).map((_, i) => (
-            <circle key={i} cx={165 + i * 16} cy={VB_H - 12} r={6} fill="#fbbf24" opacity={0.85} />
+            <circle key={i} cx={184 + i * 16} cy={VB_H - 14} r={6} fill="#18181B" opacity={0.85} />
           ))}
 
           {tables.map((t) => {
-            const m = STATUS_META[t.status];
-            const x = t.roi.x * VB_W, y = t.roi.y * VB_H, w = t.roi.w * VB_W, h = t.roi.h * VB_H;
+            const disp = getDisplayStatus(t, clock, settings, sim.queueDepth);
+            const m = getStatusMeta(disp);
+            const x = t.roi.x * VB_W,
+              y = t.roi.y * VB_H,
+              w = t.roi.w * VB_W,
+              h = t.roi.h * VB_H;
             const ms = activeTimerMs(t, clock);
             const guests = t.status === "WAITING" || t.status === "URGENT" || t.status === "DINING" ? t.guests : 0;
             return (
@@ -126,55 +190,92 @@ export default function SimulationBoard() {
                   const cy = top ? y - 16 : y + h + 16;
                   return (
                     <g key={i}>
-                      <rect x={cx - 11} y={cy - 9} width={22} height={18} rx={4} fill="#3f3f46" />
-                      {i < guests && <circle cx={cx} cy={cy} r={8} fill={m.hex} opacity={0.9} />}
+                      <rect x={cx - 11} y={cy - 9} width={22} height={18} rx={5} fill="#D4D4D8" />
+                      {i < guests && <circle cx={cx} cy={cy} r={8} fill={m.hex} opacity={0.95} />}
                     </g>
                   );
                 })}
-                <rect x={x} y={y} width={w} height={h} rx={10} fill={m.hex + "26"} stroke={m.hex} strokeWidth={t.status === "URGENT" ? 4 : 2}>
-                  {t.status === "URGENT" && <animate attributeName="stroke-opacity" values="1;0.3;1" dur="1s" repeatCount="indefinite" />}
+                <rect
+                  x={x}
+                  y={y}
+                  width={w}
+                  height={h}
+                  rx={12}
+                  fill="#FFFFFF"
+                  stroke={m.hex}
+                  strokeWidth={disp === "URGENT" || disp === "LOW_YIELD" ? 4 : 2.5}
+                >
+                  {disp === "URGENT" && (
+                    <animate attributeName="stroke-opacity" values="1;0.25;1" dur="0.9s" repeatCount="indefinite" />
+                  )}
                 </rect>
                 {(t.status === "DINING" || t.status === "DIRTY") && (
-                  <circle cx={x + w / 2} cy={y + h / 2} r={Math.min(w, h) * 0.22} fill={t.status === "DIRTY" ? "#52525b" : "#fafafa"} opacity={0.85} />
+                  <circle
+                    cx={x + w / 2}
+                    cy={y + h / 2}
+                    r={Math.min(w, h) * 0.2}
+                    fill={t.status === "DIRTY" ? "#D97706" : "#E5E7EB"}
+                    opacity={0.45}
+                  />
                 )}
-                <text x={x + 10} y={y + 20} fill="#fafafa" fontSize="14" fontWeight={700}>{t.name}</text>
-                <text x={x + 10} y={y + h - 10} fill={m.hex} fontSize="16" fontWeight={700} fontFamily="ui-monospace, monospace">
+                <text x={x + 12} y={y + 22} fill="#18181B" fontSize="14" fontWeight={700}>{t.name}</text>
+                <text x={x + 12} y={y + h - 10} fill={m.hex} fontSize="15" fontWeight={700} fontFamily="ui-monospace, monospace">
                   {formatClock(ms)}
                 </text>
-                <text x={x + w - 10} y={y + 20} fill={m.hex} fontSize="10" fontWeight={700} textAnchor="end">{m.label.toUpperCase()}</text>
+                <text x={x + w - 12} y={y + 22} fill={m.hex} fontSize="10" fontWeight={700} textAnchor="end">
+                  {disp === "LOW_YIELD" ? "LOW-YIELD" : m.label.toUpperCase()}
+                </text>
                 {t.kitchenPriority !== "normal" && <text x={x + w - 10} y={y + h - 10} fontSize="13" textAnchor="end">🔥</text>}
                 {t.voucher && <text x={x + w - 28} y={y + h - 10} fontSize="13" textAnchor="end">🎟️</text>}
               </g>
             );
           })}
         </svg>
-        {menu && (() => {
-          const t = tables.find((x) => x.id === menu);
-          if (!t) return null;
-          return (
-            <div
-              className="absolute z-10 w-48 rounded-lg border border-zinc-700 bg-zinc-900/95 p-1.5 shadow-xl"
-              style={{ left: `${Math.min(80, (t.roi.x + t.roi.w) * 100)}%`, top: `${t.roi.y * 100}%` }}
-            >
-              <div className="px-2 py-1 text-xs text-zinc-400">{t.name} · {STATUS_META[t.status].label}</div>
-              {ACTIONS.map((a) => (
-                <button
-                  key={a.ev}
-                  disabled={!a.from.includes(t.status)}
-                  onClick={() => { floorEngine.tableEvent(t.id, a.ev, "manager"); setMenu(null); }}
-                  className="block w-full rounded px-2 py-1.5 text-left text-sm text-zinc-200 hover:bg-zinc-800 disabled:text-zinc-600 disabled:hover:bg-transparent"
-                >
-                  {a.label}
-                </button>
-              ))}
-            </div>
-          );
-        })()}
+
+        <AnimatePresence>
+          {menu && (() => {
+            const t = tables.find((x) => x.id === menu);
+            if (!t) return null;
+            const disp = getDisplayStatus(t, clock, settings, sim.queueDepth);
+            const meta = getStatusMeta(disp);
+            return (
+              <motion.div
+                key={t.id}
+                initial={{ opacity: 0, scale: 0.94, y: 4 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.94 }}
+                transition={{ duration: 0.14 }}
+                className="absolute z-10 w-52 rounded-xl border border-black/15 bg-white/95 p-1.5 shadow-xl backdrop-blur-md"
+                style={{ left: `${Math.min(74, (t.roi.x + t.roi.w) * 100)}%`, top: `${t.roi.y * 100}%` }}
+              >
+                <div className="border-b border-black/[0.06] px-2.5 py-1.5 text-xs font-semibold text-zinc-900">
+                  {t.name} · <span style={{ color: meta.hex }}>{meta.label}</span>
+                </div>
+                <div className="mt-1 space-y-0.5">
+                  {ACTIONS.map((a) => (
+                    <button
+                      key={a.ev}
+                      disabled={!a.from.includes(t.status)}
+                      onClick={() => {
+                        floorEngine.tableEvent(t.id, a.ev, "manager");
+                        setMenu(null);
+                      }}
+                      className="block w-full rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-zinc-800 transition-colors hover:bg-black/[0.06] disabled:text-zinc-300 disabled:hover:bg-transparent"
+                    >
+                      {a.label}
+                    </button>
+                  ))}
+                </div>
+              </motion.div>
+            );
+          })()}
+        </AnimatePresence>
       </div>
-      <p className="text-[11px] text-zinc-500">
-        Click a table for manual events. Rush hour runs two worlds from the same seed: the displayed one, and a shadow world with {sim.aiMode ? "manual" : "AI-assisted"} staff
-        reactions. Manual staff notice seated tables 5-15 s late and dirty tables 12-28 s late; walk-aways start at 2× the {sla}s SLA.
+
+      <p className="text-[11px] leading-relaxed text-zinc-500">
+        Click any table for manual events. Rush hour runs two worlds from the same seed: the displayed one and a shadow world with {sim.aiMode ? "manual" : "AI-assisted"} staff reactions (walk-aways start at 2× the {sla}s SLA).
       </p>
+
       <Compare ai={sim.ai} manual={sim.manual} />
     </div>
   );

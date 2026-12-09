@@ -1,0 +1,821 @@
+// Shared Zustand store for MejaVision AI (3D Spatial Tour, Command Center,
+// Cashflow Supervisor, Agentic HITL Copilot, Analytics, and Staff View).
+// Cross-tab sync via BroadcastChannel + localStorage persistence stays 100% in-browser.
+
+import { create } from "zustand";
+import { floorLayout, emptyStats } from "@/lib/simulation";
+import { createTable } from "@/lib/stateMachine";
+import { tableOpportunityCostIdr, isTableLowYield } from "@/lib/status";
+import { formatIdr } from "@/lib/economics";
+import type {
+  AuditEntry,
+  DispatchAnimation,
+  FloorEvent,
+  Kpis,
+  LedgerEntry,
+  PosItem,
+  Settings,
+  SimStats,
+  SourceMode,
+  StaffDispatchTask,
+  StaffMember,
+  TableState,
+  VisionStats,
+} from "@/lib/types";
+
+export interface AppState {
+  rev: number;
+  wall: number;
+  source: SourceMode;
+  clock: number;
+  tables: TableState[];
+  settings: Settings;
+  staff: StaffMember[];
+  events: FloorEvent[];
+  ledger: LedgerEntry[];
+  audit: AuditEntry[];
+  kpis: Kpis;
+  sim: {
+    running: boolean;
+    aiMode: boolean;
+    ai: SimStats;
+    manual: SimStats;
+    queueDepth: number;
+  };
+  vision: VisionStats;
+  kitchenBacklog: number;
+  engineTab: string | null;
+  /** Live dispatched runner tasks pushed from HITL approvals (synced to /staff) */
+  staffTasks: StaffDispatchTask[];
+  /** Active 3D runner animations along glowing terracotta paths */
+  activeDispatches: DispatchAnimation[];
+  /** Tracks Station 5 live HITL soft-upsell approval */
+  station5Approved: boolean;
+}
+
+export interface FloorStoreActions {
+  approveSoftUpsell: (
+    tableId: string,
+    opts?: { offer?: string; priceIdr?: number; costIdr?: number; actor?: "manager" | "agent" },
+  ) => void;
+  sendCourtesyReminder: (
+    tableId: string,
+    opts?: { message?: string; actor?: "manager" | "agent" },
+  ) => void;
+  markVipExempt: (tableId: string, exempt: boolean, actor?: "manager" | "staff") => void;
+  completeStaffTask: (taskId: string) => void;
+  pushDispatchAnimation: (
+    tableId: string,
+    label: string,
+    kind: DispatchAnimation["kind"],
+  ) => void;
+  addPosOrder: (tableId: string, item: Omit<PosItem, "id">) => void;
+  updatePolicy: (patch: Partial<Pick<Settings, "minSpendIdr" | "maxDwellMins" | "cashflowTimeScale">>) => void;
+  resetShowcaseFloor: () => void;
+}
+
+export type FloorStore = AppState & FloorStoreActions;
+
+export const DEFAULT_SETTINGS: Settings = {
+  slaSeconds: 15,
+  avgCheckIdr: 85_000,
+  tableCount: 8,
+  demoSpeed: 3,
+  dwellSeconds: 1.5,
+  graceSeconds: 5,
+  minSpendIdr: 50_000,
+  maxDwellMins: 120,
+  cashflowTimeScale: 60,
+};
+
+export const INITIAL_STAFF: StaffMember[] = [
+  { id: "S1", name: "Budi", role: "runner", zone: "A", onShift: true, hourlyIdr: 28_000, shiftEndsInMins: 120, extensionMins: 0 },
+  { id: "S2", name: "Sari", role: "waiter", zone: "B", onShift: true, hourlyIdr: 30_000, shiftEndsInMins: 180, extensionMins: 0 },
+  { id: "S3", name: "Andi", role: "busser", zone: "B", onShift: true, hourlyIdr: 25_000, shiftEndsInMins: 45, extensionMins: 0 },
+  { id: "S4", name: "Dewi", role: "expeditor", zone: "KITCHEN", onShift: true, hourlyIdr: 32_000, shiftEndsInMins: 240, extensionMins: 0 },
+  { id: "S5", name: "Rizky", role: "runner", zone: "FLOAT", onShift: false, hourlyIdr: 28_000, shiftEndsInMins: 0, extensionMins: 0 },
+];
+
+export const emptyKpis = (): Kpis => ({
+  revenueIdr: 0,
+  lostRevenueIdr: 0,
+  slaMet: 0,
+  slaTotal: 0,
+  walkaways: 0,
+  turns: 0,
+  waitMsTotal: 0,
+  dirtyIdleMsTotal: 0,
+  dirtyCleanCount: 0,
+});
+
+export function layoutTables(n: number, clock: number): TableState[] {
+  return floorLayout(n).map((l, i) =>
+    createTable(`T${i + 1}`, `Meja ${i + 1}`, l.zone, l.roi, clock, l.seats),
+  );
+}
+
+/** Seeded live simulated floor state for immediate 3D storytelling + Cashflow Supervisor telemetry. */
+export function buildShowcaseTables(n: number, clock: number): TableState[] {
+  const base = layoutTables(n, clock);
+  return base.map((t, idx) => {
+    if (idx === 0) {
+      // Meja 1: URGENT SLA alert (3 guests waiting past 15s SLA)
+      return {
+        ...t,
+        status: "URGENT",
+        statusSince: clock - 22_000,
+        waitStart: clock - 22_000,
+        personSince: clock - 24_000,
+        personLastSeen: clock,
+        guests: 3,
+        lastObs: {
+          personPresent: true,
+          personCount: 3,
+          tablewarePresent: false,
+          tablewareLabels: [],
+          plateScore: 0.08,
+        },
+      };
+    }
+    if (idx === 1) {
+      // Meja 2: Table Camper — LOW_YIELD / OVERTIME (142 min dwell vs 120 min policy, Rp 28,000 vs Rp 50,000 min)
+      const items: PosItem[] = [{ id: "p-m2-1", name: "Iced Black Coffee", qty: 1, priceIdr: 28_000 }];
+      return {
+        ...t,
+        status: "DINING",
+        statusSince: clock - 5_000,
+        diningStart: clock - 5_000,
+        personSince: clock - 15_000,
+        personLastSeen: clock,
+        tablewareSince: clock - 10_000,
+        tablewareLastSeen: clock,
+        guests: 2,
+        posItems: items,
+        posBillIdr: 28_000,
+        baseDwellMins: 142,
+        lastObs: {
+          personPresent: true,
+          personCount: 2,
+          tablewarePresent: true,
+          tablewareLabels: ["cup"],
+          plateScore: 0.19,
+        },
+      };
+    }
+    if (idx === 2) {
+      // Meja 3: Healthy active dining table
+      const items: PosItem[] = [
+        { id: "p-m3-1", name: "Wagyu Donburi", qty: 2, priceIdr: 196_000 },
+        { id: "p-m3-2", name: "Truffle Fries", qty: 1, priceIdr: 58_000 },
+        { id: "p-m3-3", name: "Matcha Latte", qty: 2, priceIdr: 86_000 },
+      ];
+      return {
+        ...t,
+        status: "DINING",
+        statusSince: clock - 8_000,
+        diningStart: clock - 8_000,
+        personSince: clock - 12_000,
+        personLastSeen: clock,
+        tablewareSince: clock - 9_000,
+        tablewareLastSeen: clock,
+        guests: 4,
+        posItems: items,
+        posBillIdr: 340_000,
+        baseDwellMins: 38,
+        lastObs: {
+          personPresent: true,
+          personCount: 4,
+          tablewarePresent: true,
+          tablewareLabels: ["bowl", "cup", "spoon"],
+          plateScore: 0.84,
+        },
+      };
+    }
+    if (idx === 4) {
+      // Meja 5: DIRTY table needing busser reset
+      return {
+        ...t,
+        status: "DIRTY",
+        statusSince: clock - 46_000,
+        dirtySince: clock - 46_000,
+        tablewareSince: clock - 50_000,
+        tablewareLastSeen: clock,
+        guests: 0,
+        lastObs: {
+          personPresent: false,
+          personCount: 0,
+          tablewarePresent: true,
+          tablewareLabels: ["bowl", "cup"],
+          plateScore: 0.76,
+        },
+      };
+    }
+    if (idx === 5) {
+      // Meja 6: WAITING inside SLA
+      return {
+        ...t,
+        status: "WAITING",
+        statusSince: clock - 9_000,
+        waitStart: clock - 9_000,
+        personSince: clock - 11_000,
+        personLastSeen: clock,
+        guests: 2,
+        lastObs: {
+          personPresent: true,
+          personCount: 2,
+          tablewarePresent: false,
+          tablewareLabels: [],
+          plateScore: 0.11,
+        },
+      };
+    }
+    if (idx === 6) {
+      // Meja 7: Healthy active dining
+      const items: PosItem[] = [
+        { id: "p-m7-1", name: "Signature Ramen", qty: 3, priceIdr: 225_000 },
+        { id: "p-m7-2", name: "Cold Ocha", qty: 3, priceIdr: 36_000 },
+      ];
+      return {
+        ...t,
+        status: "DINING",
+        statusSince: clock - 4_000,
+        diningStart: clock - 4_000,
+        personSince: clock - 10_000,
+        personLastSeen: clock,
+        tablewareSince: clock - 6_000,
+        tablewareLastSeen: clock,
+        guests: 3,
+        posItems: items,
+        posBillIdr: 261_000,
+        baseDwellMins: 26,
+        lastObs: {
+          personPresent: true,
+          personCount: 3,
+          tablewarePresent: true,
+          tablewareLabels: ["bowl", "cup"],
+          plateScore: 0.79,
+        },
+      };
+    }
+    return t;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Immutable, hash-chained audit trail (FNV-1a; tamper-evident, not crypto-grade)
+// ---------------------------------------------------------------------------
+function fnv1a(str: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+export function buildAuditEntry(
+  prev: AuditEntry | undefined,
+  actor: AuditEntry["actor"],
+  action: string,
+  detail: string,
+  wall = Date.now(),
+): AuditEntry {
+  const seq = (prev?.seq ?? 0) + 1;
+  const prevHash = prev?.hash ?? "00000000";
+  const hash = fnv1a(`${prevHash}|${seq}|${wall}|${actor}|${action}|${detail}`);
+  return Object.freeze({ seq, wall, actor, action, detail, prevHash, hash });
+}
+
+export function verifyAuditChain(entries: AuditEntry[]): boolean {
+  let prev = "00000000";
+  for (const e of entries) {
+    if (e.prevHash !== prev) return false;
+    if (fnv1a(`${e.prevHash}|${e.seq}|${e.wall}|${e.actor}|${e.action}|${e.detail}`) !== e.hash) return false;
+    prev = e.hash;
+  }
+  return true;
+}
+
+function createInitialAudit(): AuditEntry[] {
+  const e1 = buildAuditEntry(
+    undefined,
+    "system",
+    "floor_bootstrapped",
+    "Edge CV telemetry online · 8 table zones mapped (Privacy-by-Design local mode)",
+    1733720000000,
+  );
+  const e2 = buildAuditEntry(
+    e1,
+    "agent",
+    "cashflow_flag",
+    "Meja 2 flagged LOW_YIELD/OVERTIME · 142m dwell vs Rp28.000 POS bill (< Rp50.000/2h policy)",
+    1733720015000,
+  );
+  return [e1, e2];
+}
+
+function initialStateData(): AppState {
+  const tables = buildShowcaseTables(DEFAULT_SETTINGS.tableCount, 0);
+  return {
+    rev: 0,
+    wall: 0,
+    source: "sim",
+    clock: 0,
+    tables,
+    settings: DEFAULT_SETTINGS,
+    staff: INITIAL_STAFF,
+    events: [],
+    ledger: [],
+    audit: createInitialAudit(),
+    kpis: {
+      revenueIdr: 3_094_000,
+      lostRevenueIdr: 255_000,
+      slaMet: 12,
+      slaTotal: 14,
+      walkaways: 1,
+      turns: 14,
+      waitMsTotal: 148_000,
+      dirtyIdleMsTotal: 88_000,
+      dirtyCleanCount: 11,
+    },
+    sim: {
+      running: false,
+      aiMode: true,
+      ai: emptyStats(),
+      manual: emptyStats(),
+      queueDepth: 4,
+    },
+    vision: {
+      modelStatus: "idle",
+      backend: "-",
+      inferenceMs: 0,
+      loopFps: 0,
+      lastZoomTable: null,
+      lastZoomFactor: 0,
+      error: null,
+    },
+    kitchenBacklog: 2,
+    engineTab: null,
+    staffTasks: [],
+    activeDispatches: [],
+    station5Approved: false,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Cross-tab sync + persistence (shared with lib/store.ts)
+// ---------------------------------------------------------------------------
+export const TAB_ID =
+  typeof window !== "undefined" ? Math.random().toString(36).slice(2, 10) : "server";
+
+export type SyncCommand =
+  | { kind: "table"; tableId: string; event: "seat" | "serve" | "leave" | "clean"; actor: "staff" | "manager" }
+  | { kind: "settings"; patch: Partial<Settings> }
+  | { kind: "complete_task"; taskId: string };
+
+type SyncMessage =
+  | { type: "snapshot"; from: string; claim: number; state: AppState }
+  | { type: "command"; from: string; cmd: SyncCommand };
+
+let channel: BroadcastChannel | null = null;
+let broadcastTimer: ReturnType<typeof setTimeout> | null = null;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let commandHandler: ((cmd: SyncCommand) => void) | null = null;
+let isEngineTab = () => false;
+let onYield: (() => void) | null = null;
+let engineClaim = 0;
+let lastRemoteSnapshot = 0;
+
+const STORAGE_KEY = "mejavision-state-v2";
+
+export function claimEngine() {
+  engineClaim = Date.now();
+}
+
+export function lastRemoteSnapshotAt() {
+  return lastRemoteSnapshot;
+}
+
+export function registerEngine(
+  handler: (cmd: SyncCommand) => void,
+  active: () => boolean,
+  yieldEngine: () => void,
+) {
+  commandHandler = handler;
+  isEngineTab = active;
+  onYield = yieldEngine;
+}
+
+function extractSerializable(s: FloorStore): AppState {
+  return {
+    rev: s.rev,
+    wall: s.wall,
+    source: s.source,
+    clock: s.clock,
+    tables: s.tables,
+    settings: s.settings,
+    staff: s.staff,
+    events: s.events,
+    ledger: s.ledger,
+    audit: s.audit,
+    kpis: s.kpis,
+    sim: s.sim,
+    vision: s.vision,
+    kitchenBacklog: s.kitchenBacklog,
+    engineTab: s.engineTab,
+    staffTasks: s.staffTasks,
+    activeDispatches: s.activeDispatches,
+    station5Approved: s.station5Approved,
+  };
+}
+
+export function scheduleBroadcast() {
+  if (typeof window === "undefined") return;
+  if (!broadcastTimer) {
+    broadcastTimer = setTimeout(() => {
+      broadcastTimer = null;
+      if (channel && isEngineTab()) {
+        const snap = extractSerializable(useFloorStore.getState());
+        const msg: SyncMessage = { type: "snapshot", from: TAB_ID, claim: engineClaim, state: snap };
+        try {
+          channel.postMessage(msg);
+        } catch {
+          /* non-fatal */
+        }
+      }
+    }, 250);
+  }
+  if (!persistTimer && (isEngineTab() || Date.now() - lastRemoteSnapshot > 3000)) {
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      try {
+        const snap = extractSerializable(useFloorStore.getState());
+        const { vision: _v, ...rest } = snap;
+        void _v;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(rest));
+      } catch {
+        /* quota or private mode */
+      }
+    }, 1500);
+  }
+}
+
+export function sendCommand(cmd: SyncCommand) {
+  if (cmd.kind === "complete_task") {
+    useFloorStore.getState().completeStaffTask(cmd.taskId);
+    channel?.postMessage({ type: "command", from: TAB_ID, cmd } satisfies SyncMessage);
+    return;
+  }
+  if (isEngineTab() && commandHandler) {
+    commandHandler(cmd);
+    return;
+  }
+  channel?.postMessage({ type: "command", from: TAB_ID, cmd } satisfies SyncMessage);
+  commandHandler?.(cmd);
+}
+
+let syncStarted = false;
+export function startSync() {
+  if (syncStarted || typeof window === "undefined") return;
+  syncStarted = true;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw) as Partial<AppState>;
+      if (saved && Array.isArray(saved.tables) && saved.settings) {
+        const cur = useFloorStore.getState();
+        useFloorStore.setState({
+          ...saved,
+          settings: { ...DEFAULT_SETTINGS, ...saved.settings },
+          vision: cur.vision,
+          staffTasks: Array.isArray(saved.staffTasks) ? saved.staffTasks : cur.staffTasks,
+          activeDispatches: [],
+          rev: cur.rev + 1,
+        });
+      }
+    }
+  } catch {
+    /* corrupt storage: use fresh initial state */
+  }
+  if ("BroadcastChannel" in window) {
+    channel = new BroadcastChannel("mejavision-sync-v2");
+    channel.onmessage = (ev: MessageEvent<SyncMessage>) => {
+      const msg = ev.data;
+      if (!msg || msg.from === TAB_ID) return;
+      if (msg.type === "snapshot") {
+        lastRemoteSnapshot = Date.now();
+        if (isEngineTab() && msg.claim > engineClaim) onYield?.();
+        if (!isEngineTab()) {
+          useFloorStore.setState((cur) => ({ ...msg.state, rev: cur.rev + 1 }));
+        }
+      } else if (msg.type === "command" && isEngineTab()) {
+        if (msg.cmd.kind === "complete_task") {
+          useFloorStore.getState().completeStaffTask(msg.cmd.taskId);
+        } else {
+          commandHandler?.(msg.cmd);
+        }
+      }
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shared Zustand Store
+// ---------------------------------------------------------------------------
+export const useFloorStore = create<FloorStore>((set, get) => ({
+  ...initialStateData(),
+
+  approveSoftUpsell: (tableId, opts) => {
+    const s = get();
+    const target = s.tables.find((t) => t.id === tableId);
+    if (!target) return;
+
+    const offer = opts?.offer ?? "Artisan Dessert & Signature Coffee Pairing";
+    const priceIdr = opts?.priceIdr ?? 65_000;
+    const costIdr = opts?.costIdr ?? 16_000;
+    const actor = opts?.actor ?? "manager";
+    const oppCost = Math.max(
+      priceIdr,
+      tableOpportunityCostIdr(target, s.clock, s.settings, s.sim.queueDepth),
+    );
+    const now = Date.now();
+
+    const newItem: PosItem = {
+      id: `upsell-${now}`,
+      name: offer,
+      qty: 1,
+      priceIdr,
+    };
+
+    const nextTables = s.tables.map((t) =>
+      t.id === tableId
+        ? {
+            ...t,
+            posItems: [...t.posItems, newItem],
+            posBillIdr: t.posBillIdr + priceIdr,
+            softUpsell: { offer, priceIdr, costIdr, sentAt: now },
+          }
+        : t,
+    );
+
+    const task: StaffDispatchTask = {
+      id: `task-${now}`,
+      tableId: target.id,
+      tableName: target.name,
+      zone: target.zone,
+      kind: "UPSELL",
+      title: `Deliver soft upsell to ${target.name}`,
+      detail: `${offer} (${formatIdr(priceIdr)}) — manager HITL approved`,
+      createdAt: now,
+      completed: false,
+    };
+
+    const dispatch: DispatchAnimation = {
+      id: `disp-${now}`,
+      tableId: target.id,
+      label: `Soft Upsell → ${target.name}`,
+      kind: "upsell",
+      startedAt: now,
+    };
+
+    const entry = buildAuditEntry(
+      s.audit[s.audit.length - 1],
+      actor,
+      "hitl_soft_upsell_approved",
+      `Approved ${offer} (${formatIdr(priceIdr)}) for ${target.name} · bill ${formatIdr(target.posBillIdr)} → ${formatIdr(target.posBillIdr + priceIdr)} · runner dispatched`,
+    );
+
+    set({
+      rev: s.rev + 1,
+      wall: now,
+      tables: nextTables,
+      kpis: { ...s.kpis, revenueIdr: s.kpis.revenueIdr + priceIdr },
+      ledger: [
+        ...s.ledger,
+        {
+          id: `L${s.ledger.length + 1}`,
+          wall: now,
+          kind: "soft_upsell",
+          label: `Soft upsell (${target.name}): ${offer}`,
+          costIdr,
+          protectedIdr: oppCost,
+        },
+      ],
+      audit: [...s.audit, entry],
+      staffTasks: [task, ...s.staffTasks].slice(0, 20),
+      activeDispatches: [...s.activeDispatches.slice(-4), dispatch],
+      station5Approved: tableId === "T2" ? true : s.station5Approved,
+    });
+    scheduleBroadcast();
+  },
+
+  sendCourtesyReminder: (tableId, opts) => {
+    const s = get();
+    const target = s.tables.find((t) => t.id === tableId);
+    if (!target) return;
+
+    const message =
+      opts?.message ??
+      `Polite peak-hour reminder: min spend ${formatIdr(s.settings.minSpendIdr)} / ${Math.round(s.settings.maxDwellMins / 60)}h while ${s.sim.queueDepth} parties wait.`;
+    const actor = opts?.actor ?? "manager";
+    const oppCost = Math.max(
+      s.settings.avgCheckIdr * 2,
+      tableOpportunityCostIdr(target, s.clock, s.settings, s.sim.queueDepth),
+    );
+    const now = Date.now();
+
+    const task: StaffDispatchTask = {
+      id: `task-${now}`,
+      tableId: target.id,
+      tableName: target.name,
+      zone: target.zone,
+      kind: "POLICY_REMINDER",
+      title: `Courtesy policy check-in · ${target.name}`,
+      detail: message,
+      createdAt: now,
+      completed: false,
+    };
+
+    const dispatch: DispatchAnimation = {
+      id: `disp-${now}`,
+      tableId: target.id,
+      label: `Policy Courtesy → ${target.name}`,
+      kind: "policy",
+      startedAt: now,
+    };
+
+    const entry = buildAuditEntry(
+      s.audit[s.audit.length - 1],
+      actor,
+      "hitl_courtesy_reminder",
+      `Dispatched polite peak-hour reminder to ${target.name} · protects ${formatIdr(oppCost)}`,
+    );
+
+    set({
+      rev: s.rev + 1,
+      wall: now,
+      tables: s.tables.map((t) => (t.id === tableId ? { ...t, courtesyReminderSent: true } : t)),
+      ledger: [
+        ...s.ledger,
+        {
+          id: `L${s.ledger.length + 1}`,
+          wall: now,
+          kind: "courtesy_reminder",
+          label: `Courtesy policy reminder (${target.name})`,
+          costIdr: 0,
+          protectedIdr: oppCost,
+        },
+      ],
+      audit: [...s.audit, entry],
+      staffTasks: [task, ...s.staffTasks].slice(0, 20),
+      activeDispatches: [...s.activeDispatches.slice(-4), dispatch],
+    });
+    scheduleBroadcast();
+  },
+
+  markVipExempt: (tableId, exempt, actor = "manager") => {
+    const s = get();
+    const target = s.tables.find((t) => t.id === tableId);
+    if (!target) return;
+    const now = Date.now();
+    const entry = buildAuditEntry(
+      s.audit[s.audit.length - 1],
+      actor,
+      exempt ? "vip_exempt_marked" : "vip_exempt_cleared",
+      `${target.name} ${exempt ? "marked VIP exempt from overtime minimum-spend policy" : "returned to standard minimum-spend policy"}`,
+    );
+    set({
+      rev: s.rev + 1,
+      wall: now,
+      tables: s.tables.map((t) => (t.id === tableId ? { ...t, vipExempt: exempt } : t)),
+      audit: [...s.audit, entry],
+    });
+    scheduleBroadcast();
+  },
+
+  completeStaffTask: (taskId) => {
+    const s = get();
+    const target = s.staffTasks.find((tk) => tk.id === taskId);
+    if (!target || target.completed) return;
+    const now = Date.now();
+    const entry = buildAuditEntry(
+      s.audit[s.audit.length - 1],
+      "staff",
+      "staff_task_completed",
+      `Completed: ${target.title}`,
+    );
+    set({
+      rev: s.rev + 1,
+      wall: now,
+      staffTasks: s.staffTasks.map((tk) => (tk.id === taskId ? { ...tk, completed: true } : tk)),
+      audit: [...s.audit, entry],
+    });
+    scheduleBroadcast();
+  },
+
+  pushDispatchAnimation: (tableId, label, kind) => {
+    const s = get();
+    const now = Date.now();
+    set({
+      activeDispatches: [
+        ...s.activeDispatches.slice(-4),
+        { id: `disp-${now}-${Math.random().toString(36).slice(2, 6)}`, tableId, label, kind, startedAt: now },
+      ],
+    });
+  },
+
+  addPosOrder: (tableId, item) => {
+    const s = get();
+    const target = s.tables.find((t) => t.id === tableId);
+    if (!target) return;
+    const now = Date.now();
+    const fullItem: PosItem = { ...item, id: `pos-${now}` };
+    const entry = buildAuditEntry(
+      s.audit[s.audit.length - 1],
+      "staff",
+      "pos_order_added",
+      `${target.name}: +${item.qty}× ${item.name} (${formatIdr(item.priceIdr)})`,
+    );
+    set({
+      rev: s.rev + 1,
+      wall: now,
+      tables: s.tables.map((t) =>
+        t.id === tableId
+          ? { ...t, posItems: [...t.posItems, fullItem], posBillIdr: t.posBillIdr + item.priceIdr }
+          : t,
+      ),
+      kpis: { ...s.kpis, revenueIdr: s.kpis.revenueIdr + item.priceIdr },
+      audit: [...s.audit, entry],
+    });
+    scheduleBroadcast();
+  },
+
+  updatePolicy: (patch) => {
+    const s = get();
+    const next = { ...s.settings, ...patch };
+    const now = Date.now();
+    const entry = buildAuditEntry(
+      s.audit[s.audit.length - 1],
+      "manager",
+      "cashflow_policy_updated",
+      `Min spend ${formatIdr(next.minSpendIdr)} / ${next.maxDwellMins}m · time scale ${next.cashflowTimeScale}×`,
+    );
+    set({
+      rev: s.rev + 1,
+      wall: now,
+      settings: next,
+      audit: [...s.audit, entry],
+    });
+    scheduleBroadcast();
+  },
+
+  resetShowcaseFloor: () => {
+    const s = get();
+    const fresh = initialStateData();
+    set({
+      ...fresh,
+      vision: s.vision,
+      rev: s.rev + 1,
+      wall: Date.now(),
+    });
+    scheduleBroadcast();
+  },
+}));
+
+/** Derived dynamic metrics helper — zero fabricated static constants. */
+export function selectLiveMetrics(s: AppState) {
+  const occupied = s.tables.filter((t) => t.status !== "AVAILABLE").length;
+  const urgentCount = s.tables.filter((t) => t.status === "URGENT").length;
+  const dirtyCount = s.tables.filter((t) => t.status === "DIRTY").length;
+  const lowYieldTables = s.tables.filter((t) =>
+    isTableLowYield(t, s.clock, s.settings, s.sim.queueDepth),
+  );
+  const totalOpportunityCostIdr = lowYieldTables.reduce(
+    (acc, t) => acc + tableOpportunityCostIdr(t, s.clock, s.settings, s.sim.queueDepth),
+    0,
+  );
+  const slaCompliancePct = s.kpis.slaTotal
+    ? Math.round((s.kpis.slaMet / s.kpis.slaTotal) * 100)
+    : 100;
+  const activePosRevenueIdr = s.tables.reduce((acc, t) => acc + t.posBillIdr, 0);
+  const totalProtectedIdr = s.ledger.reduce((acc, l) => acc + l.protectedIdr, 0);
+  const totalAgentCostIdr = s.ledger.reduce((acc, l) => acc + l.costIdr, 0);
+  const avgDirtyIdleSec = s.kpis.dirtyCleanCount
+    ? Math.round(s.kpis.dirtyIdleMsTotal / s.kpis.dirtyCleanCount / 1000)
+    : 0;
+
+  return {
+    occupied,
+    totalTables: s.tables.length,
+    urgentCount,
+    dirtyCount,
+    lowYieldCount: lowYieldTables.length,
+    lowYieldTables,
+    totalOpportunityCostIdr,
+    slaCompliancePct,
+    activePosRevenueIdr,
+    totalProtectedIdr,
+    totalAgentCostIdr,
+    avgDirtyIdleSec,
+  };
+}

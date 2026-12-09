@@ -1,6 +1,7 @@
 // Shared domain types for MejaVision AI.
 
 export type TableStatus = "AVAILABLE" | "WAITING" | "URGENT" | "DINING" | "DIRTY";
+export type DisplayStatus = TableStatus | "LOW_YIELD";
 export type Zone = "A" | "B";
 export type SourceMode = "demo" | "upload" | "webcam" | "sim";
 export type KitchenPriority = "normal" | "high" | "critical";
@@ -21,6 +22,40 @@ export interface TableObservation {
   tablewarePresent: boolean;
   tablewareLabels: string[];
   plateScore: number;
+}
+
+export interface PosItem {
+  id: string;
+  name: string;
+  qty: number;
+  priceIdr: number;
+}
+
+export interface SoftUpsellState {
+  offer: string;
+  priceIdr: number;
+  costIdr: number;
+  sentAt: number;
+}
+
+export interface StaffDispatchTask {
+  id: string;
+  tableId: string;
+  tableName: string;
+  zone: Zone;
+  kind: "UPSELL" | "POLICY_REMINDER" | "RECOVERY" | "RESET";
+  title: string;
+  detail: string;
+  createdAt: number;
+  completed: boolean;
+}
+
+export interface DispatchAnimation {
+  id: string;
+  tableId: string;
+  label: string;
+  kind: "upsell" | "clean" | "serve" | "policy";
+  startedAt: number;
 }
 
 export interface TableState {
@@ -45,6 +80,14 @@ export interface TableState {
   /** Manual/staff action wins over CV until this clock time. */
   overrideUntil: number | null;
   lastObs: TableObservation | null;
+  /** POS & Cashflow Supervisor telemetry */
+  posItems: PosItem[];
+  posBillIdr: number;
+  /** Base seated/dining minutes accumulated (for realistic demo + scaled live ticking). */
+  baseDwellMins: number;
+  vipExempt: boolean;
+  softUpsell: SoftUpsellState | null;
+  courtesyReminderSent: boolean;
 }
 
 export type FloorEventKind =
@@ -75,6 +118,12 @@ export interface Settings {
   demoSpeed: 1 | 3 | 10;
   dwellSeconds: number;
   graceSeconds: number;
+  /** AI Cashflow Supervisor: Minimum order policy during peak rush */
+  minSpendIdr: number;
+  /** Maximum dining dwell window in minutes before minimum-spend check triggers */
+  maxDwellMins: number;
+  /** Demo time-scale multiplier so 2 hours can be demonstrated in seconds (e.g., 60 = 1 real sec -> 1 sim min) */
+  cashflowTimeScale: number;
 }
 
 export interface StaffMember {
@@ -92,7 +141,9 @@ export type LedgerKind =
   | "voucher"
   | "reassignment"
   | "kitchen_priority"
-  | "floor_policy";
+  | "floor_policy"
+  | "soft_upsell"
+  | "courtesy_reminder";
 
 export interface LedgerEntry {
   id: string;

@@ -1,6 +1,5 @@
-// Tool definitions (Anthropic tool-calling JSON Schema), read-only tool
-// executors, input validation, and the deterministic impact assessor that
-// fills every HITL card. Runs on the server; also imported by the local planner.
+// Tool definitions (Anthropic/OpenAI JSON Schema), read-only tool executors,
+// input validation, and the deterministic impact assessor that fills every HITL card.
 
 import type {
   AgentAction,
@@ -8,7 +7,9 @@ import type {
   FloorSnapshot,
   KitchenPriorityInput,
   PendingAction,
+  PolicyReminderInput,
   ReassignmentInput,
+  SoftUpsellInput,
   ToolName,
   VoucherInput,
 } from "./protocol";
@@ -24,27 +25,46 @@ export interface ToolDef {
   };
 }
 
+export const READ_TOOLS: ReadonlySet<ToolName> = new Set([
+  "inspect_floor_telemetry",
+  "check_staff_roster_and_pos",
+  "check_table_pos_bills",
+  "calculate_opportunity_cost",
+]);
+
 export const TOOL_DEFS: ToolDef[] = [
   {
     name: "inspect_floor_telemetry",
     description:
-      "Read the live edge-CV floor telemetry: every table's state (AVAILABLE/WAITING/URGENT/DINING/DIRTY), wait timers, dining timers, dirty-idle timers, guest counts, door queue depth and session KPIs. Read-only. Call this first.",
+      "Read live edge-CV floor telemetry: every table's state (AVAILABLE/WAITING/URGENT/DINING/DIRTY), wait/dining/dirty timers, ROI-Zoom tableware labels, guest counts, door queue depth, and session KPIs. Read-only.",
+    input_schema: { type: "object", properties: {}, required: [], additionalProperties: false },
+  },
+  {
+    name: "check_table_pos_bills",
+    description:
+      "Read live POS bills, ordered items, dwell minutes, minimum-spend policy (Rp/dwell window), and LOW_YIELD/OVERTIME table flags. Read-only.",
+    input_schema: { type: "object", properties: {}, required: [], additionalProperties: false },
+  },
+  {
+    name: "calculate_opportunity_cost",
+    description:
+      "Compute dynamic IDR opportunity cost for overtime low-yield tables blocking waiting queue parties, plus SLA walk-away risk. Read-only.",
     input_schema: { type: "object", properties: {}, required: [], additionalProperties: false },
   },
   {
     name: "check_staff_roster_and_pos",
     description:
-      "Read the staff roster (who is on shift, zone, role, hourly payroll rate in IDR, minutes until shift ends) and POS/kitchen data (prep backlog, average check size). Read-only.",
+      "Read the staff roster (who is on shift, zone, role, hourly payroll rate in IDR, minutes until shift ends) and POS/kitchen backlog. Read-only.",
     input_schema: { type: "object", properties: {}, required: [], additionalProperties: false },
   },
   {
     name: "trigger_kitchen_prep_priority",
     description:
-      "Bump a waiting table's ticket in the POS kitchen queue. Low-stakes and reversible: executes immediately without human approval. Use for WAITING/URGENT tables close to or past SLA.",
+      "Bump a waiting table's ticket in the POS kitchen queue. Low-stakes and reversible: executes immediately without human approval.",
     input_schema: {
       type: "object",
       properties: {
-        table_id: { type: "string", description: "Table id, e.g. T3" },
+        table_id: { type: "string", description: "Table id, e.g. T1" },
         priority_level: { type: "string", enum: ["high", "critical"] },
       },
       required: ["table_id", "priority_level"],
@@ -52,9 +72,41 @@ export const TOOL_DEFS: ToolDef[] = [
     },
   },
   {
+    name: "draft_soft_upsell_offer",
+    description:
+      "Draft a hospitality-first soft upsell offer (e.g., dessert & coffee pairing) for a LOW_YIELD / OVERTIME table to increase spend gracefully without confronting the guest. REQUIRES manager HITL approval.",
+    input_schema: {
+      type: "object",
+      properties: {
+        table_id: { type: "string", description: "Table id, e.g. T2" },
+        offer_name: { type: "string", description: "Friendly menu bundle offer" },
+        offer_price_idr: { type: "integer", description: "Revenue gained in IDR" },
+        estimated_cost_idr: { type: "integer", description: "COGS/promo cost in IDR" },
+        rationale: { type: "string", description: "CV + POS evidence supporting this upsell" },
+      },
+      required: ["table_id", "offer_name", "offer_price_idr", "estimated_cost_idr", "rationale"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "draft_policy_courtesy_reminder",
+    description:
+      "Draft a polite peak-hour minimum-spend policy courtesy check-in delivered by a floor runner to an overtime low-yield table while guests wait at the door. REQUIRES manager HITL approval.",
+    input_schema: {
+      type: "object",
+      properties: {
+        table_id: { type: "string", description: "Table id, e.g. T2" },
+        message: { type: "string", description: "Polite hospitality phrasing for runner" },
+        rationale: { type: "string", description: "CV + POS + queue justification" },
+      },
+      required: ["table_id", "message", "rationale"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "draft_staff_reassignment",
     description:
-      "Draft moving a staff member to a zone and/or extending their shift. Affects payroll, so it REQUIRES manager approval: execution pauses until a human approves or rejects. Include the payroll cost (hourly rate x extension minutes / 60; 0 if no extension).",
+      "Draft moving a staff member to a zone and/or extending their shift. Affects payroll, so it REQUIRES manager HITL approval.",
     input_schema: {
       type: "object",
       properties: {
@@ -71,7 +123,7 @@ export const TOOL_DEFS: ToolDef[] = [
   {
     name: "draft_recovery_voucher",
     description:
-      "Draft a digital apology/upsell voucher sent via POS/WhatsApp to a table that exceeded the wait SLA, to prevent a walk-away. Costs margin, so it REQUIRES manager approval before sending.",
+      "Draft a digital apology voucher sent via POS/WhatsApp to a table that exceeded the wait SLA, to prevent a walk-away. REQUIRES manager HITL approval.",
     input_schema: {
       type: "object",
       properties: {
@@ -87,7 +139,7 @@ export const TOOL_DEFS: ToolDef[] = [
   {
     name: "propose_floor_policy",
     description:
-      "Propose a bulk floor policy change (pause walk-in seating, prioritize turnover over upsell, split zone coverage) for a zone or the whole floor. REQUIRES manager approval.",
+      "Propose a bulk floor policy change (pause walk-in seating, prioritize turnover over upsell, split zone coverage). REQUIRES manager HITL approval.",
     input_schema: {
       type: "object",
       properties: {
@@ -119,6 +171,31 @@ export function normalizeAction(tool: string, raw: unknown, snap: FloorSnapshot)
       const input: KitchenPriorityInput = {
         table_id,
         priority_level: r.priority_level === "critical" ? "critical" : "high",
+      };
+      return { tool, input };
+    }
+    case "draft_soft_upsell_offer": {
+      const table_id = str(r.table_id, 8);
+      if (!tableOk(table_id)) return null;
+      const price = clamp(r.offer_price_idr, 15_000, 300_000, 65_000);
+      const input: SoftUpsellInput = {
+        table_id,
+        offer_name: str(r.offer_name, 120) || "Artisan Dessert & Signature Coffee Pairing",
+        offer_price_idr: price,
+        estimated_cost_idr: clamp(r.estimated_cost_idr, 0, Math.round(price * 0.5), Math.round(price * 0.25)),
+        rationale: str(r.rationale),
+      };
+      return { tool, input };
+    }
+    case "draft_policy_courtesy_reminder": {
+      const table_id = str(r.table_id, 8);
+      if (!tableOk(table_id)) return null;
+      const input: PolicyReminderInput = {
+        table_id,
+        message:
+          str(r.message, 260) ||
+          "Polite peak-hour check-in: offer a refill or share our peak minimum-spend seating policy.",
+        rationale: str(r.rationale),
       };
       return { tool, input };
     }
@@ -176,6 +253,7 @@ export function runReadTool(tool: ToolName, snap: FloorSnapshot): unknown {
         urgent: count("URGENT"),
         dining: count("DINING"),
         dirty: count("DIRTY"),
+        low_yield_overtime: snap.tables.filter((t) => t.isLowYield).length,
       },
       door_queue_parties: snap.queueDepth,
       tables: snap.tables.map((t) => ({
@@ -183,20 +261,76 @@ export function runReadTool(tool: ToolName, snap: FloorSnapshot): unknown {
         name: t.name,
         zone: t.zone,
         status: t.status,
+        low_yield_overtime: Boolean(t.isLowYield),
         guests: t.guests,
         seats: t.seats,
         wait_sec: t.waitSec,
         dining_sec: t.diningSec,
+        dwell_mins: t.dwellMins ?? 0,
         dirty_idle_sec: t.dirtySec,
+        tableware_roi_zoom: t.tablewareLabels ?? [],
         kitchen_priority: t.kitchenPriority,
         voucher_already_sent: t.hasVoucher,
       })),
       session_kpis: {
-        sla_compliance_pct: snap.kpis.slaTotal ? Math.round((snap.kpis.slaMet / snap.kpis.slaTotal) * 100) : null,
+        sla_compliance_pct: snap.kpis.slaTotal
+          ? Math.round((snap.kpis.slaMet / snap.kpis.slaTotal) * 100)
+          : null,
         walkaways: snap.kpis.walkaways,
         lost_revenue_idr: snap.kpis.lostRevenueIdr,
         revenue_idr: snap.kpis.revenueIdr,
       },
+    };
+  }
+  if (tool === "check_table_pos_bills") {
+    const minSpend = snap.settings.minSpendIdr ?? 50_000;
+    const maxDwell = snap.settings.maxDwellMins ?? 120;
+    return {
+      policy: {
+        min_spend_idr: minSpend,
+        max_dwell_mins: maxDwell,
+      },
+      tables: snap.tables
+        .filter((t) => t.status === "DINING" || (t.posBillIdr ?? 0) > 0)
+        .map((t) => ({
+          id: t.id,
+          name: t.name,
+          zone: t.zone,
+          guests: t.guests,
+          dwell_mins: t.dwellMins ?? 0,
+          pos_bill_idr: t.posBillIdr ?? 0,
+          items: (t.posItems ?? []).map((i) => `${i.qty}x ${i.name} (Rp${i.priceIdr.toLocaleString("id-ID")})`),
+          vip_exempt: Boolean(t.vipExempt),
+          low_yield_flagged: Boolean(t.isLowYield),
+          tableware_roi_zoom: t.tablewareLabels ?? [],
+        })),
+    };
+  }
+  if (tool === "calculate_opportunity_cost") {
+    const avg = snap.settings.avgCheckIdr;
+    const lowYield = snap.tables
+      .filter((t) => t.isLowYield)
+      .map((t) => ({
+        table_id: t.id,
+        table_name: t.name,
+        dwell_mins: t.dwellMins ?? 0,
+        pos_bill_idr: t.posBillIdr ?? 0,
+        opportunity_cost_idr: t.opportunityCostIdr ?? Math.max(0, Math.max(2, t.guests) * avg - (t.posBillIdr ?? 0)),
+      }));
+    const slaRisk = snap.tables
+      .filter((t) => t.status === "URGENT")
+      .map((t) => ({
+        table_id: t.id,
+        table_name: t.name,
+        wait_sec: t.waitSec,
+        at_risk_check_idr: Math.max(1, t.guests) * avg,
+      }));
+    return {
+      door_queue_parties: snap.queueDepth,
+      total_low_yield_opportunity_cost_idr: lowYield.reduce((a, x) => a + x.opportunity_cost_idr, 0),
+      total_sla_walkaway_risk_idr: slaRisk.reduce((a, x) => a + x.at_risk_check_idr, 0),
+      low_yield_tables: lowYield,
+      sla_risk_tables: slaRisk,
     };
   }
   if (tool === "check_staff_roster_and_pos") {
@@ -212,6 +346,8 @@ export function runReadTool(tool: ToolName, snap: FloorSnapshot): unknown {
       })),
       pos: {
         avg_check_per_guest_idr: snap.settings.avgCheckIdr,
+        min_spend_policy_idr: snap.settings.minSpendIdr ?? 50_000,
+        max_dwell_policy_mins: snap.settings.maxDwellMins ?? 120,
         kitchen_backlog_tickets: snap.kitchenBacklog,
         payroll_already_committed_idr: snap.committedPayrollIdr,
       },
@@ -231,6 +367,47 @@ export function assessAction(
   const avg = snap.settings.avgCheckIdr;
   const warnings: string[] = [];
   switch (action.tool) {
+    case "draft_soft_upsell_offer": {
+      const t = snap.tables.find((x) => x.id === action.input.table_id)!;
+      const opp =
+        t.opportunityCostIdr ?? Math.max(action.input.offer_price_idr, Math.max(2, t.guests) * avg - (t.posBillIdr ?? 0));
+      const cvLabels = (t.tablewareLabels ?? []).join(", ") || "empty cup only";
+      if (t.vipExempt) warnings.push(`${t.name} is currently marked VIP Exempt.`);
+      if (t.softUpsellSent) warnings.push(`${t.name} already received a soft upsell this visit.`);
+      return {
+        toolUseId,
+        action,
+        title: `Soft upsell for ${t.name}: ${action.input.offer_name}`,
+        target: `${t.name} · Zone ${t.zone} · ${t.dwellMins ?? 0}m dwell · POS Rp${(t.posBillIdr ?? 0).toLocaleString("id-ID")}`,
+        evidence: `CV ROI-Zoom: ${cvLabels} · POS bill Rp${(t.posBillIdr ?? 0).toLocaleString("id-ID")} vs min Rp${(snap.settings.minSpendIdr ?? 50_000).toLocaleString("id-ID")} · Queue: ${snap.queueDepth} parties`,
+        reasoning: agentReasoning || action.input.rationale,
+        costIdr: action.input.estimated_cost_idr,
+        protectedIdr: opp,
+        risk: "low",
+        warnings,
+      };
+    }
+    case "draft_policy_courtesy_reminder": {
+      const t = snap.tables.find((x) => x.id === action.input.table_id)!;
+      const opp =
+        t.opportunityCostIdr ?? Math.max(avg * 2, Math.max(2, t.guests) * avg - (t.posBillIdr ?? 0));
+      const cvLabels = (t.tablewareLabels ?? []).join(", ") || "minimal tableware";
+      if (t.vipExempt) warnings.push(`${t.name} is marked VIP Exempt.`);
+      if (t.courtesyReminderSent) warnings.push(`A courtesy reminder was already delivered to ${t.name}.`);
+      warnings.push("Guest-facing policy touchpoint: requires manager tone review before runner dispatch.");
+      return {
+        toolUseId,
+        action,
+        title: `Polite peak-hour policy check-in · ${t.name}`,
+        target: `${t.name} · Zone ${t.zone} · ${t.dwellMins ?? 0}m dwell · Queue ${snap.queueDepth} parties`,
+        evidence: `CV ROI-Zoom: ${cvLabels} · POS bill Rp${(t.posBillIdr ?? 0).toLocaleString("id-ID")} < Rp${(snap.settings.minSpendIdr ?? 50_000).toLocaleString("id-ID")} policy`,
+        reasoning: agentReasoning || action.input.rationale,
+        costIdr: 0,
+        protectedIdr: opp,
+        risk: "medium",
+        warnings,
+      };
+    }
     case "draft_recovery_voucher": {
       const t = snap.tables.find((x) => x.id === action.input.table_id)!;
       const guests = Math.max(1, t.guests);
@@ -243,10 +420,11 @@ export function assessAction(
         action,
         title: `Issue ${action.input.discount_pct}% recovery voucher to ${t.name}`,
         target: `${t.name} · Zone ${t.zone} · ${guests} guests · waited ${t.waitSec}s`,
+        evidence: `CV: ${guests} seated, 0 plates detected after ${t.waitSec}s (SLA ${snap.settings.slaSeconds}s)`,
         reasoning: agentReasoning || action.input.reason,
         costIdr: cost,
         protectedIdr: tableRevenue,
-        risk: cost > tableRevenue * 0.2 ? "medium" : "low",
+        risk: t.status === "URGENT" ? "high" : cost > tableRevenue * 0.2 ? "medium" : "low",
         warnings,
       };
     }
@@ -265,6 +443,7 @@ export function assessAction(
           action.input.shift_extension_mins ? ` + extend shift ${action.input.shift_extension_mins} min` : ""
         }`,
         target: `${s.name} (${s.id}) · ${s.zone} → Zone ${action.input.target_zone}`,
+        evidence: `Zone ${action.input.target_zone}: ${atRisk.length} tables at SLA/dirty risk · Queue ${snap.queueDepth}`,
         reasoning: agentReasoning || action.input.rationale,
         costIdr: action.input.payroll_cost_idr,
         protectedIdr,
@@ -279,7 +458,6 @@ export function assessAction(
         prioritize_turnover: "Prioritize table turnover over upsell",
         split_zone_coverage: "Split zone coverage",
       };
-      // Pausing walk-ins forgoes some covers; the others are revenue-neutral process changes.
       const cost = action.input.policy === "pause_walkins" ? Math.round(scoped.length * 0.15 * 2.6 * avg) : 0;
       const protectedIdr = scoped
         .filter((t) => t.status === "URGENT" || t.status === "DIRTY")

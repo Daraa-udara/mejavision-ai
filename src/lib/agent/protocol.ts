@@ -1,24 +1,43 @@
 // Wire protocol between the Copilot panel and /api/agent. Shared by client and server.
 
-import type { Kpis, SourceMode, StaffMember, TableStatus, Zone } from "../types";
+import type { Kpis, PosItem, SourceMode, StaffMember, TableStatus, Zone } from "../types";
+
+export interface FloorSnapshotTable {
+  id: string;
+  name: string;
+  zone: Zone;
+  status: TableStatus;
+  seats: number;
+  guests: number;
+  waitSec: number;
+  diningSec: number;
+  dirtySec: number;
+  kitchenPriority: string;
+  hasVoucher: boolean;
+  /** AI Cashflow Supervisor + POS fields (optional for backwards compatibility) */
+  posBillIdr?: number;
+  posItems?: PosItem[];
+  dwellMins?: number;
+  isLowYield?: boolean;
+  opportunityCostIdr?: number;
+  vipExempt?: boolean;
+  softUpsellSent?: boolean;
+  courtesyReminderSent?: boolean;
+  tablewareLabels?: string[];
+}
 
 export interface FloorSnapshot {
   capturedAt: string;
   source: SourceMode;
-  settings: { slaSeconds: number; avgCheckIdr: number; tableCount: number };
-  tables: {
-    id: string;
-    name: string;
-    zone: Zone;
-    status: TableStatus;
-    seats: number;
-    guests: number;
-    waitSec: number;
-    diningSec: number;
-    dirtySec: number;
-    kitchenPriority: string;
-    hasVoucher: boolean;
-  }[];
+  settings: {
+    slaSeconds: number;
+    avgCheckIdr: number;
+    tableCount: number;
+    minSpendIdr?: number;
+    maxDwellMins?: number;
+    cashflowTimeScale?: number;
+  };
+  tables: FloorSnapshotTable[];
   queueDepth: number;
   kitchenBacklog: number;
   staff: StaffMember[];
@@ -30,15 +49,21 @@ export interface FloorSnapshot {
 export type ToolName =
   | "inspect_floor_telemetry"
   | "check_staff_roster_and_pos"
+  | "check_table_pos_bills"
+  | "calculate_opportunity_cost"
   | "trigger_kitchen_prep_priority"
   | "draft_staff_reassignment"
   | "draft_recovery_voucher"
+  | "draft_soft_upsell_offer"
+  | "draft_policy_courtesy_reminder"
   | "propose_floor_policy";
 
-/** Tools that change state with financial / staffing impact: execution pauses for a human. */
+/** Tools that change state with financial / customer-facing / staffing impact: execution pauses for a human. */
 export const GATED_TOOLS: ReadonlySet<ToolName> = new Set([
   "draft_staff_reassignment",
   "draft_recovery_voucher",
+  "draft_soft_upsell_offer",
+  "draft_policy_courtesy_reminder",
   "propose_floor_policy",
 ]);
 
@@ -55,6 +80,18 @@ export interface VoucherInput {
   max_value_idr: number;
   reason: string;
 }
+export interface SoftUpsellInput {
+  table_id: string;
+  offer_name: string;
+  offer_price_idr: number;
+  estimated_cost_idr: number;
+  rationale: string;
+}
+export interface PolicyReminderInput {
+  table_id: string;
+  message: string;
+  rationale: string;
+}
 export interface KitchenPriorityInput {
   table_id: string;
   priority_level: "high" | "critical";
@@ -69,6 +106,8 @@ export interface FloorPolicyInput {
 export type AgentAction =
   | { tool: "draft_staff_reassignment"; input: ReassignmentInput }
   | { tool: "draft_recovery_voucher"; input: VoucherInput }
+  | { tool: "draft_soft_upsell_offer"; input: SoftUpsellInput }
+  | { tool: "draft_policy_courtesy_reminder"; input: PolicyReminderInput }
   | { tool: "trigger_kitchen_prep_priority"; input: KitchenPriorityInput }
   | { tool: "propose_floor_policy"; input: FloorPolicyInput };
 
@@ -102,20 +141,23 @@ export interface PendingAction {
   protectedIdr: number;
   risk: "low" | "medium" | "high";
   warnings: string[];
+  evidence?: string;
 }
 
 export interface Decision {
   toolUseId: string;
   approved: boolean;
-  /** Manager-modified input (Reject / Modify path re-approves with changes). */
+  /** Manager-modified input (Modify path re-approves with changes). */
   modifiedInput?: AgentAction["input"];
+  /** Mark table VIP exempt on reject */
+  markVipExempt?: boolean;
   note?: string;
 }
 
 export interface AgentSession {
-  engine: "claude" | "local";
+  engine: "claude" | "openai" | "local";
   goal: string;
-  /** Claude: full Messages API transcript. Local: planner state. */
+  /** Full Messages transcript or local planner state. */
   messages: unknown[];
   /** Results of non-gated tools from the same turn, held until the human decides. */
   heldResults: { tool_use_id: string; content: string; is_error?: boolean }[];
@@ -132,7 +174,7 @@ export interface AgentRequest {
 
 export interface AgentResponse {
   status: "awaiting_approval" | "completed" | "error";
-  engine: "claude" | "local";
+  engine: "claude" | "openai" | "local";
   model?: string;
   trace: TraceStep[];
   pending: PendingAction[];

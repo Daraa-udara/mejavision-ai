@@ -15,7 +15,7 @@ import type {
   TraceStep,
 } from "./protocol";
 import { GATED_TOOLS } from "./protocol";
-import { TOOL_DEFS, assessAction, normalizeAction, parseBudgetIdr, runReadTool } from "./tools";
+import { READ_TOOLS, TOOL_DEFS, assessAction, normalizeAction, parseBudgetIdr, runReadTool } from "./tools";
 
 export const AGENT_MODEL = process.env.AGENT_MODEL || "claude-opus-5-5";
 const MAX_ITERATIONS = 8;
@@ -161,7 +161,7 @@ export async function runClaudeAgent(args: {
     for (const tu of toolUses) {
       const name = tu.name as ToolName;
       trace.push(step({ kind: "tool_call", title: `${name}(${tu.input && Object.keys(tu.input as object).length ? JSON.stringify(tu.input) : ""})`, tool: name }));
-      if (name === "inspect_floor_telemetry" || name === "check_staff_roster_and_pos") {
+      if (READ_TOOLS.has(name)) {
         const out = runReadTool(name, snap);
         held.push({ tool_use_id: tu.id, content: JSON.stringify(out) });
         trace.push(step({ kind: "tool_result", title: `${name} → ${JSON.stringify(out).length} bytes of live telemetry`, tool: name, data: out }));

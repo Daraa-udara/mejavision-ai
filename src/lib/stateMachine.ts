@@ -80,6 +80,12 @@ export function createTable(
     voucher: null,
     overrideUntil: null,
     lastObs: null,
+    posItems: [],
+    posBillIdr: 0,
+    baseDwellMins: 0,
+    vipExempt: false,
+    softUpsell: null,
+    courtesyReminderSent: false,
   };
 }
 
@@ -199,6 +205,12 @@ function resetToAvailable(t: TableState, now: number): TableState {
     voucher: null,
     kitchenPriority: "normal",
     personSince: null,
+    posItems: [],
+    posBillIdr: 0,
+    baseDwellMins: 0,
+    vipExempt: false,
+    softUpsell: null,
+    courtesyReminderSent: false,
   };
 }
 

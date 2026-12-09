@@ -6,6 +6,9 @@ const nextConfig: NextConfig = {
   // A stray lockfile in a parent directory must not become the tracing root.
   outputFileTracingRoot: path.resolve("."),
   eslint: { ignoreDuringBuilds: true },
+  experimental: {
+    optimizePackageImports: ["lucide-react", "recharts", "framer-motion"],
+  },
   async headers() {
     return [
       {

@@ -1,34 +1,98 @@
 "use client";
 
-import { useStore } from "@/lib/store";
+import { useFloorStore } from "@/store/useFloorStore";
+import { isTableLowYield, tableOpportunityCostIdr } from "@/lib/status";
 import { formatClock, formatIdrShort } from "@/lib/economics";
 
-function Kpi({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone: string }) {
+function Kpi({
+  label,
+  value,
+  sub,
+  tone,
+  accent,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  tone: string;
+  accent: string;
+}) {
   return (
-    <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2">
-      <div className="text-[10px] uppercase tracking-wider text-zinc-500">{label}</div>
-      <div className={`font-mono text-lg font-semibold tabular-nums ${tone}`}>{value}</div>
-      {sub && <div className="text-[10px] text-zinc-500">{sub}</div>}
+    <div className="panel relative overflow-hidden !rounded-xl px-3.5 py-3 transition-shadow hover:shadow-md">
+      <div className={`absolute inset-x-0 top-0 h-[3px] ${accent}`} />
+      <div className="text-[10px] font-semibold uppercase tracking-[0.13em] text-zinc-500">
+        {label}
+      </div>
+      <div className={`mt-1 font-mono text-lg font-bold tabular-nums tracking-tight ${tone}`}>
+        {value}
+      </div>
+      {sub && <div className="mt-0.5 truncate text-[11px] text-zinc-500">{sub}</div>}
     </div>
   );
 }
 
 export default function KpiStrip() {
-  const k = useStore((s) => s.kpis);
-  const ledger = useStore((s) => s.ledger);
+  const k = useFloorStore((s) => s.kpis);
+  const ledger = useFloorStore((s) => s.ledger);
+  const tables = useFloorStore((s) => s.tables);
+  const clock = useFloorStore((s) => s.clock);
+  const settings = useFloorStore((s) => s.settings);
+  const queueDepth = useFloorStore((s) => s.sim.queueDepth);
+
   const sla = k.slaTotal ? Math.round((k.slaMet / k.slaTotal) * 100) : null;
-  const avgWait = k.slaTotal ? k.waitMsTotal / k.slaTotal : 0;
   const avgDirty = k.dirtyCleanCount ? k.dirtyIdleMsTotal / k.dirtyCleanCount : 0;
   const cost = ledger.reduce((a, l) => a + l.costIdr, 0);
   const prot = ledger.reduce((a, l) => a + l.protectedIdr, 0);
+  const lowYieldCount = tables.filter((t) => isTableLowYield(t, clock, settings, queueDepth)).length;
+  const oppCost = tables.reduce(
+    (acc, t) => acc + tableOpportunityCostIdr(t, clock, settings, queueDepth),
+    0,
+  );
+
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-      <Kpi label="Revenue (session)" value={formatIdrShort(k.revenueIdr)} sub={`${k.turns} table turns`} tone="text-emerald-300" />
-      <Kpi label="Lost revenue" value={formatIdrShort(k.lostRevenueIdr)} sub={`${k.walkaways} walk-aways`} tone="text-rose-300" />
-      <Kpi label="SLA compliance" value={sla === null ? "—" : `${sla}%`} sub={`${k.slaMet}/${k.slaTotal} served in SLA`} tone={sla === null || sla >= 85 ? "text-cyan-300" : "text-amber-300"} />
-      <Kpi label="Avg wait → food" value={formatClock(avgWait)} sub="seated to first plate" tone="text-amber-200" />
-      <Kpi label="Avg dirty idle" value={formatClock(avgDirty)} sub={`${k.dirtyCleanCount} resets`} tone="text-purple-300" />
-      <Kpi label="Agent ROI" value={cost ? `${(prot / cost).toFixed(1)}×` : "—"} sub={`${formatIdrShort(cost)} → ${formatIdrShort(prot)}`} tone="text-zinc-100" />
+    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+      <Kpi
+        label="Session Revenue"
+        value={formatIdrShort(k.revenueIdr)}
+        sub={`${k.turns} turns · live store`}
+        tone="text-emerald-700"
+        accent="bg-[#10B981]"
+      />
+      <Kpi
+        label="Walk-Away Loss"
+        value={formatIdrShort(k.lostRevenueIdr)}
+        sub={`${k.walkaways} walk-aways`}
+        tone="text-red-700"
+        accent="bg-[#DC2626]"
+      />
+      <Kpi
+        label="SLA Compliance"
+        value={sla === null ? "—" : `${sla}%`}
+        sub={`${k.slaMet}/${k.slaTotal} served in SLA`}
+        tone={sla === null || sla >= 85 ? "text-cyan-700" : "text-amber-700"}
+        accent={sla === null || sla >= 85 ? "bg-[#06B6D4]" : "bg-[#F59E0B]"}
+      />
+      <Kpi
+        label="Low-Yield Opp. Cost"
+        value={formatIdrShort(oppCost)}
+        sub={`${lowYieldCount} overtime table(s)`}
+        tone="text-violet-700"
+        accent="bg-[#7C3AED]"
+      />
+      <Kpi
+        label="Avg Dirty Idle"
+        value={formatClock(avgDirty)}
+        sub={`${k.dirtyCleanCount} resets logged`}
+        tone="text-amber-800"
+        accent="bg-[#D97706]"
+      />
+      <Kpi
+        label="Agent HITL ROI"
+        value={cost ? `${(prot / cost).toFixed(1)}×` : prot > 0 ? "∞" : "—"}
+        sub={`${formatIdrShort(cost)} → ${formatIdrShort(prot)}`}
+        tone="text-zinc-900"
+        accent="bg-[#18181B]"
+      />
     </div>
   );
 }
