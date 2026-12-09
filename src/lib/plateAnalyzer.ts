@@ -145,12 +145,24 @@ export function analyzePlate(buf: PixelBuffer): PlateResult {
 }
 
 /**
- * Plate decision. With a per-table empty-surface baseline the score must rise
- * clearly above it. Without one (the table was never seen empty), white paper
- * such as a menu or a receipt scores high on whiteness and edges alone, so a
- * strong round rim is also required.
+ * Plate decision. White paper such as a menu or a receipt scores high on
+ * whiteness and edges alone, so a round rim is always required: measured on
+ * the café clip, menus on empty tables reach a rim score of 0.53 at most,
+ * the glasses left on a table 0.66-1.0. With a per-table empty-surface
+ * baseline the score must also rise clearly above it; without one (the table
+ * was never seen empty) the rim must be strong.
  */
 export function isPlatePositive(score: number, baseline: number | null, circleScore = 1): boolean {
   if (baseline === null) return score >= 0.58 && circleScore >= 0.75;
-  return score >= Math.max(0.45, baseline + 0.18);
+  return score >= Math.max(0.45, baseline + 0.18) && circleScore >= 0.6;
+}
+
+/**
+ * A plate or a glass does not move between two looks at the table; the
+ * "circles" a person walking through the crop makes land somewhere new each
+ * time. Coordinates are relative to the analysed crop.
+ */
+export function sameCircle(a: PlateResult["circle"], b: PlateResult["circle"]): boolean {
+  if (!a || !b) return false;
+  return Math.abs(a.cx - b.cx) <= 0.08 && Math.abs(a.cy - b.cy) <= 0.08 && Math.abs(a.r - b.r) <= 0.05;
 }

@@ -9,12 +9,15 @@
 //   zoomInspect()     – per-table crop at native resolution, upscaled 6-8x, secondary
 //                       inference for small tableware + Tabletop Surface Analyzer
 //   observeTables()   – deduped persons, each assigned to ONE table + tableware evidence
-//   VisionPipeline    – full frame + one 2x2 HD tile + one table zoom per loop,
+//   VisionPipeline    – one frozen frame per loop: full frame + one 2x2 HD tile +
+//                       one table zoom, a motion tracker, temporal smoothing;
 //                       decoupled from the 60fps overlay
 
 import type { Detection, ROI, TableObservation, TableState } from "./types";
-import { analyzePlate, isPlatePositive, type PlateResult } from "./plateAnalyzer";
+import { analyzePlate, isPlatePositive, sameCircle, type PlateResult } from "./plateAnalyzer";
 
+import type { TableClassifier } from "./tableClassifier";
+import type { PersonDetector } from "./personDetector";
 type CocoModel = import("@tensorflow-models/coco-ssd").ObjectDetection;
 
 export const TABLEWARE = new Set([
@@ -22,6 +25,13 @@ export const TABLEWARE = new Set([
   "pizza", "sandwich", "cake", "donut", "broccoli", "carrot", "hot dog", "banana", "apple", "orange",
 ]);
 const SCAN_LABELS = new Set(["dining table", "chair", ...TABLEWARE]);
+/**
+ * Cutlery helps the auto-scan find tables, but it is no evidence of a table's
+ * state: a clean table is often laid with knives and forks before anyone sits
+ * down, and a waiter laying them is not "served". Only food and drink (cups,
+ * glasses, bottles, bowls, plates, food) count.
+ */
+const CUTLERY = new Set(["fork", "knife", "spoon"]);
 
 /** Minimum confidence for a person to count as a guest (after deduplication). */
 export const PERSON_MIN_SCORE = 0.3;
@@ -36,6 +46,12 @@ const PERSON_HOLD_MS = 1200;
 /** Walking: the box centre moved more than this share of its width within MOTION_WINDOW_MS. */
 const MOTION_FRAC = 0.45;
 const MOTION_WINDOW_MS = 1200;
+/**
+ * A track must be followed this long before it can count as still: a person
+ * walking in is otherwise "still" on the first frame they appear and flashes
+ * as a seated guest.
+ */
+const MIN_TRACK_MS = 400;
 
 interface Track {
   box: Detection;
@@ -50,10 +66,25 @@ interface Track {
  */
 export class MotionTracker {
   private tracks: Track[] = [];
+  private windowMs = MOTION_WINDOW_MS;
+  private minTrackMs = MIN_TRACK_MS;
+  private ttlMs = 1500;
+
+  /**
+   * For a detector that runs only every `cadenceMs`: a track must span two
+   * passes before it can count as still, and survives one missed pass.
+   */
+  setCadence(cadenceMs: number) {
+    this.windowMs = Math.max(MOTION_WINDOW_MS, cadenceMs * 2.2);
+    this.minTrackMs = Math.max(MIN_TRACK_MS, cadenceMs * 0.8);
+    this.ttlMs = Math.max(1500, cadenceMs * 2.5);
+  }
 
   /** Returns the persons that are NOT moving (seated or standing still). */
   update(persons: Detection[], now: number): Set<Detection> {
-    this.tracks = this.tracks.filter((tr) => now - tr.lastSeen < 1500);
+    // Keep a track through a short dropout, so its history (and with it the
+    // MIN_TRACK_MS wait) is not restarted every time the detector blinks.
+    this.tracks = this.tracks.filter((tr) => now - tr.lastSeen < this.ttlMs);
     const free = new Set(this.tracks);
     const still = new Set<Detection>();
     const pairs: { d: Detection; tr: Track; o: number }[] = [];
@@ -77,11 +108,12 @@ export class MotionTracker {
       }
       tr.box = d;
       tr.lastSeen = now;
-      tr.hist = tr.hist.filter((h) => now - h.t <= MOTION_WINDOW_MS);
+      tr.hist = tr.hist.filter((h) => now - h.t <= this.windowMs);
       tr.hist.push({ t: now, cx: c.cx, cy: c.cy });
       const scale = Math.max(d.w, 0.08);
       const moved = Math.max(...tr.hist.map((h) => Math.hypot(h.cx - c.cx, h.cy - c.cy)));
-      if (moved <= MOTION_FRAC * scale) still.add(d);
+      const followed = now - tr.hist[0].t >= this.minTrackMs;
+      if (followed && moved <= MOTION_FRAC * scale) still.add(d);
     }
     return still;
   }
@@ -92,6 +124,12 @@ export class MotionTracker {
 }
 const WARE_CONFIRM_MS = 3000;
 const WARE_HOLD_MS = 2500;
+/** A guest count is the 70th percentile of the counts in this window, so one double-counted frame is ignored. */
+const COUNT_WINDOW_MS = 2000;
+
+/** Identifies a table zone by its id AND its outline, so moving a zone invalidates what was learned for it. */
+export const zoneKey = (t: { id: string; roi: ROI }) =>
+  `${t.id}@${t.roi.x.toFixed(3)},${t.roi.y.toFixed(3)},${t.roi.w.toFixed(3)},${t.roi.h.toFixed(3)}`;
 /** A cup or bowl larger than this share of its table is a misread (e.g. a pendant lamp read as "bowl"). */
 const MAX_WARE_TABLE_SHARE = 0.6;
 
@@ -181,9 +219,21 @@ export function dedupeDetections(dets: Detection[], iouThr = 0.6, containThr = 0
   return kept;
 }
 
+/** Upright things: from an elevated camera never much wider than tall. */
+const UPRIGHT = new Set(["cup", "wine glass", "bottle"]);
+
+/**
+ * Shape check in PIXELS (normalised boxes distort the aspect by the frame's
+ * 16:9). A "cup" 41x17 px on the clip was the edge of a menu: a cup or glass
+ * seen from above is about as wide as it is tall, or taller.
+ */
+export function plausibleShape(label: string, wPx: number, hPx: number): boolean {
+  return !(UPRIGHT.has(label) && wPx > hPx * 1.8);
+}
+
 /** Tableware must sit on the table and be table-sized or smaller. */
 export function isPlausibleTableware(d: Detection, roi: ROI): boolean {
-  if (!TABLEWARE.has(d.label)) return false;
+  if (!TABLEWARE.has(d.label) || CUTLERY.has(d.label)) return false;
   const c = center(d);
   return inside(c.cx, c.cy, roi) && area(d) <= area(roi) * MAX_WARE_TABLE_SHARE;
 }
@@ -207,6 +257,18 @@ export function assignPersons(tables: { id: string; roi: ROI }[], persons: Detec
       const tc = center(t.roi);
       const score = frac - 0.5 * Math.hypot(tc.cx - uc.cx, tc.cy - uc.cy);
       if (!best || score > best.score) best = { id: t.id, score };
+    }
+    if (!best) {
+      // Seated on the far side, facing the camera: the table hides the lower
+      // body, so the box ends on the table's far half (inside it, not on its
+      // edge: someone at the table behind ends there) and sits over it.
+      const bottom = p.y + p.h;
+      for (const t of tables) {
+        if (bottom < t.roi.y + t.roi.h * 0.1 || bottom > t.roi.y + t.roi.h * 0.6) continue;
+        const over = (Math.min(p.x + p.w, t.roi.x + t.roi.w) - Math.max(p.x, t.roi.x)) / Math.max(1e-9, p.w);
+        if (over < 0.3) continue;
+        if (!best || over > best.score) best = { id: t.id, score: over };
+      }
     }
     if (best) out.get(best.id)!.push(p);
   }
@@ -264,7 +326,7 @@ export async function detectRegion(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(frame, sx, sy, sw, sh, 0, 0, c.width, c.height);
-  const preds = await model.detect(c, maxBoxes, minScore);
+  const preds = (await model.detect(c, maxBoxes, minScore)).filter((p) => plausibleShape(p.class, p.bbox[2], p.bbox[3]));
   const dets = preds.map((p) => ({
     label: p.class,
     score: p.score,
@@ -392,6 +454,26 @@ export interface ZoomResult {
   zoom: number;
   plate: PlateResult;
   t: number;
+  /** zoneKey() of the outline this crop was taken from; a moved zone ignores old crops. */
+  key?: string;
+  /** Set once this crop has been used to learn the empty-table baseline (learn once per crop, not once per loop). */
+  baselineUsed?: boolean;
+  /** The surface analyzer found its circle in the same place as on the previous crop of this zone. */
+  plateStable?: boolean;
+}
+
+/** Label used when the table-top classifier sees food or drinks on a table. */
+export const SCENE_LABEL = "food or drink";
+
+/** One table-top classifier verdict (tableClassifier.ts): margin above 0 = food or drinks. */
+export interface SceneResult {
+  score: number;
+  /** When the crop was taken. */
+  t: number;
+  /** zoneKey() of the outline the crop was taken from. */
+  key: string;
+  /** Already counted as a fresh sighting by the smoother. */
+  counted?: boolean;
 }
 
 export async function zoomInspect(model: CocoModel | null, frame: Frame, roi: ROI): Promise<ZoomResult> {
@@ -439,6 +521,8 @@ export function observeTables(
   now = performance.now(),
   freshMs = 4000,
   stillPersons?: Set<Detection>,
+  scenes?: Map<string, SceneResult>,
+  sceneFreshMs = 8000,
 ): Record<string, TableObservation> {
   const persons = frameDets.filter(
     (d) => d.label === "person" && d.score >= PERSON_MIN_SCORE && (!stillPersons || stillPersons.has(d)),
@@ -447,18 +531,24 @@ export function observeTables(
   const out: Record<string, TableObservation> = {};
   for (const t of tables) {
     const personCount = seated.get(t.id)?.length ?? 0;
-    const z = zooms.get(t.id);
+    const key = zoneKey(t);
+    const z0 = zooms.get(t.id);
+    // A crop taken before the zone was moved or resized describes another spot.
+    const z = z0 && (z0.key === undefined || z0.key === key) ? z0 : undefined;
     const fresh = z && now - z.t < freshMs;
     const labels = new Set<string>();
     if (fresh) for (const d of z!.dets) if (isPlausibleTableware(d, expand(t.roi, 0.06))) labels.add(d.label);
     for (const d of frameDets) if (isPlausibleTableware(d, t.roi)) labels.add(d.label);
     const plateScore = fresh ? z!.plate.score : t.lastObs?.plateScore ?? 0;
-    const base = baselines.get(t.id) ?? null;
-    const platePos = fresh ? isPlatePositive(plateScore, base, z!.plate.circleScore) : false;
+    const base = baselines.get(key) ?? null;
+    const platePos = fresh ? z!.plateStable !== false && isPlatePositive(plateScore, base, z!.plate.circleScore) : false;
     if (platePos) labels.add("plate");
+    const sc = scenes?.get(t.id);
+    if (sc && sc.key === key && now - sc.t < sceneFreshMs && sc.score > 0) labels.add(SCENE_LABEL);
     // Learn the empty-surface baseline only while the table is idle and clean.
-    if (fresh && t.status === "AVAILABLE" && personCount === 0 && labels.size === 0 && plateScore < 0.5) {
-      baselines.set(t.id, base === null ? plateScore : base * 0.85 + plateScore * 0.15);
+    if (fresh && !z!.baselineUsed && t.status === "AVAILABLE" && personCount === 0 && labels.size === 0 && plateScore < 0.5) {
+      baselines.set(key, base === null ? plateScore : base * 0.85 + plateScore * 0.15);
+      z!.baselineUsed = true;
     }
     out[t.id] = {
       personPresent: personCount > 0,
@@ -476,9 +566,15 @@ export function observeTables(
 // ---------------------------------------------------------------------------
 export interface PipelineDeps {
   getModel: () => CocoModel | null;
+  /** The table-top classifier, once loaded (null until then, or if it failed to load). */
+  getClassifier?: () => TableClassifier | null;
+  /** The RT-DETR person detector, once loaded. */
+  getPersonDetector?: () => PersonDetector | null;
   getTables: () => TableState[];
   onObservations: (obs: Record<string, TableObservation>) => void;
   onStats: (s: { inferenceMs: number; loopFps: number; lastZoomTable: string | null; lastZoomFactor: number }) => void;
+  /** The video jumped backwards (a looped clip restarted): evidence was reset, the tables should be too. */
+  onSceneJump?: () => void;
 }
 
 export class VisionPipeline {
@@ -486,7 +582,8 @@ export class VisionPipeline {
   detections: Detection[] = [];
   zooms = new Map<string, ZoomResult>();
   baselines = new Map<string, number>();
-  private tiles = new Map<number, { dets: Detection[]; t: number }>();
+  /** Latest pass of each HD tile, with the persons that were still when it ran. */
+  private tiles = new Map<number, { dets: Detection[]; still: Set<Detection>; t: number }>();
   /** Per table: recent guest counts, to bridge one-frame detector dropouts. */
   private personHist = new Map<string, { t: number; n: number }[]>();
   /** Per table and label: times the label was seen, to confirm before trusting it. */
@@ -497,8 +594,30 @@ export class VisionPipeline {
   private tracker = new MotionTracker();
   private still = new Set<Detection>();
   private fps = 0;
+  /** Bumped by resetEvidence(): results of a loop that straddled a reset are thrown away. */
+  private epoch = 0;
+  private lastVideoT: number | null = null;
+  private frameCanvas: HTMLCanvasElement | null = null;
 
-  constructor(private video: HTMLVideoElement, private deps: PipelineDeps) {}
+  /** Pretend the loop runs at this rate (the scorecard steps through a clip at a fixed rate). */
+  fixedFps: number | null = null;
+  /** Scorecard only: start a table-top classification every this many ms of clip time, and wait for it. */
+  sceneEveryMs: number | null = null;
+  /** Latest table-top classifier verdict per table. */
+  scenes = new Map<string, SceneResult>();
+  private sceneRr = 0;
+  private lastSceneAt = -Infinity;
+  /** Measured time of one classification (ms). */
+  private sceneMs: number | null = null;
+  /** Scorecard only: start an RT-DETR person pass every this many ms of clip time, and wait for it. */
+  preciseEveryMs: number | null = null;
+  /** Latest RT-DETR pass: its people, which of them are still, when the frame was taken. */
+  private precise: { dets: Detection[]; still: Set<Detection>; t: number } | null = null;
+  private preciseTracker = new MotionTracker();
+  private lastPreciseAt = -Infinity;
+  private preciseMs: number | null = null;
+
+  constructor(private video: HTMLVideoElement | null, private deps: PipelineDeps) {}
 
   start() {
     if (this.running) return;
@@ -514,10 +633,30 @@ export class VisionPipeline {
   resetEvidence() {
     this.tiles.clear();
     this.zooms.clear();
+    this.scenes.clear();
+    this.precise = null;
+    this.preciseTracker.clear();
     this.personHist.clear();
     this.wareHits.clear();
     this.tracker.clear();
     this.detections = [];
+    this.epoch++;
+  }
+
+  /**
+   * Copy the current video frame once. Every pass of a loop (full frame, HD
+   * tile, table zoom, plate analyzer) then sees the same instant; reading the
+   * live <video> per pass mixed frames ~100 ms apart, so one walking person
+   * could be two boxes that never merge.
+   */
+  private grab(v: HTMLVideoElement): HTMLCanvasElement {
+    const c = (this.frameCanvas ??= document.createElement("canvas"));
+    if (c.width !== v.videoWidth || c.height !== v.videoHeight) {
+      c.width = v.videoWidth;
+      c.height = v.videoHeight;
+    }
+    c.getContext("2d")!.drawImage(v, 0, 0, c.width, c.height);
+    return c;
   }
 
   /**
@@ -531,26 +670,41 @@ export class VisionPipeline {
     raw: Record<string, TableObservation>,
     fresh: Map<string, Set<string>>,
     now: number,
+    zoomCycleMs: number,
+    sceneCycleMs = zoomCycleMs,
   ): Record<string, TableObservation> {
+    // On a slow device a table is zoomed only every few seconds: the windows
+    // stretch with the zoom cycle so its tableware does not blink on and off.
+    // The table-top classifier visits each table on its own, slower cycle.
+    const windows = (label: string) => {
+      const cycle = label === SCENE_LABEL ? sceneCycleMs : zoomCycleMs;
+      return { confirmMs: Math.max(WARE_CONFIRM_MS, cycle * 2.2), holdMs: Math.max(WARE_HOLD_MS, cycle * 1.5) };
+    };
     const out: Record<string, TableObservation> = {};
     for (const [id, o] of Object.entries(raw)) {
-      const hist = (this.personHist.get(id) ?? []).filter((h) => now - h.t <= PERSON_HOLD_MS);
+      const hist = (this.personHist.get(id) ?? []).filter((h) => now - h.t <= Math.max(PERSON_HOLD_MS, COUNT_WINDOW_MS));
       hist.push({ t: now, n: o.personCount });
       this.personHist.set(id, hist);
-      const personCount = Math.max(...hist.map((h) => h.n));
+      // Present if seen at all in the last PERSON_HOLD_MS (bridges dropouts).
+      // How many: the 70th percentile of the non-zero counts, so a frame where
+      // one guest was boxed twice does not raise the party size.
+      const present = hist.some((h) => h.n > 0 && now - h.t <= PERSON_HOLD_MS);
+      const counts = hist.filter((h) => h.n > 0).map((h) => h.n).sort((a, b) => a - b);
+      const personCount = present && counts.length ? counts[Math.min(counts.length - 1, Math.floor(counts.length * 0.7))] : 0;
 
       const hits = this.wareHits.get(id) ?? new Map<string, number[]>();
       for (const label of fresh.get(id) ?? []) hits.set(label, [...(hits.get(label) ?? []), now]);
       const confirmed: string[] = [];
       for (const [label, times] of hits) {
-        const recent = times.filter((x) => now - x <= Math.max(WARE_CONFIRM_MS, WARE_HOLD_MS));
+        const { confirmMs, holdMs } = windows(label);
+        const recent = times.filter((x) => now - x <= Math.max(confirmMs, holdMs));
         if (!recent.length) {
           hits.delete(label);
           continue;
         }
         hits.set(label, recent);
-        const inWindow = recent.filter((x) => now - x <= WARE_CONFIRM_MS).length;
-        if (inWindow >= 2 && now - recent[recent.length - 1] <= WARE_HOLD_MS) confirmed.push(label);
+        const inWindow = recent.filter((x) => now - x <= confirmMs).length;
+        if (inWindow >= 2 && now - recent[recent.length - 1] <= holdMs) confirmed.push(label);
       }
       this.wareHits.set(id, hits);
       out[id] = {
@@ -564,78 +718,215 @@ export class VisionPipeline {
     return out;
   }
 
+  /**
+   * One pass over one frame: full frame + one HD tile + one table zoom,
+   * tracking and smoothing. The live loop calls it with the wall clock; the
+   * accuracy scorecard calls it frame by frame with the clip's own time, so
+   * its runs are repeatable.
+   */
+  async step(
+    frame: HTMLCanvasElement,
+    tables: TableState[],
+    at?: number,
+  ): Promise<{
+    obs: Record<string, TableObservation>;
+    frameDets: Detection[];
+    still: Set<Detection>;
+    now: number;
+    freshMs: number;
+    zoomTable: TableState | null;
+    zoomFactor: number;
+  }> {
+    const model = this.deps.getModel();
+    let fullDets: Detection[] = [];
+    let tileDetsNow: Detection[] = [];
+    let ti = -1;
+    if (model) {
+      fullDets = (await detectRegion(model, frame, { x: 0, y: 0, w: 1, h: 1 }, 800, "coco", 30, PERSON_MIN_SCORE)).dets;
+      // One 2x2 HD tile per loop: small, distant guests that the
+      // downscaled full frame misses are found here.
+      ti = this.tileRr++ % TILES.length;
+      tileDetsNow = (await detectRegion(model, frame, TILES[ti], 1280, "coco", 40, PERSON_MIN_SCORE)).dets;
+    }
+    let zoomTable: TableState | null = null;
+    let zoomFactor = 0;
+    let zoomNow: ZoomResult | null = null;
+    if (tables.length) {
+      zoomTable = tables[this.rr++ % tables.length];
+      const z = await zoomInspect(model, frame, zoomTable.roi);
+      if (at !== undefined) z.t = at;
+      z.key = zoneKey(zoomTable);
+      const prev = this.zooms.get(zoomTable.id);
+      z.plateStable = prev?.key === z.key && sameCircle(prev.plate.circle, z.plate.circle);
+      z.dets.forEach((d) => (d.tableId = zoomTable!.id));
+      this.zooms.set(zoomTable.id, z);
+      zoomFactor = z.zoom;
+      zoomNow = z;
+    }
+    // Drop zoom caches for tables that no longer exist.
+    for (const id of this.zooms.keys()) if (!tables.some((t) => t.id === id)) this.zooms.delete(id);
+    const now = at ?? performance.now();
+    const loopMs = this.fixedFps ? 1000 / this.fixedFps : this.fps > 0 ? 1000 / this.fps : 250;
+    // A zoom result stays valid for ~2.5 round-robin cycles, so cleared
+    // tableware stops counting soon after the next visit.
+    const zoomCycleMs = Math.max(1, tables.length) * loopMs;
+    const freshMs = Math.min(4000, Math.max(800, Math.max(zoomCycleMs, TILES.length * loopMs) * 2.5));
+
+    // Table-top classifier: one table at a time, in a worker. Live, a new
+    // crop starts whenever the previous one is done and the loop does not
+    // wait; the scorecard waits, at the classifier's measured pace.
+    const classifier = this.deps.getClassifier?.();
+    if (classifier && tables.length) {
+      const due = this.sceneEveryMs !== null ? now - this.lastSceneAt >= this.sceneEveryMs : !classifier.busy;
+      if (due) {
+        const tb = tables[this.sceneRr++ % tables.length];
+        const key = zoneKey(tb);
+        const epoch = this.epoch;
+        const startedAt = performance.now();
+        this.lastSceneAt = now;
+        const job = classifier
+          .classify(frame, tb.roi)
+          .then((score) => {
+            if (epoch !== this.epoch) return;
+            this.scenes.set(tb.id, { score, t: now, key });
+            const took = performance.now() - startedAt;
+            this.sceneMs = this.sceneMs ? this.sceneMs * 0.8 + took * 0.2 : took;
+          })
+          .catch(() => {});
+        if (this.sceneEveryMs !== null) await job;
+      }
+    }
+    for (const id of this.scenes.keys()) if (!tables.some((t) => t.id === id)) this.scenes.delete(id);
+
+    // RT-DETR people, at the detector's own pace (same scheme as above).
+    const detector = this.deps.getPersonDetector?.();
+    if (detector) {
+      const due = this.preciseEveryMs !== null ? now - this.lastPreciseAt >= this.preciseEveryMs : !detector.busy;
+      if (due) {
+        const epoch = this.epoch;
+        const startedAt = performance.now();
+        this.lastPreciseAt = now;
+        const job = detector
+          .detect(frame)
+          .then((dets) => {
+            if (epoch !== this.epoch) return;
+            const took = performance.now() - startedAt;
+            this.preciseMs = this.preciseMs ? this.preciseMs * 0.8 + took * 0.2 : took;
+            this.preciseTracker.setCadence(this.preciseEveryMs ?? this.preciseMs);
+            this.precise = { dets: dedupeDetections(dets), still: new Set(), t: now };
+            this.precise.still = this.preciseTracker.update(this.precise.dets, now);
+          })
+          .catch(() => {});
+        if (this.preciseEveryMs !== null) await job;
+      }
+    }
+    const sceneCycleMs = Math.max(1, tables.length) * Math.max(loopMs, this.sceneEveryMs ?? this.sceneMs ?? 1000);
+    const sceneFreshMs = Math.min(30_000, sceneCycleMs * 2.5);
+
+    // People: only what was seen in THIS loop feeds the motion tracker.
+    const freshDets = dedupeDetections(fullDets.concat(tileDetsNow));
+    const freshPersons = freshDets.filter((d) => d.label === "person" && d.score >= PERSON_MIN_SCORE);
+    // A guest found only in one HD tile is seen once per tile cycle: the
+    // tracker must remember them at least that long.
+    this.tracker.setCadence(TILES.length * loopMs);
+    const still = this.tracker.update(freshPersons, now);
+    if (ti >= 0) {
+      const tileStill = new Set(
+        tileDetsNow.filter((d) => d.label === "person" && freshPersons.some((k) => still.has(k) && iou(k, d) > 0.5)),
+      );
+      this.tiles.set(ti, { dets: tileDetsNow, still: tileStill, t: now });
+    }
+    // The other tiles' latest pass (at most ~one tile cycle old) keeps the
+    // per-loop guest counts consistent. A cached box keeps the "still or
+    // walking" verdict it had when it was fresh, and a fresh box of the
+    // same object always wins over it, so a walker leaves no seated ghost.
+    const tileTtl = Math.min(1500, Math.max(500, TILES.length * loopMs * 1.25));
+    const cached: Detection[] = [];
+    for (const [i, c] of this.tiles) {
+      if (i === ti || now - c.t > tileTtl) continue;
+      for (const d of c.dets) {
+        if (freshDets.some((f) => f.label === d.label && iou(f, d) > 0.3)) continue;
+        cached.push(d);
+        if (c.still.has(d)) still.add(d);
+      }
+    }
+    // RT-DETR's latest people fill in the guests COCO-SSD did not find
+    // (a COCO-SSD box of the same person wins: it is newer).
+    const cadence = this.preciseEveryMs ?? this.preciseMs ?? 1200;
+    if (this.precise && now - this.precise.t <= Math.min(6000, Math.max(1500, cadence * 1.5))) {
+      for (const d of this.precise.dets) {
+        if (freshDets.concat(cached).some((f) => f.label === "person" && iou(f, d) > 0.3)) continue;
+        cached.push(d);
+        if (this.precise.still.has(d)) still.add(d);
+      }
+    }
+    const frameDets = dedupeDetections(freshDets.concat(cached));
+    const raw = observeTables(tables, frameDets, this.zooms, this.baselines, now, freshMs, still, this.scenes, sceneFreshMs);
+    // Tableware sightings that are NEW in this loop (cached tiles and zooms
+    // are not re-counted), so confirmation needs two separate passes.
+    const fresh = new Map<string, Set<string>>();
+    for (const t of tables) {
+      const set = new Set<string>();
+      for (const d of freshDets) if (isPlausibleTableware(d, t.roi)) set.add(d.label);
+      if (zoomNow && zoomTable?.id === t.id) {
+        for (const d of zoomNow.dets) if (isPlausibleTableware(d, expand(t.roi, 0.06))) set.add(d.label);
+        if (raw[t.id]?.tablewareLabels.includes("plate")) set.add("plate");
+      }
+      // A classifier verdict counts as a sighting once, when it arrives.
+      const sc = this.scenes.get(t.id);
+      if (sc && !sc.counted) {
+        sc.counted = true;
+        if (sc.score > 0 && sc.key === zoneKey(t)) set.add(SCENE_LABEL);
+      }
+      fresh.set(t.id, set);
+    }
+    const obs = this.smooth(raw, fresh, now, zoomCycleMs, sceneCycleMs);
+    return { obs, frameDets, still, now, freshMs, zoomTable, zoomFactor };
+  }
+
   private async loop() {
     let last = performance.now();
     while (this.running) {
       const v = this.video;
-      if (v.readyState >= 2 && v.videoWidth > 0 && !document.hidden) {
+      if (!v) return;
+      // A paused or ended clip is not analysed: the observations go stale and
+      // the floor engine holds every table as it is instead of re-reading one
+      // frozen frame as live evidence.
+      if (v.readyState >= 2 && v.videoWidth > 0 && !document.hidden && !v.paused && !v.ended) {
+        const vt = v.currentTime;
+        if (this.lastVideoT !== null && vt + 0.5 < this.lastVideoT) {
+          this.resetEvidence();
+          this.deps.onSceneJump?.();
+        }
+        this.lastVideoT = vt;
+        const epoch = this.epoch;
         const t0 = performance.now();
-        const model = this.deps.getModel();
         const tables = this.deps.getTables();
         try {
-          let fullDets: Detection[] = [];
-          let tileDetsNow: Detection[] = [];
-          if (model) {
-            fullDets = (await detectRegion(model, v, { x: 0, y: 0, w: 1, h: 1 }, 800, "coco", 30, PERSON_MIN_SCORE)).dets;
-            // One 2x2 HD tile per loop: small, distant guests that the
-            // downscaled full frame misses are found here.
-            const ti = this.tileRr++ % TILES.length;
-            tileDetsNow = (await detectRegion(model, v, TILES[ti], 1280, "coco", 40, PERSON_MIN_SCORE)).dets;
-            this.tiles.set(ti, { dets: tileDetsNow, t: performance.now() });
+          const frame = this.grab(v);
+          const r = await this.step(frame, tables);
+          // The clip looped (or the evidence was reset) while this loop ran:
+          // its detections belong to the old scene, so they are dropped.
+          if (epoch === this.epoch) {
+            this.still = r.still;
+            this.deps.onObservations(r.obs);
+            this.detections = this.overlayDetections(tables, r.frameDets, r.now, r.freshMs, r.obs);
           }
-          let zoomTable: TableState | null = null;
-          let zoomFactor = 0;
-          let zoomNow: ZoomResult | null = null;
-          if (tables.length) {
-            zoomTable = tables[this.rr++ % tables.length];
-            const z = await zoomInspect(model, v, zoomTable.roi);
-            z.dets.forEach((d) => (d.tableId = zoomTable!.id));
-            this.zooms.set(zoomTable.id, z);
-            zoomFactor = z.zoom;
-            zoomNow = z;
-          }
-          // Drop zoom caches for tables that no longer exist.
-          for (const id of this.zooms.keys()) if (!tables.some((t) => t.id === id)) this.zooms.delete(id);
-          const now = performance.now();
-          // A zoom result stays valid for ~2.5 round-robin cycles, so cleared
-          // tableware stops counting soon after the next visit.
-          const cycleMs = this.fps > 0 ? (Math.max(tables.length, TILES.length) / this.fps) * 1000 : 4000;
-          const freshMs = Math.min(4000, Math.max(800, cycleMs * 2.5));
-          const tileDets = [...this.tiles.values()].filter((x) => now - x.t < freshMs).flatMap((x) => x.dets);
-          const frameDets = dedupeDetections(fullDets.concat(tileDets));
-          this.still = this.tracker.update(
-            frameDets.filter((d) => d.label === "person" && d.score >= PERSON_MIN_SCORE),
-            now,
-          );
-          const raw = observeTables(tables, frameDets, this.zooms, this.baselines, now, freshMs, this.still);
-          // Tableware sightings that are NEW in this loop (cached tiles and zooms
-          // are not re-counted), so confirmation needs two separate passes.
-          const fresh = new Map<string, Set<string>>();
-          const newDets = fullDets.concat(tileDetsNow);
-          for (const t of tables) {
-            const set = new Set<string>();
-            for (const d of newDets) if (isPlausibleTableware(d, t.roi)) set.add(d.label);
-            if (zoomNow && zoomTable?.id === t.id) {
-              for (const d of zoomNow.dets) if (isPlausibleTableware(d, expand(t.roi, 0.06))) set.add(d.label);
-              if (raw[t.id]?.tablewareLabels.includes("plate")) set.add("plate");
-            }
-            fresh.set(t.id, set);
-          }
-          const obs = this.smooth(raw, fresh, now);
-          this.deps.onObservations(obs);
-          this.detections = this.overlayDetections(tables, frameDets, now, freshMs, obs);
-          const dt = now - last;
-          last = now;
+          const dt = r.now - last;
+          last = r.now;
           this.fps = this.fps ? this.fps * 0.85 + (1000 / Math.max(1, dt)) * 0.15 : 1000 / Math.max(1, dt);
           this.deps.onStats({
-            inferenceMs: now - t0,
+            inferenceMs: r.now - t0,
             loopFps: this.fps,
-            lastZoomTable: zoomTable?.name ?? null,
-            lastZoomFactor: zoomFactor,
+            lastZoomTable: r.zoomTable?.name ?? null,
+            lastZoomFactor: r.zoomFactor,
           });
         } catch (e) {
           console.warn("[vision] frame skipped:", e);
         }
+      } else {
+        // Paused or hidden: the next loop's duration must not be read as fps.
+        last = performance.now();
       }
       // Yield to the UI thread; without a model the analyzer alone runs ~8 Hz.
       await new Promise((r) => setTimeout(r, this.deps.getModel() ? 10 : 120));
@@ -660,7 +951,7 @@ export class VisionPipeline {
       const ok = new Set(obs[t.id]?.tablewareLabels ?? []); // only confirmed tableware is drawn
       for (const d of frameDets) if (ok.has(d.label) && isPlausibleTableware(d, t.roi)) ware.push({ ...d, tableId: t.id });
       const z = this.zooms.get(t.id);
-      if (z && now - z.t < freshMs)
+      if (z && (z.key === undefined || z.key === zoneKey(t)) && now - z.t < freshMs)
         for (const d of z.dets)
           if (ok.has(d.label) && isPlausibleTableware(d, expand(t.roi, 0.06))) ware.push({ ...d, tableId: t.id });
     }

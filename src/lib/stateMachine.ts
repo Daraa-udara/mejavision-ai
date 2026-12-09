@@ -8,7 +8,7 @@
 //   WAITING/URGENT --(guests gone > grace)-------------> AVAILABLE (walk-away)
 //   DINING    --(guests gone > grace, tableware left)--> DIRTY
 //   DINING    --(guests gone > grace, table clear)-----> AVAILABLE
-//   DIRTY     --(tableware cleared)----------------------> AVAILABLE
+//   DIRTY     --(no tableware for the hold window)-------> AVAILABLE
 //   AVAILABLE --(tableware sits >= 2s, nobody seated)--> DIRTY
 
 import type {
@@ -55,6 +55,24 @@ export function defaultConfig(slaSeconds: number, dwellSeconds = 1.5, graceSecon
     flickerMs: 700,
     strayTablewareMs: 2000,
     minWalkawayMs: 0,
+  };
+}
+
+/**
+ * Timings for real cameras (demo clip and webcam). A seated guest is often
+ * hidden for a few seconds by someone walking past, so "they left" needs a
+ * longer absence; someone pausing next to a table is not a seated party; a
+ * small glass is missed now and then, so leftover tableware must persist,
+ * and be gone, for longer. The simulator keeps the base timings.
+ */
+export function cameraConfig(base: SMConfig): SMConfig {
+  return {
+    ...base,
+    graceMs: Math.max(base.graceMs, 10_000),
+    strayTablewareMs: Math.max(base.strayTablewareMs, 4_000),
+    dwellMs: Math.max(base.dwellMs, 3_000),
+    minWalkawayMs: 8_000,
+    tablewareHoldMs: Math.max(base.tablewareHoldMs, 4_000),
   };
 }
 
@@ -186,10 +204,17 @@ export function stepTable(
     case "DINING": {
       if (personGone) {
         events.push({ kind: "LEFT", guests: t.guests });
-        if (tablewareOn) {
+        // Leftovers: tableware seen now, or seen at any point after the guests
+        // were last seen. Checking only "now" turned a table AVAILABLE whenever
+        // the detector happened to miss the glass at the moment of the check.
+        const leftovers =
+          tablewareOn || (t.tablewareLastSeen !== null && t.tablewareLastSeen >= (t.personLastSeen ?? 0));
+        if (leftovers) {
           t = { ...enter(t, "DIRTY", now), dirtySince: now, personSince: null };
         } else {
-          events.push({ kind: "CLEANED", dirtyMs: 0 });
+          // The table was cleared while the guests were still here. It was
+          // never dirty, so no CLEANED event: a 0-second "clean" would pull
+          // the average dirty-idle KPI down.
           t = resetToAvailable(t, now);
         }
       }
@@ -198,7 +223,9 @@ export function stepTable(
     case "DIRTY": {
       // Tableware cleared = table reset, even if the next party is already sitting
       // down; the dwell filter then decides whether they start a WAITING timer.
-      if (!tablewareOn) {
+      // A dirty table stays dirty for at least the hold window, so it cannot
+      // be "cleaned" by the very dropout it was entered on.
+      if (!tablewareOn && now - (t.dirtySince ?? now) >= cfg.tablewareHoldMs) {
         events.push({ kind: "CLEANED", dirtyMs: now - (t.dirtySince ?? now) });
         t = resetToAvailable(t, now);
       }

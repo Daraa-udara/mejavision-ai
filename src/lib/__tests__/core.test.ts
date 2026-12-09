@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { applyManualEvent, createTable, defaultConfig, stepTable } from "../stateMachine";
 import type { TableObservation, TableState } from "../types";
 import { SimWorld } from "../simulation";
-import { analyzePlate, isPlatePositive } from "../plateAnalyzer";
-import { MotionTracker, assignPersons, clusterTableZones, dedupeDetections, isPlausibleTableware, observeTables } from "../visionEngine";
+import { analyzePlate, isPlatePositive, sameCircle } from "../plateAnalyzer";
+import { MotionTracker, assignPersons, clusterTableZones, dedupeDetections, isPlausibleTableware, observeTables, plausibleShape, zoneKey, type ZoomResult } from "../visionEngine";
 import type { Detection } from "../types";
 import { runLocalPlanner, resumeLocalPlanner } from "../agent/localPlanner";
 import { normalizeAction, parseBudgetIdr } from "../agent/tools";
@@ -245,7 +245,8 @@ test("auto-scan clustering ignores a lamp-sized 'bowl' even when seen in every f
 test("white paper without a round rim is not a plate when the table was never seen empty", () => {
   assert.ok(!isPlatePositive(0.77, null, 0.47)); // menu card: bright + edgy, no circle
   assert.ok(isPlatePositive(0.68, null, 0.89)); // glasses / plate: strong round rim
-  assert.ok(isPlatePositive(0.7, 0.3, 0.2)); // with a baseline the rise above empty decides
+  assert.ok(isPlatePositive(0.7, 0.3, 0.7)); // with a baseline: clear rise above empty + a round rim
+  assert.ok(!isPlatePositive(0.72, 0.47, 0.48)); // menu on a learned-empty table (Meja 4 in the clip): no rim, no plate
 });
 
 test("observeTables: one guest, no double count, ignored lamp", () => {
@@ -295,4 +296,123 @@ test("a passer-by who pauses at a table is not booked as a walk-away on camera",
   for (let now = 4100; now <= 16000; now += 100) { const r = stepTable(t, obs(false, false), now, cam); t = r.table; evs.push(...r.events.map((e) => e.kind)); }
   assert.equal(t.status, "AVAILABLE");
   assert.ok(!evs.includes("WALKAWAY"), evs.join(","));
+});
+
+test("guests leave while the detector misses their glass at that moment: still DIRTY", () => {
+  const cam = { ...defaultConfig(15), graceMs: 10_000, tablewareHoldMs: 4_000 };
+  let t = createTable("T1", "Meja 1", "A", { x: 0.1, y: 0.1, w: 0.1, h: 0.1 }, 0);
+  for (let now = 0; now <= 3000; now += 100) t = stepTable(t, obs(true, true), now, cam).table;
+  assert.equal(t.status, "DINING");
+  // Guests gone at 3.1 s. The glass is seen until 7 s, then missed for the rest.
+  const evs: string[] = [];
+  for (let now = 3100; now <= 14_000; now += 100) {
+    const r = stepTable(t, obs(false, now <= 7000), now, cam);
+    t = r.table;
+    evs.push(...r.events.map((e) => e.kind));
+  }
+  assert.equal(t.status, "DIRTY");
+  assert.ok(evs.includes("LEFT"));
+  assert.ok(!evs.includes("CLEANED"), evs.join(","));
+});
+
+test("plates cleared before the guests leave: AVAILABLE, and no 0-second clean in the KPIs", () => {
+  let t = createTable("T1", "Meja 1", "A", { x: 0.1, y: 0.1, w: 0.1, h: 0.1 }, 0);
+  for (let now = 0; now <= 2000; now += 100) t = stepTable(t, obs(true, true), now, cfg).table;
+  assert.equal(t.status, "DINING");
+  for (let now = 2100; now <= 6000; now += 100) t = stepTable(t, obs(true, false), now, cfg).table;
+  const evs: string[] = [];
+  for (let now = 6100; now <= 13_000; now += 100) {
+    const r = stepTable(t, obs(false, false), now, cfg);
+    t = r.table;
+    evs.push(...r.events.map((e) => e.kind));
+  }
+  assert.equal(t.status, "AVAILABLE");
+  assert.deepEqual(evs, ["LEFT"]);
+});
+
+test("a dirty table is not cleaned by the same dropout it was entered on", () => {
+  let t = createTable("T1", "Meja 1", "A", { x: 0.1, y: 0.1, w: 0.1, h: 0.1 }, 0);
+  for (let now = 0; now <= 2000; now += 100) t = stepTable(t, obs(true, true), now, cfg).table;
+  // Leave at 2.1 s; glass seen until 6 s, then missed. Grace ends at 7.1 s.
+  for (let now = 2100; now <= 7200; now += 100) t = stepTable(t, obs(false, now <= 6000), now, cfg).table;
+  assert.equal(t.status, "DIRTY");
+  t = stepTable(t, obs(false, false), 7300, cfg).table;
+  assert.equal(t.status, "DIRTY");
+});
+
+test("a person who just appeared is not yet 'still' (no seated flash for someone walking in)", () => {
+  const tr = new MotionTracker();
+  const p = det("person", 0.8, 0.5, 0.3, 0.1, 0.3);
+  assert.equal(tr.update([p], 0).has(p), false);
+  const p2 = det("person", 0.8, 0.501, 0.3, 0.1, 0.3);
+  assert.equal(tr.update([p2], 200).has(p2), false);
+  const p3 = det("person", 0.8, 0.5, 0.301, 0.1, 0.3);
+  assert.equal(tr.update([p3], 500).has(p3), true);
+});
+
+test("a zoom crop from before a zone was moved is ignored, and the baseline is learned once per crop", () => {
+  const roi = { x: 0.1, y: 0.1, w: 0.2, h: 0.2 };
+  const t = createTable("T1", "Meja 1", "A", roi, 0);
+  const plate = { score: 0.3, circleScore: 0, whiteFrac: 0, edgeDensity: 0, circle: null };
+  const crop: ZoomResult = { dets: [det("cup", 0.6, 0.15, 0.15, 0.03, 0.03)], zoom: 4, plate, t: 0, key: zoneKey(t) };
+  const moved = { ...t, roi: { ...roi, x: 0.5 } };
+  const o = observeTables([moved], [], new Map([["T1", crop]]), new Map(), 10);
+  assert.equal(o.T1.tablewarePresent, false);
+
+  const emptyCrop: ZoomResult = { dets: [], zoom: 4, plate, t: 0, key: zoneKey(t) };
+  const baselines = new Map<string, number>();
+  observeTables([t], [], new Map([["T1", emptyCrop]]), baselines, 10);
+  assert.equal(baselines.get(zoneKey(t)), 0.3);
+  emptyCrop.plate = { ...plate, score: 0.45 };
+  observeTables([t], [], new Map([["T1", emptyCrop]]), baselines, 20);
+  assert.equal(baselines.get(zoneKey(t)), 0.3, "same crop must not be learned twice");
+});
+
+test("a plate must stay in place between two looks; circles made by passers-by jump around", () => {
+  // Measured on the clip: the glass on Meja 10 vs. people crossing Meja 3.
+  assert.ok(sameCircle({ cx: 0.41, cy: 0.57, r: 0.1 }, { cx: 0.41, cy: 0.59, r: 0.1 }));
+  assert.ok(!sameCircle({ cx: 0.3, cy: 0.18, r: 0.1 }, { cx: 0.39, cy: 0.39, r: 0.13 }));
+  assert.ok(!sameCircle(null, { cx: 0.4, cy: 0.5, r: 0.1 }));
+});
+
+test("a flat 'cup' (much wider than tall, in pixels) is not tableware", () => {
+  assert.equal(plausibleShape("cup", 41, 17), false); // menu edge on Meja 4
+  assert.equal(plausibleShape("wine glass", 63, 56), true); // the glass on Meja 6
+  assert.equal(plausibleShape("cup", 10, 13), true); // the cup on Meja 8
+  assert.equal(plausibleShape("bowl", 60, 20), true); // bowls may be wide
+});
+
+
+test("cutlery alone (a laid table) is not food or drink: no DIRTY, no SERVED", () => {
+  const roi = { x: 0.6, y: 0.4, w: 0.12, h: 0.1 };
+  assert.equal(isPlausibleTableware(det("knife", 0.4, 0.65, 0.42, 0.03, 0.03), roi), false);
+  assert.equal(isPlausibleTableware(det("fork", 0.4, 0.65, 0.42, 0.03, 0.03), roi), false);
+  assert.equal(isPlausibleTableware(det("cup", 0.4, 0.65, 0.42, 0.02, 0.03), roi), true);
+});
+
+test("assignPersons: a guest on the far side of a table (box ends on the table) is seated there", () => {
+  const px = (x1: number, y1: number, x2: number, y2: number) => ({ x: x1 / 848, y: y1 / 480, w: (x2 - x1) / 848, h: (y2 - y1) / 480 });
+  const person = (r: ReturnType<typeof px>): Detection => ({ label: "person", score: 0.6, source: "rtdetr", ...r });
+  const tables = [
+    { id: "far", roi: px(160, 76, 210, 104) },
+    { id: "next", roi: px(605, 178, 685, 226) },
+    { id: "front", roi: px(535, 200, 628, 252) },
+  ];
+  // Facing the camera behind the "far" table: only head and shoulders show.
+  assert.deepEqual(assignPersons(tables, [person(px(173, 43, 217, 86))]).get("far")!.length, 1);
+  // Seated at "next", box ending exactly on the back edge of "front": belongs to "next", not "front".
+  const r = assignPersons(tables, [person(px(578, 110, 630, 200))]);
+  assert.equal(r.get("next")!.length, 1);
+  assert.equal(r.get("front")!.length, 0);
+  // A box that ends well past the table (a person standing in front of it) is not a far-side guest.
+  assert.equal(assignPersons(tables, [person(px(170, 20, 215, 140))]).get("far")!.length, 0);
+});
+
+test("MotionTracker.setCadence: a slow detector needs two passes before a person counts as still", () => {
+  const tr = new MotionTracker();
+  tr.setCadence(1200);
+  const d = (t: number): Detection => ({ label: "person", score: 0.6, source: "rtdetr", x: 0.4, y: 0.4, w: 0.05, h: 0.2 });
+  assert.equal(tr.update([d(0)], 0).size, 0);
+  const second = d(1200);
+  assert.ok(tr.update([second], 1200).has(second));
 });

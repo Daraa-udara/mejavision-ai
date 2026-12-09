@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { floorEngine } from "@/lib/floorEngine";
 import { getState, setState, useStore } from "@/lib/store";
+import { loadTableClassifier, type TableClassifier } from "@/lib/tableClassifier";
+import { loadPersonDetector, type PersonDetector } from "@/lib/personDetector";
 import { DEMO_H, DEMO_SRC, DEMO_W, DEMO_ZONES } from "@/lib/cafeCctv";
 import { VisionPipeline, autoScanTables, expand, loadModel } from "@/lib/visionEngine";
 import { STATUS_META } from "@/lib/status";
@@ -29,6 +31,7 @@ import { activeTimerMs } from "@/lib/stateMachine";
 import { formatClock } from "@/lib/economics";
 import type { FloorEvent, ROI, TableState } from "@/lib/types";
 
+type ModelLoad = "idle" | "loading" | "ready" | "error";
 type CocoModel = import("@tensorflow-models/coco-ssd").ObjectDetection;
 type Mode = "demo" | "webcam";
 
@@ -52,6 +55,12 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<CocoModel | null>(null);
+  // The two accuracy models (person detector + table-top classifier) load in
+  // the background after COCO-SSD; until then, or if a download fails, the
+  // pipeline simply runs without them.
+  const classifierRef = useRef<TableClassifier | null>(null);
+  const detectorRef = useRef<PersonDetector | null>(null);
+  const [extras, setExtras] = useState<{ people: ModelLoad; scene: ModelLoad }>({ people: "idle", scene: "idle" });
   const pipelineRef = useRef<VisionPipeline | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -67,6 +76,7 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const [camError, setCamError] = useState<string | null>(null);
   const [showBoxes, setShowBoxes] = useState(true);
   const [clip, setClip] = useState({ t: 0, dur: 0, replay: 1 });
+  const [needsPlay, setNeedsPlay] = useState(false);
   const replayRef = useRef(1);
   const showBoxesRef = useRef(true);
   showBoxesRef.current = showBoxes;
@@ -87,6 +97,25 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         if (cancelled) return;
         modelRef.current = model;
         setState((s) => ({ vision: { ...s.vision, modelStatus: "ready", backend } }), false);
+        setExtras({ people: "loading", scene: "loading" });
+        loadPersonDetector()
+          .then((d) => {
+            detectorRef.current = d;
+            if (!cancelled) setExtras((x) => ({ ...x, people: "ready" }));
+          })
+          .catch((err) => {
+            console.warn("[vision] person detector unavailable:", err);
+            if (!cancelled) setExtras((x) => ({ ...x, people: "error" }));
+          });
+        loadTableClassifier()
+          .then((c) => {
+            classifierRef.current = c;
+            if (!cancelled) setExtras((x) => ({ ...x, scene: "ready" }));
+          })
+          .catch((err) => {
+            console.warn("[vision] table classifier unavailable:", err);
+            if (!cancelled) setExtras((x) => ({ ...x, scene: "error" }));
+          });
       })
       .catch((e: unknown) => {
         if (cancelled) return;
@@ -113,6 +142,8 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     let lastStats = 0;
     const p = new VisionPipeline(video, {
       getModel: () => modelRef.current,
+      getClassifier: () => classifierRef.current,
+      getPersonDetector: () => detectorRef.current,
       getTables: () => getState().tables,
       // Do not judge tables while the person detector is still loading: an
       // occupied table with a cup would read as "abandoned, dirty".
@@ -125,6 +156,15 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         if (now - lastStats < 400) return;
         lastStats = now;
         setState((s) => ({ vision: { ...s.vision, ...st } }), false);
+      },
+      // The demo clip loops. The pipeline sees the jump on the exact frame and
+      // drops its evidence; the tables start fresh too, otherwise the end of
+      // the clip (an empty seat, a glass left behind) would carry over onto
+      // guests who are sitting there again.
+      onSceneJump: () => {
+        const replay = ++replayRef.current;
+        floorEngine.resetTableStates(`demo clip replay ${replay}: tables start fresh`);
+        setClip((c) => ({ ...c, replay }));
       },
     });
     pipelineRef.current = p;
@@ -198,38 +238,42 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     setHasVideo(false);
   };
 
+  const playDemo = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.play()
+      .then(() => setNeedsPlay(false))
+      // Autoplay blocked (e.g. iPhone Low Power Mode): ask for one tap
+      // instead of analysing a frozen first frame.
+      .catch(() => setNeedsPlay(true));
+  };
+
   const loadDemo = useCallback(() => {
     teardownSource();
     setCamError(null);
+    setNeedsPlay(false);
     replayRef.current = 1;
     setClip({ t: 0, dur: 0, replay: 1 });
+    // Reloading restarts the clip at 0:00: the tables start fresh with it.
+    if (getState().tables.length) floorEngine.resetTableStates("café CCTV reloaded: tables start fresh");
     const v = videoRef.current!;
     v.loop = true;
     v.src = DEMO_SRC;
-    void v.play().catch(() => undefined);
+    playDemo();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // The demo clip loops: when it jumps back to the start, the tables start
-  // fresh, otherwise the end of the clip (an empty seat, a glass left behind)
-  // would carry over onto guests who are sitting there again.
+  // Clip clock for the chip on the video.
   useEffect(() => {
     const v = videoRef.current;
     if (!v || mode !== "demo") return;
-    let last = 0;
-    let lastUi = 0;
+    let lastUi = -1;
     const onTime = () => {
       const t = v.currentTime;
-      if (t + 1 < last) {
-        const replay = ++replayRef.current;
-        pipelineRef.current?.resetEvidence();
-        floorEngine.resetTableStates(`demo clip replay ${replay}: tables start fresh`);
-        setClip({ t, dur: v.duration || 0, replay });
-        lastUi = t;
-      } else if (Math.abs(t - lastUi) >= 0.25) {
+      if (Math.abs(t - lastUi) >= 0.25) {
         lastUi = t;
         setClip((c) => ({ ...c, t, dur: v.duration || c.dur }));
       }
-      last = t;
     };
     v.addEventListener("timeupdate", onTime);
     return () => v.removeEventListener("timeupdate", onTime);
@@ -490,6 +534,14 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
       <span className="chip border border-emerald-300 bg-emerald-50 text-emerald-800">
         <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
         COCO-SSD · {vision.backend}
+        {extras.people === "ready" && " + RT-DETR"}
+        {extras.scene === "ready" && " + SigLIP2"}
+        {(extras.people === "loading" || extras.scene === "loading") && (
+          <span className="inline-flex items-center gap-1 text-emerald-700/80" title="More accurate person detector and table-top classifier (84 MB, loaded once)">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            accuracy models
+          </span>
+        )}
       </span>
     ) : vision.modelStatus === "loading" ? (
       <span className="chip border border-amber-300 bg-amber-50 text-amber-800">
@@ -575,9 +627,12 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
 
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {statusChip}
-          <span className="chip border border-black/[0.08] bg-[#F6F6F4] font-mono text-zinc-700">
-            {vision.loopFps.toFixed(1)} inf/s · {vision.inferenceMs.toFixed(0)} ms
-          </span>
+          {/* While the model loads, the loop only runs the plate analyzer: its speed is not the detector's. */}
+          {vision.modelStatus !== "loading" && (
+            <span className="chip border border-black/[0.08] bg-[#F6F6F4] font-mono text-zinc-700">
+              {vision.loopFps.toFixed(1)} inf/s · {vision.inferenceMs.toFixed(0)} ms
+            </span>
+          )}
           <span className="chip border border-black/[0.08] bg-[#F6F6F4] font-mono text-zinc-700">
             {tableCount} zones
           </span>
@@ -600,6 +655,14 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
             if (mode === "demo") setCamError("Could not load the café CCTV video.");
           }}
         />
+        {mode === "demo" && hasVideo && needsPlay && (
+          <button
+            className="absolute inset-0 z-10 grid place-items-center bg-black/40 text-sm font-semibold text-white"
+            onClick={playDemo}
+          >
+            <span className="rounded-full bg-black/70 px-4 py-2">▶ Play café CCTV</span>
+          </button>
+        )}
         {mode === "demo" && hasVideo && clip.dur > 0 && (
           <div className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/65 px-2 py-1 font-mono text-[11px] text-zinc-100">
             ▶ {formatClock(clip.t * 1000)} / {formatClock(clip.dur * 1000)}
@@ -642,7 +705,13 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
       </div>
 
       {hasVideo && tables.length > 0 && (
-        <TableEvidence tables={tables} clock={clock} selected={selected} onSelect={(id) => setSelected(id === selected ? null : id)} />
+        <TableEvidence
+          tables={tables}
+          clock={clock}
+          selected={selected}
+          starting={vision.modelStatus === "loading"}
+          onSelect={(id) => setSelected(id === selected ? null : id)}
+        />
       )}
       {hasVideo && tables.length > 0 && <ChangeFeed />}
 
@@ -659,17 +728,26 @@ function TableEvidence({
   tables,
   clock,
   selected,
+  starting,
   onSelect,
 }: {
   tables: TableState[];
   clock: number;
   selected: string | null;
+  /** The person detector is still loading: nothing has been judged yet. */
+  starting: boolean;
   onSelect: (id: string) => void;
 }) {
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
         <span className="font-semibold uppercase tracking-wide text-zinc-600">What the AI sees</span>
+        {starting && (
+          <span className="flex items-center gap-1 text-amber-700">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            loading the person detector, tables are judged once it is ready
+          </span>
+        )}
         <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-[#facc15] ring-1 ring-black/40" />guest, linked to their table</span>
         <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm border-2 border-dashed border-zinc-400" />passer-by / not seated</span>
         <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm border-2 border-[#f472b6]" />cup / plate / food</span>
@@ -698,11 +776,11 @@ function TableEvidence({
               <div className={`mt-0.5 font-semibold ${m.textLight}`}>{m.label}</div>
               <div className="mt-0.5 flex items-center gap-1 text-zinc-600">
                 <Users className="h-3 w-3 shrink-0" />
-                {people === 0 ? "nobody seated" : `${people} ${people === 1 ? "guest" : "guests"}`}
+                {starting && !o ? "not looked yet" : people === 0 ? "nobody seated" : `${people} ${people === 1 ? "guest" : "guests"}`}
               </div>
               <div className="flex items-center gap-1 text-zinc-600">
                 <UtensilsCrossed className="h-3 w-3 shrink-0" />
-                <span className="truncate">{ware.length ? ware.join(", ") : "no tableware seen"}</span>
+                <span className="truncate">{starting && !o ? "not looked yet" : ware.length ? ware.join(", ") : "no tableware seen"}</span>
               </div>
             </button>
           );

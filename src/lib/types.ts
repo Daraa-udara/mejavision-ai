@@ -200,7 +200,7 @@ export interface Detection {
   y: number;
   w: number;
   h: number;
-  source: "coco" | "zoom" | "sim";
+  source: "coco" | "zoom" | "sim" | "rtdetr";
   tableId?: string;
 }
 

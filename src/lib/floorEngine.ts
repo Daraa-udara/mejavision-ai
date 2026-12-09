@@ -3,7 +3,7 @@
 // 10 Hz. Synced directly with the shared Zustand store (`useFloorStore`).
 
 import { SimWorld, floorLayout } from "./simulation";
-import { applyManualEvent, createTable, defaultConfig, stepTable, type SMEvent } from "./stateMachine";
+import { applyManualEvent, createTable, defaultConfig, stepTable, type SMEvent, cameraConfig } from "./stateMachine";
 import {
   addLedger,
   audit,
@@ -23,6 +23,14 @@ import type { FloorEvent, ManualEvent, PosItem, ROI, SourceMode, TableObservatio
 import { formatIdr } from "./economics";
 
 const TICK_MS = 100;
+/**
+ * Camera observations older than this are not evidence any more (the clip is
+ * paused, the tab was hidden, the camera stalled, the model is reloading).
+ * The tables are then held as they are, instead of re-reading the last frame
+ * as "still here" forever or timing everybody out as "left".
+ */
+const VISION_STALE_MS = 3000;
+// (The demo clip is a recording: while it is not playing its clock stops too.)
 
 function synthPosCheck(guests: number, avgCheckIdr: number, idSeed: string): { items: PosItem[]; total: number } {
   const g = Math.max(1, guests);
@@ -44,6 +52,10 @@ class FloorEngine {
   simAI: SimWorld | null = null;
   simManual: SimWorld | null = null;
   private visionObs: Record<string, TableObservation> = {};
+  /** performance.now() of the last camera observations. */
+  private visionObsAt = -Infinity;
+  /** Engine clock when the camera observations went stale; null while they are live. */
+  private visionStaleSince: number | null = null;
   private lastQueueLost = 0;
   private lastQueueCount = 0;
   private seed = 20261208;
@@ -94,17 +106,7 @@ class FloorEngine {
     const st = getState();
     const s = st.settings;
     const cfg = defaultConfig(s.slaSeconds, s.dwellSeconds, s.graceSeconds);
-    if (st.source !== "sim") {
-      // Real cameras: a seated guest is often hidden for a few seconds by
-      // someone walking past, so "they left" needs a longer absence, and
-      // leftover tableware must stay put for longer before a table is DIRTY.
-      cfg.graceMs = Math.max(cfg.graceMs, 10_000);
-      cfg.strayTablewareMs = Math.max(cfg.strayTablewareMs, 4_000);
-      // Someone pausing next to a table for a moment is not a seated party.
-      cfg.dwellMs = Math.max(cfg.dwellMs, 3_000);
-      cfg.minWalkawayMs = 8_000;
-    }
-    return cfg;
+    return st.source === "sim" ? cfg : cameraConfig(cfg);
   }
 
   private newWorld(aiAssisted: boolean, rush = true) {
@@ -124,7 +126,7 @@ class FloorEngine {
   // -------------------------------------------------------------------------
   setSource(mode: SourceMode, keepKpis = false) {
     const s = getState();
-    this.visionObs = {};
+    this.clearVision();
     this.lastQueueLost = 0;
     this.lastQueueCount = 0;
     this.simAI = this.simManual = null;
@@ -194,13 +196,37 @@ class FloorEngine {
    */
   resetTableStates(reason: string) {
     const s = getState();
-    this.visionObs = {};
+    this.clearVision();
     setState({ tables: s.tables.map((t) => createTable(t.id, t.name, t.zone, t.roi, s.clock, t.seats)) });
     audit("system", "tables_reset", reason);
   }
 
   setVisionObservations(obs: Record<string, TableObservation>) {
     this.visionObs = obs;
+    this.visionObsAt = performance.now();
+  }
+
+  private clearVision() {
+    this.visionObs = {};
+    this.visionObsAt = -Infinity;
+    this.visionStaleSince = null;
+  }
+
+  /**
+   * Camera feed came back after a gap: move every table's evidence times
+   * forward by the gap, so time without pictures is neither read as "the
+   * guests left" nor as "they sat here all along". Business timers (wait,
+   * dining, dirty) keep real time.
+   */
+  private shiftEvidence(tables: TableState[], gap: number): TableState[] {
+    const sh = (v: number | null) => (v === null ? null : v + gap);
+    return tables.map((t) => ({
+      ...t,
+      personSince: sh(t.personSince),
+      personLastSeen: sh(t.personLastSeen),
+      tablewareSince: sh(t.tablewareSince),
+      tablewareLastSeen: sh(t.tablewareLastSeen),
+    }));
   }
 
   // -------------------------------------------------------------------------
@@ -304,12 +330,30 @@ class FloorEngine {
     } else {
       clock = this.realClock();
       obs = this.visionObs;
+      if (performance.now() - this.visionObsAt > VISION_STALE_MS) {
+        if (s.source === "demo") {
+          // A recording that is not playing (paused, tab hidden, reloading):
+          // its time stands still, so no wait timer runs on while it is stopped.
+          this.epoch = performance.now() - s.clock;
+          return;
+        }
+        // A live camera without pictures: hold the tables, real time moves on.
+        this.visionStaleSince ??= clock;
+        setState({ clock });
+        return;
+      }
+    }
+
+    let current = s.tables;
+    if (this.visionStaleSince !== null) {
+      current = this.shiftEvidence(current, clock - this.visionStaleSince);
+      this.visionStaleSince = null;
     }
 
     const cfg = this.cfg();
     const kpis = { ...s.kpis };
     const newEvents: FloorEvent[] = [];
-    const tables = s.tables.map((t) => {
+    const tables = current.map((t) => {
       const r = stepTable(t, obs[t.id] ?? null, clock, cfg);
       let nextTable = r.table;
       // Populate live POS check when table enters DINING with no bill yet.
