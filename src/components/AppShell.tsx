@@ -42,11 +42,11 @@ function BrandMark({ href, compact = false }: { href: string; compact?: boolean 
     <Link
       href={href}
       aria-label="MejaVision AI home"
-      className="group flex shrink-0 items-center gap-2.5 font-display text-[15px] font-bold tracking-tight text-zinc-900"
+      className="group flex shrink-0 items-center gap-2 font-display text-sm font-bold tracking-tight text-zinc-900"
     >
-      <span className="relative grid h-8 w-8 place-items-center rounded-xl bg-[#18181B] text-white shadow-sm transition-transform duration-200 group-hover:scale-105">
-        <Activity className="h-4 w-4 text-white" />
-        <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[#EA580C] ring-2 ring-white" />
+      <span className="relative grid h-7 w-7 place-items-center rounded-lg bg-[#18181B] text-white shadow-sm transition-transform duration-200 group-hover:scale-105">
+        <Activity className="h-3.5 w-3.5 text-white" />
+        <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#EA580C] ring-2 ring-white" />
       </span>
       <span className={compact ? "hidden sm:inline" : ""}>
         Meja<span className="text-[#EA580C]">Vision</span>{" "}
@@ -247,7 +247,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-[#F6F6F4] text-zinc-900">
-      <header className="sticky top-0 z-40 h-14 border-b border-black/[0.06] bg-white/95 backdrop-blur-md">
+      <header className="sticky top-0 z-40 h-12 border-b border-black/[0.06] bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex h-full max-w-[1600px] items-center gap-3 px-4">
           <BrandMark href="/dashboard" compact={path === "/staff"} />
 
@@ -271,7 +271,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
                     prefetch={true}
                     aria-label={label}
                     aria-current={active ? "page" : undefined}
-                    className={`relative flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors sm:text-[13px] ${
+                    className={`relative flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
                       active ? "text-white" : "text-zinc-600 hover:text-zinc-950"
                     }`}
                   >
@@ -307,7 +307,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <button
-            className="btn-ghost !h-9 !w-9 !rounded-xl !p-0"
+            className="btn-ghost !h-8 !w-8 !rounded-xl !p-0"
             onClick={() => setSettingsOpen(true)}
             aria-label="Settings"
             title="Operations & Cashflow Policy Settings"

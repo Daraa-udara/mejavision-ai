@@ -74,12 +74,12 @@ h3,
 }
 
 @utility panel-title {
-  @apply text-[11px] font-semibold uppercase tracking-[0.15em] text-zinc-500;
+  @apply text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-500;
 }
 
 /* ---------- UI Controls (Strict Matte Charcoal #18181B Separation) ---------- */
 @utility btn {
-  @apply relative inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-medium transition-[transform,background-color,border-color,box-shadow,color] duration-200 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#18181B]/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[#F6F6F4];
+  @apply relative inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-[transform,background-color,border-color,box-shadow,color] duration-200 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#18181B]/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[#F6F6F4];
 }
 
 @utility btn-primary {
@@ -95,7 +95,7 @@ h3,
 }
 
 @utility chip {
-  @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider;
+  @apply inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider;
 }
 
 /* ---------- Architectural Sliders ---------- */

@@ -66,7 +66,7 @@ function TraceRow({ s }: { s: TraceStep }) {
         <Icon className={`h-3.5 w-3.5 ${tone}`} />
       </span>
       <button
-        className={`text-left text-xs font-medium leading-snug ${tone} ${
+        className={`text-left text-[11px] font-medium leading-snug ${tone} ${
           expandable ? "hover:underline" : "cursor-default"
         }`}
         onClick={() => expandable && setOpen(!open)}
@@ -263,8 +263,8 @@ export default function AgentCopilotPanel() {
         )}
       </div>
 
-      <button className="btn-primary mb-2.5 w-full !py-2.5" disabled={busy} onClick={() => void run("")}>
-        {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4 text-[#EA580C]" />}
+      <button className="btn-primary mb-2 w-full !py-2" disabled={busy} onClick={() => void run("")}>
+        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-[#EA580C]" />}
         Run Floor &amp; Cashflow Audit
       </button>
 
@@ -281,14 +281,14 @@ export default function AgentCopilotPanel() {
           placeholder="Give the agent an operational goal…"
           aria-label="Operational goal for the agent"
           maxLength={500}
-          className="min-w-0 flex-1 rounded-xl border border-black/[0.12] bg-[#F6F6F4] px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-500 outline-none transition-colors focus:border-[#18181B] focus:bg-white"
+          className="min-w-0 flex-1 rounded-xl border border-black/[0.12] bg-[#F6F6F4] px-3 py-1.5 text-xs text-zinc-900 placeholder:text-zinc-500 outline-none transition-colors focus:border-[#18181B] focus:bg-white"
         />
-        <button className="btn-ghost !px-3" disabled={busy || !goal.trim()} aria-label="Send goal">
-          <Send className="h-4 w-4" />
+        <button className="btn-ghost !px-2.5" disabled={busy || !goal.trim()} aria-label="Send goal">
+          <Send className="h-3.5 w-3.5" />
         </button>
       </form>
 
-      <div className="mt-2.5 flex flex-wrap gap-1.5">
+      <div className="mt-2 flex flex-wrap gap-1.5">
         {PRESETS.map((p) => (
           <button
             key={p}
@@ -297,7 +297,7 @@ export default function AgentCopilotPanel() {
               setGoal(p);
               void run(p);
             }}
-            className="rounded-lg border border-black/[0.08] bg-[#F6F6F4] px-2.5 py-1.5 text-left text-[11px] leading-snug text-zinc-600 transition-colors hover:border-[#18181B]/30 hover:bg-white hover:text-zinc-900 disabled:opacity-40"
+            className="rounded-lg border border-black/[0.08] bg-[#F6F6F4] px-2 py-1 text-left text-[10.5px] leading-snug text-zinc-600 transition-colors hover:border-[#18181B]/30 hover:bg-white hover:text-zinc-900 disabled:opacity-40"
           >
             {p}
           </button>
@@ -339,7 +339,7 @@ export default function AgentCopilotPanel() {
 
       <ol ref={listRef} className="mt-2.5 max-h-[380px] space-y-2.5 overflow-y-auto pr-1">
         {trace.length === 0 && !busy && (
-          <li className="rounded-xl border border-black/[0.06] bg-[#F6F6F4] p-3 text-xs leading-relaxed text-zinc-600">
+          <li className="rounded-xl border border-black/[0.06] bg-[#F6F6F4] p-2.5 text-[11px] leading-relaxed text-zinc-600">
             Click <strong>Run Floor &amp; Cashflow Audit</strong> to watch the agent inspect Edge-CV telemetry, cross-check POS bills &amp; opportunity cost, and pause at HITL approval gates before committing any action.
           </li>
         )}

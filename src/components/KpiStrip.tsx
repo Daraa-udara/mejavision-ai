@@ -18,15 +18,15 @@ function Kpi({
   accent: string;
 }) {
   return (
-    <div className="panel relative overflow-hidden !rounded-xl px-3.5 py-3 transition-shadow hover:shadow-md">
+    <div className="panel relative overflow-hidden !rounded-xl px-3 py-2 transition-shadow hover:shadow-md">
       <div className={`absolute inset-x-0 top-0 h-[3px] ${accent}`} />
-      <div className="text-[10px] font-semibold uppercase tracking-[0.13em] text-zinc-500">
+      <div className="truncate text-[9.5px] font-semibold uppercase tracking-[0.08em] text-zinc-500">
         {label}
       </div>
-      <div className={`mt-1 font-mono text-lg font-bold tabular-nums tracking-tight ${tone}`}>
+      <div className={`mt-0.5 font-mono text-[15px] font-bold tabular-nums tracking-tight ${tone}`}>
         {value}
       </div>
-      {sub && <div className="mt-0.5 truncate text-[11px] text-zinc-500">{sub}</div>}
+      {sub && <div className="truncate text-[10px] text-zinc-500">{sub}</div>}
     </div>
   );
 }

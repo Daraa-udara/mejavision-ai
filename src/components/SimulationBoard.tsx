@@ -53,7 +53,7 @@ function Compare({ ai, manual }: { ai: SimStats; manual: SimStats }) {
           AI advantage {formatIdrShort(Math.max(0, delta))}
         </span>
       </div>
-      <table className="w-full text-xs">
+      <table className="w-full text-[11px]">
         <thead>
           <tr className="text-zinc-500">
             <th className="py-1.5 text-left font-mono font-normal">Sim time {formatClock(ai.simMs)}</th>
@@ -109,15 +109,15 @@ function ScenarioPanel() {
   const edited = SLIDERS.some((f) => rush[f.key] !== preset[f.key]);
 
   return (
-    <div className="panel-subtle p-3">
+    <div className="panel-subtle p-2.5">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Scenario</span>
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Scenario</span>
         <div className="flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-white p-0.5">
           {(Object.keys(RUSH_PRESETS) as RushPreset[]).map((k) => (
             <button
               key={k}
               onClick={() => updateSettings({ rush: { ...RUSH_PRESETS[k] } })}
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+              className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold transition-colors ${
                 rush.preset === k ? "bg-[#18181B] text-white" : "text-zinc-600 hover:text-zinc-950"
               }`}
             >
@@ -129,18 +129,18 @@ function ScenarioPanel() {
         <button
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          className={`ml-auto inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold transition-colors ${
+          className={`ml-auto inline-flex items-center gap-1.5 rounded-xl border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
             open ? "border-[#18181B] bg-[#18181B] text-white" : "border-black/10 bg-white text-zinc-700 hover:text-zinc-950"
           }`}
         >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
+          <SlidersHorizontal className="h-3 w-3" />
           Assumptions
         </button>
       </div>
-      <p className="mt-2 text-[11.5px] leading-relaxed text-zinc-600">
-        Both worlds get the same guests, staff and kitchen. The only differences: with AI, a waiter is alerted in{" "}
-        <b className="text-zinc-900">{rush.aiNoticeSeconds} s</b> and does the most urgent job first; without AI, waiters notice in about{" "}
-        <b className="text-zinc-900">{rush.manualNoticeMinutes} min</b> and work first come, first served.
+      <p className="mt-1.5 text-[10.5px] leading-snug text-zinc-600">
+        Same guests, staff &amp; kitchen in both worlds: AI alerts in{" "}
+        <b className="text-zinc-900">{rush.aiNoticeSeconds} s</b> (urgent first) vs. manual noticing in{" "}
+        <b className="text-zinc-900">{rush.manualNoticeMinutes} min</b> (first come, first served).
       </p>
       {open && (
         <div className="mt-3 grid gap-x-5 gap-y-3 sm:grid-cols-2">
@@ -189,7 +189,7 @@ function RushStatus({ stats, preset }: { stats: SimStats; preset: RushPreset }) 
   const phase = rushPhaseLabel(preset, stats.rushProgress);
   const staffFull = stats.staffTotal > 0 && stats.staffBusy >= stats.staffTotal;
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px]">
       <div className="flex min-w-[220px] flex-1 items-center gap-2">
         <span className="font-semibold text-zinc-900">{phase}</span>
         <div
@@ -248,14 +248,14 @@ export default function SimulationBoard() {
 
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <button
-          className={sim.running ? "btn-ghost" : "btn-primary"}
+          className={`${sim.running ? "btn-ghost" : "btn-primary"} !px-2.5 !py-1 !text-[11px]`}
           onClick={() => floorEngine.setSimRunning(!sim.running)}
         >
-          {sim.running ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-          {sim.running ? "Pause rush hour" : "Run Auto Rush-Hour Simulation"}
+          {sim.running ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+          {sim.running ? "Pause" : "Run Rush Sim"}
         </button>
 
         <div className="flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5">
@@ -266,7 +266,7 @@ export default function SimulationBoard() {
                 key={v}
                 onClick={() => updateSettings({ demoSpeed: v })}
                 title={speedHint(v)}
-                className={`relative rounded-lg px-2.5 py-1 font-mono text-xs font-semibold transition-colors ${
+                className={`relative rounded-lg px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
                   active ? "text-white" : "text-zinc-600 hover:text-zinc-950"
                 }`}
               >
@@ -283,15 +283,16 @@ export default function SimulationBoard() {
           })}
         </div>
 
-        <button className="btn-ghost" onClick={() => floorEngine.resetSim()}>
-          <RotateCcw className="h-4 w-4" />
+        <button className="btn-ghost !px-2.5 !py-1 !text-[11px]" onClick={() => floorEngine.resetSim()}>
+          <RotateCcw className="h-3 w-3" />
           Reset
         </button>
 
-        <div className="ml-auto flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5 text-xs font-semibold">
+        <div className="ml-auto flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5 text-[11px] font-semibold">
           <button
             onClick={() => floorEngine.setSimAiMode(true)}
-            className={`relative flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${
+            title="With MejaVision AI"
+            className={`relative flex items-center gap-1 rounded-lg px-2 py-0.5 transition-colors ${
               sim.aiMode ? "text-white" : "text-zinc-600 hover:text-zinc-950"
             }`}
           >
@@ -302,12 +303,13 @@ export default function SimulationBoard() {
                 className="absolute inset-0 rounded-lg bg-[#18181B]"
               />
             )}
-            <Sparkles className="relative z-10 h-3.5 w-3.5 text-[#10B981]" />
-            <span className="relative z-10">With MejaVision AI</span>
+            <Sparkles className="relative z-10 h-3 w-3 text-[#10B981]" />
+            <span className="relative z-10">With AI</span>
           </button>
           <button
             onClick={() => floorEngine.setSimAiMode(false)}
-            className={`relative flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${
+            title="Without AI (Manual)"
+            className={`relative flex items-center gap-1 rounded-lg px-2 py-0.5 transition-colors ${
               !sim.aiMode ? "text-white" : "text-zinc-600 hover:text-zinc-950"
             }`}
           >
@@ -318,8 +320,8 @@ export default function SimulationBoard() {
                 className="absolute inset-0 rounded-lg bg-[#DC2626]"
               />
             )}
-            <Hand className="relative z-10 h-3.5 w-3.5" />
-            <span className="relative z-10">Without AI (Manual)</span>
+            <Hand className="relative z-10 h-3 w-3" />
+            <span className="relative z-10">Manual</span>
           </button>
         </div>
       </div>
@@ -401,31 +403,46 @@ export default function SimulationBoard() {
         </AnimatePresence>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 -mt-1 rounded-lg border border-black/[0.07] bg-[#F6F3EE] px-3 py-2 text-[11px] text-zinc-600">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-black/[0.07] bg-[#F6F3EE] px-2.5 py-1.5 text-[10.5px] text-zinc-600">
         <span className="font-semibold text-zinc-800">On the floor:</span>
-        <span><b className="text-zinc-800">Rug colour</b> = table status</span>
-        <span><span className="mr-1 inline-block h-2.5 w-2 rounded-[2px] bg-[#7F1D1D] align-middle" />menus = waiting to order</span>
-        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full border border-[#93C5FD] bg-[#DBEAFE] align-middle" />water = order in the kitchen</span>
+        <span><b className="text-zinc-800">Rug colour</b> = status</span>
+        <span><span className="mr-1 inline-block h-2.5 w-2 rounded-[2px] bg-[#7F1D1D] align-middle" />menus = waiting</span>
+        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full border border-[#93C5FD] bg-[#DBEAFE] align-middle" />water = cooking</span>
         <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full border border-zinc-200 bg-[#E07A2E] align-middle" />plates = eating</span>
-        <span>dirty dishes = needs clearing</span>
-        <span>waiters carry a notepad, tray or bus tub</span>
+        <span>dirty dishes = clear</span>
         {sim.aiMode ? (
-          <span className="text-teal-700"><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-[#0D9488] align-middle" />teal bell = AI alert sent to staff</span>
+          <span className="text-teal-700"><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-[#0D9488] align-middle" />teal bell = AI alert</span>
         ) : (
-          <span className="text-zinc-500">No cameras: staff notice by eye</span>
+          <span className="text-zinc-500">No cameras: notice by eye</span>
         )}
       </div>
-      <p className="text-[11px] leading-relaxed text-zinc-500">
-        Timers show restaurant time. Running, the clock goes <b className="text-zinc-700">{speed}×</b> ({speedHint(speed)}); paused, it runs in real
-        time. A table turns red (Urgent) when nothing has been served <b className="text-zinc-700">{formatMinutes(sla * 1000)}</b> after seating,
-        and the guests give up after <b className="text-zinc-700">{formatMinutes(tableWalkawayMs(sla * 1000))}</b>. A dirty table should be reset
-        within <b className="text-zinc-700">{LIMITS.resetTargetMinutes} min</b>. Click any table for manual events; the{" "}
-        {sim.aiMode ? "manual" : "AI-assisted"} world runs alongside, unseen, for the comparison below.
+      <p className="text-[10.5px] leading-snug text-zinc-500">
+        Clock runs at <b className="text-zinc-700">{speed}×</b> ({speedHint(speed)}); urgent after{" "}
+        <b className="text-zinc-700">{formatMinutes(sla * 1000)}</b>, walk-away after{" "}
+        <b className="text-zinc-700">{formatMinutes(tableWalkawayMs(sla * 1000))}</b>, reset target{" "}
+        <b className="text-zinc-700">{LIMITS.resetTargetMinutes} min</b>. Click any table for manual events — the{" "}
+        {sim.aiMode ? "manual" : "AI-assisted"} world runs alongside for the A/B comparison below.
       </p>
-
-      <RushChart />
-
-      <Compare ai={sim.ai} manual={sim.manual} />
     </div>
+  );
+}
+
+export function SimulationAnalytics() {
+  const sim = useFloorStore((s) => s.sim);
+
+  return (
+    <section className="panel space-y-3 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full bg-[#0D9488]" />
+          <h2 className="panel-title !text-zinc-800">2D Rush A/B Comparison · With AI vs. Without AI</h2>
+        </div>
+        <span className="font-mono text-[11px] text-zinc-500">
+          Sim time {formatClock(sim.ai.simMs)}
+        </span>
+      </div>
+      <RushChart />
+      <Compare ai={sim.ai} manual={sim.manual} />
+    </section>
   );
 }

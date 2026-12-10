@@ -38,7 +38,7 @@ export default function AuditLedger() {
               <button
                 key={k}
                 onClick={() => setTab(k)}
-                className={`relative rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                className={`relative rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
                   active ? "text-white" : "text-zinc-600 hover:text-zinc-950"
                 }`}
               >
@@ -89,7 +89,7 @@ export default function AuditLedger() {
               {[...auditLog].reverse().map((e) => (
                 <li
                   key={e.seq}
-                  className="rounded-xl border border-black/[0.06] bg-[#F6F6F4]/80 px-2.5 py-2 text-xs"
+                  className="rounded-xl border border-black/[0.06] bg-[#F6F6F4]/80 px-2.5 py-1.5 text-[11px]"
                 >
                   <div className="flex items-center gap-1.5">
                     <span className="font-mono text-[10px] text-zinc-400">#{e.seq}</span>

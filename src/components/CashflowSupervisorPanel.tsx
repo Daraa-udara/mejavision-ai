@@ -34,7 +34,7 @@ export default function CashflowSupervisorPanel() {
           </span>
           <div>
             <h2 className="panel-title !text-zinc-900">AI Cashflow Supervisor · Dwell vs. POS Spend</h2>
-            <p className="text-[11px] text-zinc-500">
+            <p className="text-[10.5px] text-zinc-500">
               Policy: min <span className="font-mono font-semibold text-zinc-800">{formatIdr(settings.minSpendIdr)}</span> /{" "}
               <span className="font-mono font-semibold text-zinc-800">{settings.maxDwellMins}m</span> · Queue:{" "}
               <span className="font-mono font-semibold text-zinc-800">{queueDepth}</span> parties
@@ -56,9 +56,9 @@ export default function CashflowSupervisorPanel() {
       </div>
 
       {/* Live policy controls: the dwell window (restaurant minutes, same clock as every timer) + min spend */}
-      <div className="mb-3 grid gap-3 rounded-xl border border-black/[0.06] bg-[#F6F6F4] p-3 sm:grid-cols-2">
+      <div className="mb-3 grid gap-3 rounded-xl border border-black/[0.06] bg-[#F6F6F4] p-2.5 sm:grid-cols-2">
         <label className="block">
-          <div className="mb-1 flex justify-between text-[11px] font-medium text-zinc-700">
+          <div className="mb-1 flex justify-between text-[10.5px] font-medium text-zinc-700">
             <span>Dwell window before the spend check</span>
             <span className="font-mono font-bold text-violet-700">{settings.maxDwellMins} min</span>
           </div>
@@ -73,7 +73,7 @@ export default function CashflowSupervisorPanel() {
           />
         </label>
         <label className="block">
-          <div className="mb-1 flex justify-between text-[11px] font-medium text-zinc-700">
+          <div className="mb-1 flex justify-between text-[10.5px] font-medium text-zinc-700">
             <span>Minimum order policy ({settings.maxDwellMins}m peak window)</span>
             <span className="font-mono font-bold text-zinc-900">{formatIdr(settings.minSpendIdr)}</span>
           </div>
@@ -111,14 +111,14 @@ export default function CashflowSupervisorPanel() {
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-display text-sm font-bold text-zinc-900">{t.name}</span>
+                      <span className="font-display text-xs font-bold text-zinc-900">{t.name}</span>
                       <span className="text-[10px] font-medium text-zinc-500">
                         Zone {t.zone} · {t.guests || 2} guests
                       </span>
                     </div>
-                    <div className="mt-0.5 font-mono text-xs text-zinc-600">
+                    <div className="mt-0.5 whitespace-nowrap font-mono text-[11px] text-zinc-600">
                       Dwell <span className={lowYield ? "font-bold text-violet-800" : "font-semibold text-zinc-900"}>{dwell}m</span>
                       {" · "}
                       POS{" "}
@@ -144,7 +144,7 @@ export default function CashflowSupervisorPanel() {
                 </div>
 
                 {/* POS items + ROI-Zoom tableware cross-check */}
-                <div className="mt-2 space-y-1 text-[11px] text-zinc-600">
+                <div className="mt-2 space-y-1 text-[10.5px] text-zinc-600">
                   <div className="truncate">
                     {t.posItems.length > 0
                       ? t.posItems.map((i) => `${i.qty}× ${i.name}`).join(", ")
@@ -158,20 +158,20 @@ export default function CashflowSupervisorPanel() {
                 </div>
 
                 {lowYield && (
-                  <div className="mt-2 flex items-center justify-between rounded-lg border border-violet-300/70 bg-white/80 px-2.5 py-1.5 text-[11px]">
+                  <div className="mt-2 flex items-center justify-between rounded-lg border border-violet-300/70 bg-white/80 px-2.5 py-1 text-[10.5px]">
                     <span className="font-medium text-violet-800">Opportunity cost</span>
                     <span className="font-mono font-bold text-violet-900">{formatIdr(oppCost)}</span>
                   </div>
                 )}
 
                 {t.softUpsell && (
-                  <div className="mt-2 flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                  <div className="mt-2 flex items-center gap-1 text-[10.5px] font-medium text-emerald-700">
                     <Sparkles className="h-3 w-3" />
                     Upsell sent: {t.softUpsell.offer}
                   </div>
                 )}
 
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                <div className="mt-2 flex flex-wrap gap-1.5">
                   <button
                     onClick={() =>
                       addPosOrder(t.id, {
@@ -180,14 +180,14 @@ export default function CashflowSupervisorPanel() {
                         priceIdr: 45_000,
                       })
                     }
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-black/10 bg-[#F6F6F4] px-2 py-1 text-[11px] font-semibold text-zinc-800 transition-colors hover:bg-zinc-200/70"
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-black/10 bg-[#F6F6F4] px-2 py-1 text-[10.5px] font-semibold text-zinc-800 transition-colors hover:bg-zinc-200/70"
                   >
                     <PlusCircle className="h-3 w-3" />
                     +POS Rp45k
                   </button>
                   <button
                     onClick={() => markVipExempt(t.id, !t.vipExempt)}
-                    className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                    className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition-colors ${
                       t.vipExempt
                         ? "border-amber-400 bg-amber-50 text-amber-800"
                         : "border-black/10 bg-white text-zinc-600 hover:text-zinc-900"
