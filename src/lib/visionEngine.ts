@@ -137,17 +137,37 @@ const MAX_WARE_TABLE_SHARE = 0.6;
 // Model loading
 // ---------------------------------------------------------------------------
 let modelPromise: Promise<{ model: CocoModel; backend: string }> | null = null;
+/** Must match the installed @tensorflow/tfjs-backend-wasm (its .wasm files load from the CDN). */
+const TFJS_WASM_VERSION = "4.22.0";
 
 export function loadModel(): Promise<{ model: CocoModel; backend: string }> {
   if (!modelPromise) {
     modelPromise = (async () => {
       const tf = await import("@tensorflow/tfjs");
-      try {
-        await tf.setBackend("webgl");
-      } catch {
-        /* fall through to whatever tfjs picks */
+      // GPU (WebGL) where the device has it; otherwise WebAssembly, which
+      // runs on every modern browser and is several times faster than plain
+      // JavaScript (devices without WebGL: some VMs, locked-down or old
+      // browsers); plain JavaScript only as the last resort.
+      const tryBackend = async (name: string) => {
+        try {
+          if (!(await tf.setBackend(name))) return false;
+          await tf.ready();
+          return tf.getBackend() === name;
+        } catch {
+          return false;
+        }
+      };
+      if (!(await tryBackend("webgl"))) {
+        let wasmReady = false;
+        try {
+          const wasm = await import("@tensorflow/tfjs-backend-wasm");
+          wasm.setWasmPaths(`https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@${TFJS_WASM_VERSION}/dist/`);
+          wasmReady = await tryBackend("wasm");
+        } catch {
+          /* no WebAssembly */
+        }
+        if (!wasmReady && !(await tryBackend("cpu"))) throw new Error("No way to run the detector in this browser.");
       }
-      await tf.ready();
       const coco = await import("@tensorflow-models/coco-ssd");
       const model = await coco.load({ base: "mobilenet_v2" });
       // Warm-up so the first real frame doesn't stall on shader compilation.
@@ -575,6 +595,13 @@ export interface PipelineDeps {
   onStats: (s: { inferenceMs: number; loopFps: number; lastZoomTable: string | null; lastZoomFactor: number }) => void;
   /** The video jumped backwards (a looped clip restarted): evidence was reset, the tables should be too. */
   onSceneJump?: () => void;
+  /**
+   * Brightness gain applied when the frame is copied, before any detector
+   * sees it (e.g. 1.8 for a dark live camera). 1 or absent: as it is.
+   */
+  getFrameGain?: () => number;
+  /** The loop runs at most once per this many ms (Lite mode on phones). */
+  getMinLoopMs?: () => number;
 }
 
 export class VisionPipeline {
@@ -655,7 +682,24 @@ export class VisionPipeline {
       c.width = v.videoWidth;
       c.height = v.videoHeight;
     }
-    c.getContext("2d")!.drawImage(v, 0, 0, c.width, c.height);
+    const ctx = c.getContext("2d")!;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.drawImage(v, 0, 0, c.width, c.height);
+    // Low light: brighten the copy every detector reads by adding the frame
+    // onto itself ("lighter" = additive), which every browser supports
+    // (canvas filters are missing on older Safari).
+    let extra = (this.deps.getFrameGain?.() ?? 1) - 1;
+    if (extra > 0.02) {
+      ctx.globalCompositeOperation = "lighter";
+      while (extra > 0.02) {
+        ctx.globalAlpha = Math.min(1, extra);
+        ctx.drawImage(v, 0, 0, c.width, c.height);
+        extra -= 1;
+      }
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+    }
     return c;
   }
 
@@ -887,6 +931,7 @@ export class VisionPipeline {
   private async loop() {
     let last = performance.now();
     while (this.running) {
+      const loopStart = performance.now();
       const v = this.video;
       if (!v) return;
       // A paused or ended clip is not analysed: the observations go stale and
@@ -929,7 +974,9 @@ export class VisionPipeline {
         last = performance.now();
       }
       // Yield to the UI thread; without a model the analyzer alone runs ~8 Hz.
-      await new Promise((r) => setTimeout(r, this.deps.getModel() ? 10 : 120));
+      const minMs = this.deps.getMinLoopMs?.() ?? 0;
+      const spent = performance.now() - loopStart;
+      await new Promise((r) => setTimeout(r, Math.max(this.deps.getModel() ? 10 : 120, minMs - spent)));
     }
   }
 

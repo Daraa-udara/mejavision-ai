@@ -3,7 +3,7 @@
 // 10 Hz. Synced directly with the shared Zustand store (`useFloorStore`).
 
 import { SimWorld, floorLayout, type SimPhase, type SimTable } from "./simulation";
-import { applyManualEvent, createTable, defaultConfig, simConfig, stepTable, type SMEvent, cameraConfig } from "./stateMachine";
+import { applyManualEvent, createTable, defaultConfig, rezone, simConfig, stepTable, type SMEvent, cameraConfig } from "./stateMachine";
 import {
   addLedger,
   audit,
@@ -227,15 +227,18 @@ class FloorEngine {
     if (!keepKpis) audit("system", "input_mode", `Switched input mode to ${mode.toUpperCase()}`);
   }
 
+  /**
+   * Replace all zones. A new zone keeps the state of the old zone it mostly
+   * covers (a re-scan that finds the same table a few pixels off keeps its
+   * guests and timers); any other zone starts empty. Matching by list
+   * position gave a new zone the guests and timers of whatever table used to
+   * be first, e.g. the whole-frame Instant zone inherited Meja 1's diners.
+   */
   setZones(rois: ROI[], reason: string) {
     const s = getState();
-    const clock = s.clock;
-    const tables = rois.map((roi, i) => {
-      const existing = s.tables[i];
-      const zone: Zone = roi.x + roi.w / 2 < 0.5 ? "A" : "B";
-      if (existing) return { ...existing, roi, zone, name: `Meja ${i + 1}`, id: `T${i + 1}` };
-      return createTable(`T${i + 1}`, `Meja ${i + 1}`, zone, roi, clock);
-    });
+    const tables = rezone(s.tables, rois, s.clock);
+    // Observations are keyed by table id, and the ids were just renumbered.
+    this.clearVision();
     setState({ tables });
     audit("system", "zones_locked", `${tables.length} table zone(s) locked · ${reason}`);
   }

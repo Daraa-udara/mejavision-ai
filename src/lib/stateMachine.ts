@@ -87,6 +87,44 @@ export function cameraConfig(base: SMConfig): SMConfig {
   };
 }
 
+/** Intersection over union of two zones. */
+function zoneOverlap(a: ROI, b: ROI): number {
+  const w = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const h = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const u = a.w * a.h + b.w * b.h - w * h;
+  return u > 0 ? (w * h) / u : 0;
+}
+
+/**
+ * New zones for the floor. A new zone keeps the state of the old zone it
+ * mostly covers (overlap above 0.3: a re-scan that finds the same table a
+ * few pixels off keeps its guests and timers); any other zone starts empty.
+ * Zones are renumbered Meja 1..n in the given order. Matching by list
+ * position gave a new zone the guests and timers of whichever table used to
+ * be first, e.g. the whole-frame Instant zone inherited Meja 1's diners.
+ */
+export function rezone(old: TableState[], rois: ROI[], now: number): TableState[] {
+  const taken = new Set<string>();
+  return rois.map((roi, i) => {
+    const zone: Zone = roi.x + roi.w / 2 < 0.5 ? "A" : "B";
+    let best: TableState | null = null;
+    let bestOverlap = 0.3;
+    for (const t of old) {
+      if (taken.has(t.id)) continue;
+      const o = zoneOverlap(t.roi, roi);
+      if (o > bestOverlap) {
+        best = t;
+        bestOverlap = o;
+      }
+    }
+    if (best) {
+      taken.add(best.id);
+      return { ...best, roi, zone, name: `Meja ${i + 1}`, id: `T${i + 1}` };
+    }
+    return createTable(`T${i + 1}`, `Meja ${i + 1}`, zone, roi, now);
+  });
+}
+
 export function createTable(
   id: string,
   name: string,
