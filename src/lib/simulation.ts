@@ -21,6 +21,7 @@ import type {
   RushAssumptions,
   RushPreset,
   SimStage,
+  SimScene,
   SimStats,
   TableObservation,
   Zone,
@@ -604,6 +605,15 @@ export class SimWorld {
   // -------------------------------------------------------------------------
   // Read-outs
   // -------------------------------------------------------------------------
+
+  /** Staff and door, for the floor plan. */
+  scene(): SimScene {
+    return {
+      waiters: this.waiters.map((w) => (w.task ? { kind: w.task.kind, table: w.task.table } : null)),
+      cooks: this.cooks.map((c) => (c.ticket ? c.ticket.table : null)),
+      door: this.queue.map((p) => p.guests),
+    };
+  }
 
   /** Where each table is in service, for the floor plan. */
   stages(): Record<string, SimStage> {

@@ -16,6 +16,7 @@ import { LIMITS, MINUTE, SIM_SPEEDS, formatMinutes, isResetOverdue, speedHint, t
 /** "12:14" from minutes after midnight. */
 const timeOfDay = (mins: number) => `${String(Math.floor(mins / 60) % 24).padStart(2, "0")}:${String(Math.floor(mins % 60)).padStart(2, "0")}`;
 import RushChart from "./RushChart";
+import FloorScene, { toSceneRoi } from "./FloorScene";
 
 const ACTIONS: { ev: ManualEvent; label: string; from: TableState["status"][] }[] = [
   { ev: "seat", label: "Seat Guests", from: ["AVAILABLE"] },
@@ -245,8 +246,6 @@ export default function SimulationBoard() {
   const [menu, setMenu] = useState<string | null>(null);
   const shown = sim.aiMode ? sim.ai : sim.manual;
 
-  const VB_W = 1000,
-    VB_H = 560;
 
   return (
     <div className="space-y-3">
@@ -328,94 +327,34 @@ export default function SimulationBoard() {
       <ScenarioPanel />
       <RushStatus stats={shown} preset={settings.rush.preset} />
 
-      {/* Architectural Alabaster 2D Floor Plan */}
-      <div className="relative overflow-hidden rounded-xl border border-black/[0.09] bg-[#EFECE6]">
-        <svg viewBox={`0 0 ${VB_W} ${VB_H}`} className="block h-auto w-full select-none" role="img" aria-label="Restaurant floor plan">
-          <defs>
-            <pattern id="tiles-light" width="40" height="40" patternUnits="userSpaceOnUse">
-              <path d="M40 0H0V40" fill="none" stroke="rgba(24,24,27,0.06)" strokeWidth="1" />
-            </pattern>
-          </defs>
-          <rect width={VB_W} height={VB_H} fill="url(#tiles-light)" />
-          <line x1={VB_W / 2} y1={10} x2={VB_W / 2} y2={VB_H - 10} stroke="rgba(24,24,27,0.16)" strokeDasharray="6 6" />
-          <text x={20} y={26} fill="#71717A" fontSize="13" fontWeight={700} letterSpacing="0.1em">ZONE A</text>
-          <text x={VB_W / 2 + 20} y={26} fill="#71717A" fontSize="13" fontWeight={700} letterSpacing="0.1em">ZONE B</text>
-          <rect x={VB_W - 175} y={0} width={175} height={26} fill="#18181B" />
-          <text x={VB_W - 158} y={17} fill="#FFFFFF" fontSize="11" fontWeight={600} letterSpacing="0.08em">KITCHEN PASS</text>
-          <rect x={0} y={VB_H - 28} width={168} height={28} fill="#EA580C" />
-          <text x={12} y={VB_H - 10} fill="#FFFFFF" fontSize="11" fontWeight={700}>ENTRANCE · queue {sim.queueDepth}</text>
-          {Array.from({ length: Math.min(sim.queueDepth, 12) }).map((_, i) => (
-            <circle key={i} cx={184 + i * 16} cy={VB_H - 14} r={6} fill="#18181B" opacity={0.85} />
-          ))}
-
-          {tables.map((t) => {
-            const disp = getDisplayStatus(t, clock, settings, sim.queueDepth);
-            const m = getStatusMeta(disp);
-            const x = t.roi.x * VB_W,
-              y = t.roi.y * VB_H,
-              w = t.roi.w * VB_W,
-              h = t.roi.h * VB_H;
-            const ms = activeTimerMs(t, clock);
-            const overdue = isResetOverdue(t, clock);
-            const stage = sim.stages?.[t.id];
-            const stageText = overdue && stage !== "clearing" ? "reset overdue" : stage ? STAGE_TEXT[stage] : "";
-            const guests = t.status === "WAITING" || t.status === "URGENT" || t.status === "DINING" ? t.guests : 0;
-            return (
-              <g key={t.id} className="cursor-pointer" onClick={() => setMenu(menu === t.id ? null : t.id)}>
-                {Array.from({ length: t.seats }).map((_, i) => {
-                  const top = i % 2 === 0;
-                  const k = Math.floor(i / 2);
-                  const per = Math.ceil(t.seats / 2);
-                  const cx = x + w * ((k + 1) / (per + 1));
-                  const cy = top ? y - 16 : y + h + 16;
-                  return (
-                    <g key={i}>
-                      <rect x={cx - 11} y={cy - 9} width={22} height={18} rx={5} fill="#D4D4D8" />
-                      {i < guests && <circle cx={cx} cy={cy} r={8} fill={m.hex} opacity={0.95} />}
-                    </g>
-                  );
-                })}
-                <rect
-                  x={x}
-                  y={y}
-                  width={w}
-                  height={h}
-                  rx={12}
-                  fill="#FFFFFF"
-                  stroke={m.hex}
-                  strokeWidth={disp === "URGENT" || disp === "LOW_YIELD" ? 4 : 2.5}
-                >
-                  {disp === "URGENT" && (
-                    <animate attributeName="stroke-opacity" values="1;0.25;1" dur="0.9s" repeatCount="indefinite" />
-                  )}
-                </rect>
-                {(t.status === "DINING" || t.status === "DIRTY") && (
-                  <circle
-                    cx={x + w - 26}
-                    cy={y + h / 2 + 4}
-                    r={Math.min(w, h) * 0.15}
-                    fill={t.status === "DIRTY" ? "#D97706" : "#E5E7EB"}
-                    opacity={0.45}
-                  />
-                )}
-                <text x={x + 12} y={y + 22} fill="#18181B" fontSize="14" fontWeight={700}>{t.name}</text>
-                {stageText && (
-                  <text x={x + 12} y={y + 41} fill={overdue ? "#B91C1C" : "#52525B"} fontSize="11.5" fontWeight={overdue ? 700 : 500}>
-                    {stageText}
-                  </text>
-                )}
-                <text x={x + 12} y={y + h - 10} fill={overdue ? "#B91C1C" : m.hex} fontSize="15" fontWeight={700} fontFamily="ui-monospace, monospace">
-                  {formatClock(ms)}
-                </text>
-                <text x={x + w - 12} y={y + 22} fill={m.hex} fontSize="10" fontWeight={700} textAnchor="end">
-                  {disp === "LOW_YIELD" ? "LOW-YIELD" : m.label.toUpperCase()}
-                </text>
-                {t.kitchenPriority !== "normal" && <text x={x + w - 10} y={y + h - 10} fontSize="13" textAnchor="end">🔥</text>}
-                {t.voucher && <text x={x + w - 28} y={y + h - 10} fontSize="13" textAnchor="end">🎟️</text>}
-              </g>
-            );
-          })}
-        </svg>
+      {/* Illustrated top-down floor plan: everything on it follows the simulation */}
+      <p className="-mb-1 text-[11px] text-zinc-500 sm:hidden">Swipe sideways to see the whole floor.</p>
+      <div className="relative overflow-hidden rounded-xl border border-black/[0.09] bg-[#D9D4CC]">
+        <div className="overflow-x-auto">
+          <FloorScene
+            tables={tables.map((t) => {
+              const disp = getDisplayStatus(t, clock, settings, sim.queueDepth);
+              const m = getStatusMeta(disp);
+              const overdue = isResetOverdue(t, clock);
+              const stage = sim.stages?.[t.id];
+              return {
+                t,
+                disp,
+                hex: m.hex,
+                label: disp === "LOW_YIELD" ? "LOW-YIELD" : m.label.toUpperCase(),
+                timer: formatClock(activeTimerMs(t, clock)),
+                stage,
+                stageText: overdue && stage !== "clearing" ? "reset overdue" : stage ? STAGE_TEXT[stage] : "",
+                overdue,
+              };
+            })}
+            scene={sim.scene}
+            queueDepth={sim.queueDepth}
+            aiMode={sim.aiMode}
+            selected={menu}
+            onTable={(id) => setMenu(menu === id ? null : id)}
+          />
+        </div>
 
         <AnimatePresence>
           {menu && (() => {
@@ -431,7 +370,7 @@ export default function SimulationBoard() {
                 exit={{ opacity: 0, scale: 0.94 }}
                 transition={{ duration: 0.14 }}
                 className="relative z-10 m-2 rounded-xl border border-black/15 bg-white/95 p-1.5 shadow-xl backdrop-blur-md sm:absolute sm:m-0 sm:w-52 sm:[bottom:var(--mb)] sm:[left:var(--ml)] sm:[right:var(--mr)] sm:[top:var(--mt)]"
-                style={menuPlacement(t.roi)}
+                style={menuPlacement(toSceneRoi(t.roi))}
               >
                 <div className="flex items-center justify-between border-b border-black/[0.06] px-2.5 py-1.5 text-xs font-semibold text-zinc-900">
                   <span>
@@ -462,6 +401,20 @@ export default function SimulationBoard() {
         </AnimatePresence>
       </div>
 
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 -mt-1 rounded-lg border border-black/[0.07] bg-[#F6F3EE] px-3 py-2 text-[11px] text-zinc-600">
+        <span className="font-semibold text-zinc-800">On the floor:</span>
+        <span><b className="text-zinc-800">Rug colour</b> = table status</span>
+        <span><span className="mr-1 inline-block h-2.5 w-2 rounded-[2px] bg-[#7F1D1D] align-middle" />menus = waiting to order</span>
+        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full border border-[#93C5FD] bg-[#DBEAFE] align-middle" />water = order in the kitchen</span>
+        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full border border-zinc-200 bg-[#E07A2E] align-middle" />plates = eating</span>
+        <span>dirty dishes = needs clearing</span>
+        <span>waiters carry a notepad, tray or bus tub</span>
+        {sim.aiMode ? (
+          <span className="text-teal-700"><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-[#0D9488] align-middle" />teal bell = AI alert sent to staff</span>
+        ) : (
+          <span className="text-zinc-500">No cameras: staff notice by eye</span>
+        )}
+      </div>
       <p className="text-[11px] leading-relaxed text-zinc-500">
         Timers show restaurant time. Running, the clock goes <b className="text-zinc-700">{speed}×</b> ({speedHint(speed)}); paused, it runs in real
         time. A table turns red (Urgent) when nothing has been served <b className="text-zinc-700">{formatMinutes(sla * 1000)}</b> after seating,

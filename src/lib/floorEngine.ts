@@ -219,7 +219,7 @@ class FloorEngine {
               ai: { ...this.simAI.stats },
               manual: { ...this.simManual.stats },
               history: [sampleOf(this.simAI, this.simManual)],
-              stages: (s.sim.aiMode ? this.simAI : this.simManual).stages(),
+              stages: (s.sim.aiMode ? this.simAI : this.simManual).stages(), scene: (s.sim.aiMode ? this.simAI : this.simManual).scene(),
             }
           : {}),
       },
@@ -332,7 +332,7 @@ class FloorEngine {
     setState({
       tables,
       kitchenBacklog: tables.filter((t) => t.status === "WAITING" || t.status === "URGENT").length,
-      sim: { ...s.sim, aiMode: ai, queueDepth: world.queue.length, stages: world.stages() },
+      sim: { ...s.sim, aiMode: ai, queueDepth: world.queue.length, stages: world.stages(), scene: world.scene() },
     });
   }
 
@@ -368,7 +368,7 @@ class FloorEngine {
       this.simAI.setAssumptions(s.settings.rush);
       this.simManual.setAssumptions(s.settings.rush);
       const shown = s.sim.aiMode ? this.simAI : this.simManual;
-      setState({ sim: { ...s.sim, ai: { ...this.simAI.stats }, manual: { ...this.simManual.stats }, stages: shown.stages() } });
+      setState({ sim: { ...s.sim, ai: { ...this.simAI.stats }, manual: { ...this.simManual.stats }, stages: shown.stages(), scene: shown.scene() } });
       return;
     }
 
@@ -507,7 +507,7 @@ class FloorEngine {
         manual: { ...this.simManual.stats },
         queueDepth: shown.queue.length,
         history,
-        stages: shown.stages(),
+        stages: shown.stages(), scene: shown.scene(),
       };
     }
     setState({
@@ -610,7 +610,7 @@ class FloorEngine {
       kpis,
       events: [...newEvents.reverse(), ...s.events].slice(0, 120),
       // Seating takes a party from the door: show it even while the rush is paused.
-      ...(world ? { sim: { ...s.sim, queueDepth: world.queue.length, stages: world.stages() } } : {}),
+      ...(world ? { sim: { ...s.sim, queueDepth: world.queue.length, stages: world.stages(), scene: world.scene() } } : {}),
     });
     if (event === "clean" || event === "serve") {
       useFloorStore.getState().pushDispatchAnimation(tableId, `${event === "clean" ? "Reset" : "Serve"} ${name}`, event === "clean" ? "clean" : "serve");

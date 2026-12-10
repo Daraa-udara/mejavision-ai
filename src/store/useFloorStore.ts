@@ -18,6 +18,7 @@ import type {
   Settings,
   SimSample,
   SimStage,
+  SimScene,
   SimStats,
   SourceMode,
   StaffDispatchTask,
@@ -48,6 +49,8 @@ export interface AppState {
     history: SimSample[];
     /** Service stage of each table in the world on screen. */
     stages: Record<string, SimStage>;
+    /** Waiters, cooks and door queue of the world on screen (floor plan). */
+    scene?: SimScene;
   };
   vision: VisionStats;
   kitchenBacklog: number;
@@ -543,6 +546,7 @@ export function startSync() {
             manual: { ...emptyStats(), ...(saved.sim?.manual ?? {}) },
             history: Array.isArray(saved.sim?.history) ? saved.sim.history : [],
             stages: saved.sim?.stages ?? {},
+            scene: saved.sim?.scene,
           },
           vision: cur.vision,
           staffTasks: Array.isArray(saved.staffTasks) ? saved.staffTasks : cur.staffTasks,

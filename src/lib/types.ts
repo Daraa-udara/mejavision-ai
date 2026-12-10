@@ -247,6 +247,16 @@ export type SimStage =
   | "clearing";
 
 /** One point of the A/B over-time chart (both worlds share the clock). */
+/** What the floor plan draws: who is doing what right now, in the world on screen. */
+export interface SimScene {
+  /** One entry per waiter on shift: the job in hand, or null when free. */
+  waiters: ({ kind: "order" | "deliver" | "clear"; table: string } | null)[];
+  /** One entry per cook: the table whose order is on the stove, or null. */
+  cooks: (string | null)[];
+  /** Party sizes waiting at the door, first in line first. */
+  door: number[];
+}
+
 export interface SimSample {
   /** Simulation seconds. */
   t: number;
