@@ -201,6 +201,27 @@ export class SimWorld {
     tb.voucher = false;
   }
 
+  /**
+   * Start from a floor that is already busy (the dashboard's opening scene)
+   * instead of an empty room, so the rush continues what is on screen rather
+   * than wiping it. `sinceMs` is how long ago the table entered its phase.
+   * Both worlds get the same start, so the A/B stays a fair comparison.
+   */
+  seed(floor: { id: string; phase: SimPhase; guests: number; sinceMs: number }[], queueParties: number[]) {
+    for (const f of floor) {
+      const tb = this.tables.find((x) => x.id === f.id);
+      if (!tb) continue;
+      tb.phase = f.phase;
+      tb.guests = f.phase === "empty" ? 0 : Math.max(1, Math.min(f.guests, tb.seats));
+      tb.seatedAt = this.t - f.sinceMs;
+      tb.dirtyAt = this.t - f.sinceMs;
+      tb.serveAt = tb.leaveAt = tb.cleanAt = Infinity;
+      tb.priority = "normal";
+      tb.voucher = false;
+    }
+    this.queue = queueParties.map((guests) => ({ guests, arrivedAt: this.t }));
+  }
+
   setRunning(on: boolean) {
     if (on === this.running) return;
     this.running = on;
@@ -269,8 +290,10 @@ export class SimWorld {
     const tb = this.tables.find((x) => x.id === id);
     if (!tb) return;
     if (kind === "seat" && tb.phase === "empty") {
-      const fromQueue = this.queue.shift();
-      this.seatParty(tb, fromQueue?.guests ?? 2 + Math.floor(this.service() * 3));
+      // The first party at the door that fits this table (never 3 guests at a 2-seat table).
+      const idx = this.queue.findIndex((p) => p.guests <= tb.seats);
+      const fromQueue = idx >= 0 ? this.queue.splice(idx, 1)[0] : undefined;
+      this.seatParty(tb, fromQueue?.guests ?? Math.min(tb.seats, 2 + Math.floor(this.service() * 3)));
     } else if (kind === "serve" && tb.phase === "seated") this.serve(tb);
     else if (kind === "leave" && tb.phase === "eating") this.leave(tb);
     else if (kind === "clean" && tb.phase === "dirty") this.clean(tb);

@@ -2,7 +2,7 @@
 // vision observations, and runs every table through the state machine at
 // 10 Hz. Synced directly with the shared Zustand store (`useFloorStore`).
 
-import { SimWorld, floorLayout } from "./simulation";
+import { SimWorld, emptyStats, floorLayout, type SimPhase, type SimTable } from "./simulation";
 import { applyManualEvent, createTable, defaultConfig, stepTable, type SMEvent, cameraConfig } from "./stateMachine";
 import {
   addLedger,
@@ -62,6 +62,12 @@ class FloorEngine {
   private lastQueueLost = 0;
   private lastQueueCount = 0;
   private seed = 20261208;
+  /**
+   * Dashboard clock minus simulation time. The worlds stand still while the
+   * rush is paused but the dashboard clock keeps running, so this is re-set on
+   * every start: the timers carry on instead of jumping back.
+   */
+  private simOffset = 0;
   private eventSeq = 0;
 
   get active() {
@@ -166,11 +172,20 @@ class FloorEngine {
     let tables: TableState[] = [];
     let clock = this.realClock();
 
+    let queueDepth = s.sim.queueDepth;
     if (mode === "sim") {
       this.simAI = this.newWorld(true);
       this.simManual = this.newWorld(false);
       clock = keepKpis ? s.clock : 0;
       tables = keepKpis && s.tables.length > 0 ? s.tables : buildShowcaseTables(s.settings.tableCount, 0);
+      if (!keepKpis) queueDepth = 4;
+      // The worlds start from the floor on screen (and its door queue), so
+      // starting the rush continues the scene instead of emptying it.
+      const floor = tables.map((t) => worldPhaseOf(t, clock));
+      const parties = Array.from({ length: queueDepth }, (_, i) => [2, 4, 3, 2, 5, 1][i % 6]);
+      this.simAI.seed(floor, parties);
+      this.simManual.seed(floor, parties);
+      this.simOffset = clock - this.simAI.t;
     } else {
       // Demo CCTV and the webcam are camera inputs: real time, no hidden simulation.
       tables = keepKpis && s.source === mode ? s.tables : [];
@@ -185,7 +200,9 @@ class FloorEngine {
       sim: {
         ...s.sim,
         running: false,
-        queueDepth: mode === "sim" && !keepKpis ? 4 : s.sim.queueDepth,
+        queueDepth,
+        // New worlds: the A/B comparison starts again too.
+        ...(mode === "sim" ? { ai: emptyStats(), manual: emptyStats() } : {}),
       },
     });
     if (!keepKpis) audit("system", "input_mode", `Switched input mode to ${mode.toUpperCase()}`);
@@ -266,6 +283,7 @@ class FloorEngine {
   // Simulation controls
   // -------------------------------------------------------------------------
   setSimRunning(on: boolean) {
+    if (on && this.simAI) this.simOffset = getState().clock - this.simAI.t;
     this.simAI?.setRunning(on);
     this.simManual?.setRunning(on);
     setState((s) => ({ sim: { ...s.sim, running: on } }));
@@ -273,7 +291,30 @@ class FloorEngine {
   }
 
   setSimAiMode(ai: boolean) {
-    setState((s) => ({ sim: { ...s.sim, aiMode: ai } }));
+    const s = getState();
+    if (s.sim.aiMode === ai) return;
+    const world = ai ? this.simAI : this.simManual;
+    if (s.source !== "sim" || !world) {
+      setState({ sim: { ...s.sim, aiMode: ai } });
+      return;
+    }
+    // Show the other world as it is right now. Its tables are put on screen
+    // directly: run through the state machine they would replay as a burst of
+    // fake arrivals, departures and walk-aways, and the session totals would
+    // pick up the other world's door-queue losses in one jump.
+    const clock = s.clock;
+    const obs = world.observe();
+    const tables = s.tables.map((t) => {
+      const w = world.tables.find((x) => x.id === t.id);
+      return w ? tableFromWorld(t, w, obs[t.id], clock, this.simOffset, s.settings.slaSeconds * 1000, s.settings.avgCheckIdr) : t;
+    });
+    this.lastQueueLost = world.stats.queueLostIdr;
+    this.lastQueueCount = world.stats.queueWalkaways;
+    setState({
+      tables,
+      kitchenBacklog: tables.filter((t) => t.status === "WAITING" || t.status === "URGENT").length,
+      sim: { ...s.sim, aiMode: ai, queueDepth: world.queue.length },
+    });
   }
 
   resetSim() {
@@ -358,7 +399,7 @@ class FloorEngine {
       this.simAI.step(dtReal * speed);
       this.simManual.step(dtReal * speed);
       const world = (s.sim.aiMode ? this.simAI : this.simManual)!;
-      clock = world.t;
+      clock = world.t + this.simOffset;
       obs = world.observe();
     } else {
       clock = this.realClock();
@@ -511,6 +552,12 @@ class FloorEngine {
       name = t.name;
       const r = applyManualEvent(t, event, s.clock, cfg);
       let nextTable = r.table;
+      // Simulator: the party on screen is the one the world actually seated.
+      const seatedParty = event === "seat" ? world?.tables.find((w) => w.id === t.id) : undefined;
+      if (seatedParty && seatedParty.phase === "seated" && nextTable.status === "WAITING") {
+        nextTable = { ...nextTable, guests: seatedParty.guests };
+        for (const e of r.events) if (e.kind === "SEATED") e.guests = seatedParty.guests;
+      }
       if (event === "serve" && nextTable.posBillIdr === 0) {
         const check = synthPosCheck(nextTable.guests, s.settings.avgCheckIdr, `${nextTable.id}-m`);
         nextTable = { ...nextTable, posItems: check.items, posBillIdr: check.total };
@@ -518,7 +565,13 @@ class FloorEngine {
       this.recordEvents(nextTable, r.events, s.clock, kpis, newEvents);
       return nextTable;
     });
-    setState({ tables, kpis, events: [...newEvents.reverse(), ...s.events].slice(0, 120) });
+    setState({
+      tables,
+      kpis,
+      events: [...newEvents.reverse(), ...s.events].slice(0, 120),
+      // Seating takes a party from the door: show it even while the rush is paused.
+      ...(world ? { sim: { ...s.sim, queueDepth: world.queue.length } } : {}),
+    });
     if (event === "clean" || event === "serve") {
       useFloorStore.getState().pushDispatchAnimation(tableId, `${event === "clean" ? "Reset" : "Serve"} ${name}`, event === "clean" ? "clean" : "serve");
     }
@@ -678,3 +731,83 @@ class FloorEngine {
 export const floorEngine = new FloorEngine();
 
 export { floorLayout };
+
+/** The simulation phase a dashboard table is in, and for how long (ms). */
+function worldPhaseOf(t: TableState, clock: number): { id: string; phase: SimPhase; guests: number; sinceMs: number } {
+  const since = (from: number | null) => Math.max(0, clock - (from ?? t.statusSince));
+  switch (t.status) {
+    case "WAITING":
+    case "URGENT":
+      return { id: t.id, phase: "seated", guests: t.guests, sinceMs: since(t.waitStart) };
+    case "DINING":
+      return { id: t.id, phase: "eating", guests: t.guests, sinceMs: since(t.diningStart) };
+    case "DIRTY":
+      return { id: t.id, phase: "dirty", guests: t.guests, sinceMs: since(t.dirtySince) };
+    default:
+      return { id: t.id, phase: "empty", guests: 0, sinceMs: 0 };
+  }
+}
+
+/**
+ * A dashboard table showing a simulation table as it is now, with evidence
+ * the state machine accepts as settled (no transition on the next tick).
+ * A table already showing the same phase and party is kept as it is.
+ */
+function tableFromWorld(
+  t: TableState,
+  w: SimTable,
+  obs: TableObservation | undefined,
+  clock: number,
+  offset: number,
+  slaMs: number,
+  avgCheckIdr: number,
+): TableState {
+  const same =
+    (w.phase === "empty" && t.status === "AVAILABLE") ||
+    (w.phase === "seated" && (t.status === "WAITING" || t.status === "URGENT") && t.guests === w.guests) ||
+    (w.phase === "eating" && t.status === "DINING" && t.guests === w.guests) ||
+    (w.phase === "dirty" && t.status === "DIRTY");
+  if (same) return t;
+
+  const blank = createTable(t.id, t.name, t.zone, t.roi, clock, t.seats);
+  const base: TableState = { ...blank, lastObs: obs ?? null, kitchenPriority: w.priority };
+  if (w.phase === "empty") return base;
+  if (w.phase === "seated") {
+    const waitStart = Math.min(clock, w.seatedAt + offset);
+    const urgent = clock - waitStart > slaMs;
+    return {
+      ...base,
+      status: urgent ? "URGENT" : "WAITING",
+      statusSince: urgent ? waitStart + slaMs : waitStart,
+      waitStart,
+      guests: w.guests,
+      personSince: waitStart,
+      personLastSeen: clock,
+    };
+  }
+  if (w.phase === "eating") {
+    const check = synthPosCheck(w.guests, avgCheckIdr, `${t.id}-${Math.round(clock)}`);
+    return {
+      ...base,
+      status: "DINING",
+      diningStart: clock,
+      guests: w.guests,
+      personSince: clock,
+      personLastSeen: clock,
+      tablewareSince: clock,
+      tablewareLastSeen: clock,
+      posItems: check.items,
+      posBillIdr: check.total,
+    };
+  }
+  const dirtySince = Math.min(clock, w.dirtyAt + offset);
+  return {
+    ...base,
+    status: "DIRTY",
+    statusSince: dirtySince,
+    dirtySince,
+    guests: w.guests,
+    tablewareSince: dirtySince,
+    tablewareLastSeen: clock,
+  };
+}

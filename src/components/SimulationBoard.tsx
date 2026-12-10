@@ -19,16 +19,21 @@ const ACTIONS: { ev: ManualEvent; label: string; from: TableState["status"][] }[
 ];
 
 function Compare({ ai, manual }: { ai: SimStats; manual: SimStats }) {
-  const sla = (s: SimStats) => (s.slaTotal ? Math.round((s.slaMet / s.slaTotal) * 100) : 0);
-  const dirty = (s: SimStats) => (s.dirtyCount ? s.dirtyIdleMs / s.dirtyCount : 0);
-  const rows: { k: string; a: string; m: string; good: boolean }[] = [
-    { k: "Revenue", a: formatIdrShort(ai.revenueIdr), m: formatIdrShort(manual.revenueIdr), good: ai.revenueIdr >= manual.revenueIdr },
-    { k: "Lost (walk-aways)", a: formatIdrShort(ai.lostRevenueIdr), m: formatIdrShort(manual.lostRevenueIdr), good: ai.lostRevenueIdr <= manual.lostRevenueIdr },
-    { k: "Walk-away parties", a: String(ai.walkaways), m: String(manual.walkaways), good: ai.walkaways <= manual.walkaways },
-    { k: "Table turns", a: String(ai.turns), m: String(manual.turns), good: ai.turns >= manual.turns },
-    { k: "SLA compliance", a: `${sla(ai)}%`, m: `${sla(manual)}%`, good: sla(ai) >= sla(manual) },
-    { k: "Avg dirty idle", a: formatClock(dirty(ai)), m: formatClock(dirty(manual)), good: dirty(ai) <= dirty(manual) },
-    { k: "Door queue now", a: String(ai.queueDepth), m: String(manual.queueDepth), good: ai.queueDepth <= manual.queueDepth },
+  // null = nothing measured yet (no party served / no table reset): shown as "–", never as 0%.
+  const sla = (s: SimStats) => (s.slaTotal ? Math.round((s.slaMet / s.slaTotal) * 100) : null);
+  const dirty = (s: SimStats) => (s.dirtyCount ? s.dirtyIdleMs / s.dirtyCount : null);
+  /** Which side is better: 1 = AI, -1 = manual, 0 = tie or not measured on both sides. */
+  const cmp = (a: number | null, m: number | null, higherIsBetter: boolean) =>
+    a === null || m === null || a === m ? 0 : (a > m) === higherIsBetter ? 1 : -1;
+  const slaA = sla(ai), slaM = sla(manual), dA = dirty(ai), dM = dirty(manual);
+  const rows: { k: string; a: string; m: string; win: number }[] = [
+    { k: "Revenue", a: formatIdrShort(ai.revenueIdr), m: formatIdrShort(manual.revenueIdr), win: cmp(ai.revenueIdr, manual.revenueIdr, true) },
+    { k: "Lost (walk-aways)", a: formatIdrShort(ai.lostRevenueIdr), m: formatIdrShort(manual.lostRevenueIdr), win: cmp(ai.lostRevenueIdr, manual.lostRevenueIdr, false) },
+    { k: "Walk-away parties", a: String(ai.walkaways), m: String(manual.walkaways), win: cmp(ai.walkaways, manual.walkaways, false) },
+    { k: "Table turns", a: String(ai.turns), m: String(manual.turns), win: cmp(ai.turns, manual.turns, true) },
+    { k: "SLA compliance", a: slaA === null ? "–" : `${slaA}%`, m: slaM === null ? "–" : `${slaM}%`, win: cmp(slaA, slaM, true) },
+    { k: "Avg dirty idle", a: dA === null ? "–" : formatClock(dA), m: dM === null ? "–" : formatClock(dM), win: cmp(dA, dM, false) },
+    { k: "Door queue now", a: String(ai.queueDepth), m: String(manual.queueDepth), win: cmp(ai.queueDepth, manual.queueDepth, false) },
   ];
   const delta = ai.revenueIdr - manual.revenueIdr + (manual.lostRevenueIdr - ai.lostRevenueIdr);
 
@@ -53,14 +58,31 @@ function Compare({ ai, manual }: { ai: SimStats; manual: SimStats }) {
           {rows.map((r) => (
             <tr key={r.k} className="border-t border-black/[0.06]">
               <td className="py-1.5 font-sans text-zinc-700">{r.k}</td>
-              <td className={`py-1.5 text-right ${r.good ? "font-bold text-emerald-700" : "text-zinc-800"}`}>{r.a}</td>
-              <td className={`py-1.5 text-right ${r.good ? "text-red-700" : "text-zinc-800"}`}>{r.m}</td>
+              <td className={`py-1.5 text-right ${r.win > 0 ? "font-bold text-emerald-700" : "text-zinc-800"}`}>{r.a}</td>
+              <td className={`py-1.5 text-right ${r.win > 0 ? "text-red-700" : r.win < 0 ? "font-bold text-zinc-900" : "text-zinc-800"}`}>{r.m}</td>
             </tr>
           ))}
         </tbody>
       </table>
     </div>
   );
+}
+
+/**
+ * Where the table menu floats (from the sm breakpoint up): beside the table,
+ * on whichever side has room, never past the board's edges. On phones the
+ * menu sits under the floor plan instead, where nothing can cut it off.
+ */
+function menuPlacement(roi: { x: number; y: number; w: number; h: number }): React.CSSProperties {
+  // CSS variables, read only by the sm: classes, so the phone layout keeps no offsets.
+  const pct = (v: number) => `${v.toFixed(1)}%`;
+  const right = roi.x + roi.w / 2 > 0.5;
+  const vars: Record<string, string> = right
+    ? { "--mr": pct(Math.max(2, (1 - roi.x) * 100)) }
+    : { "--ml": pct(Math.min(70, (roi.x + roi.w) * 100)) };
+  if (roi.y > 0.5) vars["--mb"] = pct(Math.max(2, (1 - roi.y - roi.h) * 100));
+  else vars["--mt"] = pct(Math.max(2, roi.y * 100));
+  return vars as React.CSSProperties;
 }
 
 export default function SimulationBoard() {
@@ -245,13 +267,18 @@ export default function SimulationBoard() {
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.94 }}
                 transition={{ duration: 0.14 }}
-                className="absolute z-10 w-52 rounded-xl border border-black/15 bg-white/95 p-1.5 shadow-xl backdrop-blur-md"
-                style={{ left: `${Math.min(74, (t.roi.x + t.roi.w) * 100)}%`, top: `${t.roi.y * 100}%` }}
+                className="relative z-10 m-2 rounded-xl border border-black/15 bg-white/95 p-1.5 shadow-xl backdrop-blur-md sm:absolute sm:m-0 sm:w-52 sm:[bottom:var(--mb)] sm:[left:var(--ml)] sm:[right:var(--mr)] sm:[top:var(--mt)]"
+                style={menuPlacement(t.roi)}
               >
-                <div className="border-b border-black/[0.06] px-2.5 py-1.5 text-xs font-semibold text-zinc-900">
-                  {t.name} · <span style={{ color: meta.hex }}>{meta.label}</span>
+                <div className="flex items-center justify-between border-b border-black/[0.06] px-2.5 py-1.5 text-xs font-semibold text-zinc-900">
+                  <span>
+                    {t.name} · <span style={{ color: meta.hex }}>{meta.label}</span>
+                  </span>
+                  <button onClick={() => setMenu(null)} aria-label="Close menu" className="rounded px-1 text-zinc-400 hover:text-zinc-900">
+                    ✕
+                  </button>
                 </div>
-                <div className="mt-1 space-y-0.5">
+                <div className="mt-1 grid grid-cols-2 gap-0.5 sm:block sm:space-y-0.5">
                   {ACTIONS.map((a) => (
                     <button
                       key={a.ev}

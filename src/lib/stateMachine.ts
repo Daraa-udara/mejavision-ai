@@ -271,7 +271,7 @@ export function applyManualEvent(
   switch (kind) {
     case "seat": {
       if (t.status !== "AVAILABLE") break;
-      const guests = t.guests || 2 + Math.floor(Math.random() * 3);
+      const guests = Math.min(Math.max(1, t.seats), t.guests || 2 + Math.floor(Math.random() * 3));
       t = {
         ...enter(t, "WAITING", now),
         waitStart: now,
