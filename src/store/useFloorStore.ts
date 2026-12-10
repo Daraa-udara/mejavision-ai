@@ -3,7 +3,8 @@
 // Cross-tab sync via BroadcastChannel + localStorage persistence stays 100% in-browser.
 
 import { create } from "zustand";
-import { floorLayout, emptyStats } from "@/lib/simulation";
+import { floorLayout, emptyStats, RUSH_PRESETS } from "@/lib/simulation";
+import { DEFAULT_SIM_SPEED, LIMITS, MINUTE, isSimSpeed } from "@/lib/timing";
 import { createTable } from "@/lib/stateMachine";
 import { tableOpportunityCostIdr, isTableLowYield } from "@/lib/status";
 import { formatIdr } from "@/lib/economics";
@@ -15,6 +16,8 @@ import type {
   LedgerEntry,
   PosItem,
   Settings,
+  SimSample,
+  SimStage,
   SimStats,
   SourceMode,
   StaffDispatchTask,
@@ -41,6 +44,10 @@ export interface AppState {
     ai: SimStats;
     manual: SimStats;
     queueDepth: number;
+    /** A/B over time, one point every few simulated seconds. */
+    history: SimSample[];
+    /** Service stage of each table in the world on screen. */
+    stages: Record<string, SimStage>;
   };
   vision: VisionStats;
   kitchenBacklog: number;
@@ -77,15 +84,17 @@ export interface FloorStoreActions {
 export type FloorStore = AppState & FloorStoreActions;
 
 export const DEFAULT_SETTINGS: Settings = {
-  slaSeconds: 15,
+  // Restaurant time (lib/timing.ts): first food or drink within 12 minutes.
+  slaSeconds: LIMITS.slaMinutes * 60,
   avgCheckIdr: 85_000,
   tableCount: 8,
-  demoSpeed: 3,
-  dwellSeconds: 1.5,
-  graceSeconds: 5,
+  demoSpeed: DEFAULT_SIM_SPEED,
+  dwellSeconds: 3,
+  graceSeconds: 10,
   minSpendIdr: 50_000,
-  maxDwellMins: 120,
+  maxDwellMins: LIMITS.maxDwellMinutes,
   cashflowTimeScale: 60,
+  rush: { ...RUSH_PRESETS.lunch },
 };
 
 export const INITIAL_STAFF: StaffMember[] = [
@@ -119,13 +128,14 @@ export function buildShowcaseTables(n: number, clock: number): TableState[] {
   const base = layoutTables(n, clock);
   return base.map((t, idx) => {
     if (idx === 0) {
-      // Meja 1: URGENT SLA alert (3 guests waiting past 15s SLA)
+      // Meja 1: URGENT SLA alert (3 guests waiting past the 12-min SLA)
       return {
         ...t,
         status: "URGENT",
-        statusSince: clock - 22_000,
-        waitStart: clock - 22_000,
-        personSince: clock - 24_000,
+        // Seated 14 min ago, nothing served: past the 12-min SLA for 2 min.
+        statusSince: clock - 2 * MINUTE,
+        waitStart: clock - 14 * MINUTE,
+        personSince: clock - 14.5 * MINUTE,
         personLastSeen: clock,
         guests: 3,
         lastObs: {
@@ -143,16 +153,17 @@ export function buildShowcaseTables(n: number, clock: number): TableState[] {
       return {
         ...t,
         status: "DINING",
-        statusSince: clock - 5_000,
-        diningStart: clock - 5_000,
-        personSince: clock - 15_000,
+        // Served 2 h 22 min ago, still on one iced coffee.
+        statusSince: clock - 142 * MINUTE,
+        diningStart: clock - 142 * MINUTE,
+        personSince: clock - 150 * MINUTE,
         personLastSeen: clock,
-        tablewareSince: clock - 10_000,
+        tablewareSince: clock - 142 * MINUTE,
         tablewareLastSeen: clock,
         guests: 2,
         posItems: items,
         posBillIdr: 28_000,
-        baseDwellMins: 142,
+        baseDwellMins: 0,
         lastObs: {
           personPresent: true,
           personCount: 2,
@@ -172,16 +183,16 @@ export function buildShowcaseTables(n: number, clock: number): TableState[] {
       return {
         ...t,
         status: "DINING",
-        statusSince: clock - 8_000,
-        diningStart: clock - 8_000,
-        personSince: clock - 12_000,
+        statusSince: clock - 38 * MINUTE,
+        diningStart: clock - 38 * MINUTE,
+        personSince: clock - 47 * MINUTE,
         personLastSeen: clock,
-        tablewareSince: clock - 9_000,
+        tablewareSince: clock - 38 * MINUTE,
         tablewareLastSeen: clock,
         guests: 4,
         posItems: items,
         posBillIdr: 340_000,
-        baseDwellMins: 38,
+        baseDwellMins: 0,
         lastObs: {
           personPresent: true,
           personCount: 4,
@@ -192,13 +203,13 @@ export function buildShowcaseTables(n: number, clock: number): TableState[] {
       };
     }
     if (idx === 4) {
-      // Meja 5: DIRTY table needing busser reset
+      // Meja 5: DIRTY for 7 min, past the 5-min reset target
       return {
         ...t,
         status: "DIRTY",
-        statusSince: clock - 46_000,
-        dirtySince: clock - 46_000,
-        tablewareSince: clock - 50_000,
+        statusSince: clock - 7 * MINUTE,
+        dirtySince: clock - 7 * MINUTE,
+        tablewareSince: clock - 60 * MINUTE,
         tablewareLastSeen: clock,
         guests: 0,
         lastObs: {
@@ -215,9 +226,10 @@ export function buildShowcaseTables(n: number, clock: number): TableState[] {
       return {
         ...t,
         status: "WAITING",
-        statusSince: clock - 9_000,
-        waitStart: clock - 9_000,
-        personSince: clock - 11_000,
+        // Seated 9 min ago: 3 min left on the 12-min SLA.
+        statusSince: clock - 9 * MINUTE,
+        waitStart: clock - 9 * MINUTE,
+        personSince: clock - 9.5 * MINUTE,
         personLastSeen: clock,
         guests: 2,
         lastObs: {
@@ -238,16 +250,16 @@ export function buildShowcaseTables(n: number, clock: number): TableState[] {
       return {
         ...t,
         status: "DINING",
-        statusSince: clock - 4_000,
-        diningStart: clock - 4_000,
-        personSince: clock - 10_000,
+        statusSince: clock - 26 * MINUTE,
+        diningStart: clock - 26 * MINUTE,
+        personSince: clock - 35 * MINUTE,
         personLastSeen: clock,
-        tablewareSince: clock - 6_000,
+        tablewareSince: clock - 26 * MINUTE,
         tablewareLastSeen: clock,
         guests: 3,
         posItems: items,
         posBillIdr: 261_000,
-        baseDwellMins: 26,
+        baseDwellMins: 0,
         lastObs: {
           personPresent: true,
           personCount: 3,
@@ -334,8 +346,8 @@ function initialStateData(): AppState {
       slaTotal: 14,
       walkaways: 1,
       turns: 14,
-      waitMsTotal: 148_000,
-      dirtyIdleMsTotal: 88_000,
+      waitMsTotal: 14 * 8.5 * MINUTE,
+      dirtyIdleMsTotal: 11 * 4 * MINUTE,
       dirtyCleanCount: 11,
     },
     sim: {
@@ -344,6 +356,8 @@ function initialStateData(): AppState {
       ai: emptyStats(),
       manual: emptyStats(),
       queueDepth: 4,
+      history: [],
+      stages: {},
     },
     vision: {
       modelStatus: "idle",
@@ -375,6 +389,8 @@ export type SyncCommand =
 
 type SyncMessage =
   | { type: "snapshot"; from: string; claim: number; state: AppState }
+  /** A tab just opened: the tab running the engine answers with a snapshot at once. */
+  | { type: "hello"; from: string }
   | { type: "command"; from: string; cmd: SyncCommand };
 
 let channel: BroadcastChannel | null = null;
@@ -475,6 +491,24 @@ export function sendCommand(cmd: SyncCommand) {
 }
 
 let syncStarted = false;
+/**
+ * Settings saved by an older version. Those ran on a compressed clock (a
+ * 15-second SLA, 1x/3x/10x speeds, a separate dwell time-scale): their time
+ * limits are replaced by the restaurant-time defaults; everything else is kept.
+ */
+function isLegacyTimeline(saved: Partial<Settings>): boolean {
+  return !saved.slaSeconds || saved.slaSeconds < 60 || !isSimSpeed(saved.demoSpeed);
+}
+
+function migrateSettings(saved: Partial<Settings>): Settings {
+  const out: Settings = { ...DEFAULT_SETTINGS, ...saved };
+  if (!saved.slaSeconds || saved.slaSeconds < 60) out.slaSeconds = DEFAULT_SETTINGS.slaSeconds;
+  if (!isSimSpeed(saved.demoSpeed)) out.demoSpeed = DEFAULT_SIM_SPEED;
+  const rush = saved.rush as Partial<Settings["rush"]> | undefined;
+  out.rush = rush && typeof rush.cookMinutes === "number" ? { ...DEFAULT_SETTINGS.rush, ...rush } : { ...DEFAULT_SETTINGS.rush };
+  return out;
+}
+
 export function startSync() {
   if (syncStarted || typeof window === "undefined") return;
   syncStarted = true;
@@ -482,13 +516,34 @@ export function startSync() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const saved = JSON.parse(raw) as Partial<AppState>;
-      if (saved && Array.isArray(saved.tables) && saved.settings) {
+      if (saved?.settings && isLegacyTimeline(saved.settings)) {
+        // Saved by the old compressed-clock version (15 s SLA): its floor,
+        // timers and A/B history are on another time scale. Keep the
+        // manager's settings (upgraded) and start the floor fresh.
+        const settings = migrateSettings(saved.settings);
+        useFloorStore.setState((cur) => ({
+          ...initialStateData(),
+          settings,
+          tables: buildShowcaseTables(settings.tableCount, 0),
+          audit: Array.isArray(saved.audit) && saved.audit.length ? saved.audit : cur.audit,
+          rev: cur.rev + 1,
+        }));
+      } else if (saved && Array.isArray(saved.tables) && saved.settings) {
         const cur = useFloorStore.getState();
         useFloorStore.setState({
           ...saved,
           // Older saves may hold a removed input mode (e.g. "upload"): fall back to the simulator.
           source: saved.source === "demo" || saved.source === "webcam" || saved.source === "sim" ? saved.source : "sim",
-          settings: { ...DEFAULT_SETTINGS, ...saved.settings },
+          settings: migrateSettings(saved.settings),
+          // Saves from older versions lack newer simulator fields.
+          sim: {
+            ...cur.sim,
+            ...(saved.sim ?? {}),
+            ai: { ...emptyStats(), ...(saved.sim?.ai ?? {}) },
+            manual: { ...emptyStats(), ...(saved.sim?.manual ?? {}) },
+            history: Array.isArray(saved.sim?.history) ? saved.sim.history : [],
+            stages: saved.sim?.stages ?? {},
+          },
           vision: cur.vision,
           staffTasks: Array.isArray(saved.staffTasks) ? saved.staffTasks : cur.staffTasks,
           activeDispatches: [],
@@ -504,6 +559,13 @@ export function startSync() {
     channel.onmessage = (ev: MessageEvent<SyncMessage>) => {
       const msg = ev.data;
       if (!msg || msg.from === TAB_ID) return;
+      if (msg.type === "hello") {
+        // Without this answer a paused floor (which sends nothing while idle)
+        // looked like "no engine anywhere": the new tab started its own and
+        // the dashboard stopped, silently dropping its manager's clicks.
+        if (isEngineTab()) scheduleBroadcast();
+        return;
+      }
       if (msg.type === "snapshot") {
         lastRemoteSnapshot = Date.now();
         if (isEngineTab() && msg.claim > engineClaim) onYield?.();
@@ -518,6 +580,11 @@ export function startSync() {
         }
       }
     };
+    try {
+      channel.postMessage({ type: "hello", from: TAB_ID } satisfies SyncMessage);
+    } catch {
+      /* non-fatal */
+    }
   }
 }
 

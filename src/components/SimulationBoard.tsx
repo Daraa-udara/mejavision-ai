@@ -2,14 +2,20 @@
 
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Hand, Pause, Play, RotateCcw, Sparkles, TrendingUp } from "lucide-react";
+import { ChefHat, Hand, Pause, Play, RotateCcw, SlidersHorizontal, Sparkles, TrendingUp, Users } from "lucide-react";
 import { floorEngine } from "@/lib/floorEngine";
 import { updateSettings } from "@/lib/store";
-import { useFloorStore } from "@/store/useFloorStore";
+import { useFloorStore, sendCommand } from "@/store/useFloorStore";
 import { getDisplayStatus, getStatusMeta } from "@/lib/status";
 import { activeTimerMs } from "@/lib/stateMachine";
 import { formatClock, formatIdrShort } from "@/lib/economics";
-import type { ManualEvent, SimStats, TableState } from "@/lib/types";
+import type { ManualEvent, RushAssumptions, RushPreset, SimStage, SimStats, TableState } from "@/lib/types";
+import { RUSH_MS, RUSH_PRESETS, RUSH_PRESET_LABEL, RUSH_START_MINUTES, rushPhaseLabel } from "@/lib/simulation";
+import { LIMITS, MINUTE, SIM_SPEEDS, formatMinutes, isResetOverdue, speedHint, tableWalkawayMs } from "@/lib/timing";
+
+/** "12:14" from minutes after midnight. */
+const timeOfDay = (mins: number) => `${String(Math.floor(mins / 60) % 24).padStart(2, "0")}:${String(Math.floor(mins % 60)).padStart(2, "0")}`;
+import RushChart from "./RushChart";
 
 const ACTIONS: { ev: ManualEvent; label: string; from: TableState["status"][] }[] = [
   { ev: "seat", label: "Seat Guests", from: ["AVAILABLE"] },
@@ -68,6 +74,150 @@ function Compare({ ai, manual }: { ai: SimStats; manual: SimStats }) {
   );
 }
 
+/** Plain words for a table's service stage, shown on the floor plan. */
+const STAGE_TEXT: Record<SimStage, string> = {
+  empty: "",
+  needs_waiter: "needs a waiter",
+  ordering: "taking order",
+  in_kitchen: "in the kitchen",
+  food_ready: "food at the pass",
+  serving: "serving",
+  eating: "",
+  needs_clearing: "needs clearing",
+  clearing: "clearing",
+};
+
+const SLIDERS: { key: Exclude<keyof RushAssumptions, "preset">; label: string; min: number; max: number; step: number; unit: string; hint: string }[] = [
+  { key: "waiters", label: "Waiters on the floor", min: 1, max: 6, step: 1, unit: "", hint: "Take orders, run food, clear tables. One job at a time." },
+  { key: "cooks", label: "Orders cooked at once", min: 1, max: 5, step: 1, unit: "", hint: "More orders than this wait in line in the kitchen." },
+  { key: "cookMinutes", label: "Kitchen time to first item", min: 2, max: 15, step: 0.5, unit: " min", hint: "Order placed until the first drink or plate is ready. Bigger parties take a little longer." },
+  { key: "manualNoticeMinutes", label: "Notice time without AI", min: 0.5, max: 10, step: 0.5, unit: " min", hint: "Average time before a busy waiter spots that a table needs something." },
+  { key: "aiNoticeSeconds", label: "Alert time with AI", min: 10, max: 180, step: 10, unit: " s", hint: "From the camera seeing it to the alert on the waiter's phone." },
+  { key: "doorPatienceMinutes", label: "Patience at the door", min: 5, max: 40, step: 1, unit: " min", hint: "How long a party waits for a table before going elsewhere." },
+];
+
+/**
+ * The scenario both worlds run: a preset (which also sets the arrival curve)
+ * and the assumptions behind the A/B, all adjustable live.
+ */
+function ScenarioPanel() {
+  const rush = useFloorStore((s) => s.settings.rush);
+  const [open, setOpen] = useState(false);
+  const set = (patch: Partial<RushAssumptions>) => updateSettings({ rush: { ...rush, ...patch } });
+  const preset = RUSH_PRESETS[rush.preset];
+  const edited = SLIDERS.some((f) => rush[f.key] !== preset[f.key]);
+
+  return (
+    <div className="panel-subtle p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Scenario</span>
+        <div className="flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-white p-0.5">
+          {(Object.keys(RUSH_PRESETS) as RushPreset[]).map((k) => (
+            <button
+              key={k}
+              onClick={() => updateSettings({ rush: { ...RUSH_PRESETS[k] } })}
+              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                rush.preset === k ? "bg-[#18181B] text-white" : "text-zinc-600 hover:text-zinc-950"
+              }`}
+            >
+              {RUSH_PRESET_LABEL[k]}
+              {rush.preset === k && edited ? " · edited" : ""}
+            </button>
+          ))}
+        </div>
+        <button
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className={`ml-auto inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold transition-colors ${
+            open ? "border-[#18181B] bg-[#18181B] text-white" : "border-black/10 bg-white text-zinc-700 hover:text-zinc-950"
+          }`}
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          Assumptions
+        </button>
+      </div>
+      <p className="mt-2 text-[11.5px] leading-relaxed text-zinc-600">
+        Both worlds get the same guests, staff and kitchen. The only differences: with AI, a waiter is alerted in{" "}
+        <b className="text-zinc-900">{rush.aiNoticeSeconds} s</b> and does the most urgent job first; without AI, waiters notice in about{" "}
+        <b className="text-zinc-900">{rush.manualNoticeMinutes} min</b> and work first come, first served.
+      </p>
+      {open && (
+        <div className="mt-3 grid gap-x-5 gap-y-3 sm:grid-cols-2">
+          {SLIDERS.map((f) => (
+            <label key={f.key} className="block">
+              <div className="flex items-baseline justify-between text-xs">
+                <span className="font-semibold text-zinc-800">{f.label}</span>
+                <span className="font-mono font-semibold text-zinc-900">
+                  {rush[f.key]}
+                  {f.unit}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={f.min}
+                max={f.max}
+                step={f.step}
+                value={rush[f.key]}
+                onChange={(e) => set({ [f.key]: Number(e.target.value) })}
+                className="mt-1 w-full accent-[#18181B]"
+                aria-describedby={`hint-${f.key}`}
+              />
+              <div id={`hint-${f.key}`} className="text-[10.5px] leading-snug text-zinc-500">
+                {f.hint}
+              </div>
+            </label>
+          ))}
+          <div className="sm:col-span-2">
+            <button
+              onClick={() => updateSettings({ rush: { ...preset } })}
+              disabled={!edited}
+              className="text-[11px] font-semibold text-zinc-600 underline-offset-2 hover:text-zinc-950 hover:underline disabled:text-zinc-300 disabled:no-underline"
+            >
+              Back to the {RUSH_PRESET_LABEL[rush.preset]} defaults
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Where the rush is, and where the bottleneck is, in the world on screen. */
+function RushStatus({ stats, preset }: { stats: SimStats; preset: RushPreset }) {
+  const pct = Math.round(stats.rushProgress * 100);
+  const phase = rushPhaseLabel(preset, stats.rushProgress);
+  const staffFull = stats.staffTotal > 0 && stats.staffBusy >= stats.staffTotal;
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+      <div className="flex min-w-[220px] flex-1 items-center gap-2">
+        <span className="font-semibold text-zinc-900">{phase}</span>
+        <div
+          className="h-1.5 flex-1 overflow-hidden rounded-full bg-black/[0.07]"
+          role="progressbar"
+          aria-valuenow={pct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label="Rush progress"
+        >
+          <div className="h-full rounded-full bg-[#18181B] transition-[width] duration-500" style={{ width: `${pct}%` }} />
+        </div>
+        <span className="font-mono text-zinc-500">
+          {timeOfDay(RUSH_START_MINUTES[preset] + Math.min(stats.simMs, RUSH_MS) / MINUTE)} · {formatClock(Math.min(stats.simMs, RUSH_MS))} of {formatClock(RUSH_MS)}
+        </span>
+      </div>
+      <span className="inline-flex items-center gap-1.5 text-zinc-700">
+        <ChefHat className="h-3.5 w-3.5 text-zinc-500" />
+        Kitchen: <b className="font-mono text-zinc-900">{stats.kitchenOrders}</b> order{stats.kitchenOrders === 1 ? "" : "s"}
+      </span>
+      <span className={`inline-flex items-center gap-1.5 ${staffFull ? "text-red-700" : "text-zinc-700"}`}>
+        <Users className="h-3.5 w-3.5" />
+        Waiters busy: <b className="font-mono">{stats.staffBusy}/{stats.staffTotal}</b>
+        {staffFull && <span className="font-semibold">· all busy</span>}
+      </span>
+    </div>
+  );
+}
+
 /**
  * Where the table menu floats (from the sm breakpoint up): beside the table,
  * on whichever side has room, never past the board's edges. On phones the
@@ -93,6 +243,7 @@ export default function SimulationBoard() {
   const speed = settings.demoSpeed;
   const sla = settings.slaSeconds;
   const [menu, setMenu] = useState<string | null>(null);
+  const shown = sim.aiMode ? sim.ai : sim.manual;
 
   const VB_W = 1000,
     VB_H = 560;
@@ -109,12 +260,13 @@ export default function SimulationBoard() {
         </button>
 
         <div className="flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5">
-          {([1, 3, 10] as const).map((v) => {
+          {SIM_SPEEDS.map((v) => {
             const active = speed === v;
             return (
               <button
                 key={v}
                 onClick={() => updateSettings({ demoSpeed: v })}
+                title={speedHint(v)}
                 className={`relative rounded-lg px-2.5 py-1 font-mono text-xs font-semibold transition-colors ${
                   active ? "text-white" : "text-zinc-600 hover:text-zinc-950"
                 }`}
@@ -173,6 +325,9 @@ export default function SimulationBoard() {
         </div>
       </div>
 
+      <ScenarioPanel />
+      <RushStatus stats={shown} preset={settings.rush.preset} />
+
       {/* Architectural Alabaster 2D Floor Plan */}
       <div className="relative overflow-hidden rounded-xl border border-black/[0.09] bg-[#EFECE6]">
         <svg viewBox={`0 0 ${VB_W} ${VB_H}`} className="block h-auto w-full select-none" role="img" aria-label="Restaurant floor plan">
@@ -201,6 +356,9 @@ export default function SimulationBoard() {
               w = t.roi.w * VB_W,
               h = t.roi.h * VB_H;
             const ms = activeTimerMs(t, clock);
+            const overdue = isResetOverdue(t, clock);
+            const stage = sim.stages?.[t.id];
+            const stageText = overdue && stage !== "clearing" ? "reset overdue" : stage ? STAGE_TEXT[stage] : "";
             const guests = t.status === "WAITING" || t.status === "URGENT" || t.status === "DINING" ? t.guests : 0;
             return (
               <g key={t.id} className="cursor-pointer" onClick={() => setMenu(menu === t.id ? null : t.id)}>
@@ -233,15 +391,20 @@ export default function SimulationBoard() {
                 </rect>
                 {(t.status === "DINING" || t.status === "DIRTY") && (
                   <circle
-                    cx={x + w / 2}
-                    cy={y + h / 2}
-                    r={Math.min(w, h) * 0.2}
+                    cx={x + w - 26}
+                    cy={y + h / 2 + 4}
+                    r={Math.min(w, h) * 0.15}
                     fill={t.status === "DIRTY" ? "#D97706" : "#E5E7EB"}
                     opacity={0.45}
                   />
                 )}
                 <text x={x + 12} y={y + 22} fill="#18181B" fontSize="14" fontWeight={700}>{t.name}</text>
-                <text x={x + 12} y={y + h - 10} fill={m.hex} fontSize="15" fontWeight={700} fontFamily="ui-monospace, monospace">
+                {stageText && (
+                  <text x={x + 12} y={y + 41} fill={overdue ? "#B91C1C" : "#52525B"} fontSize="11.5" fontWeight={overdue ? 700 : 500}>
+                    {stageText}
+                  </text>
+                )}
+                <text x={x + 12} y={y + h - 10} fill={overdue ? "#B91C1C" : m.hex} fontSize="15" fontWeight={700} fontFamily="ui-monospace, monospace">
                   {formatClock(ms)}
                 </text>
                 <text x={x + w - 12} y={y + 22} fill={m.hex} fontSize="10" fontWeight={700} textAnchor="end">
@@ -284,7 +447,7 @@ export default function SimulationBoard() {
                       key={a.ev}
                       disabled={!a.from.includes(t.status)}
                       onClick={() => {
-                        floorEngine.tableEvent(t.id, a.ev, "manager");
+                        sendCommand({ kind: "table", tableId: t.id, event: a.ev, actor: "manager" });
                         setMenu(null);
                       }}
                       className="block w-full rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-zinc-800 transition-colors hover:bg-black/[0.06] disabled:text-zinc-300 disabled:hover:bg-transparent"
@@ -300,8 +463,14 @@ export default function SimulationBoard() {
       </div>
 
       <p className="text-[11px] leading-relaxed text-zinc-500">
-        Click any table for manual events. Rush hour runs two worlds from the same seed: the displayed one and a shadow world with {sim.aiMode ? "manual" : "AI-assisted"} staff reactions (walk-aways start at 2× the {sla}s SLA).
+        Timers show restaurant time. Running, the clock goes <b className="text-zinc-700">{speed}×</b> ({speedHint(speed)}); paused, it runs in real
+        time. A table turns red (Urgent) when nothing has been served <b className="text-zinc-700">{formatMinutes(sla * 1000)}</b> after seating,
+        and the guests give up after <b className="text-zinc-700">{formatMinutes(tableWalkawayMs(sla * 1000))}</b>. A dirty table should be reset
+        within <b className="text-zinc-700">{LIMITS.resetTargetMinutes} min</b>. Click any table for manual events; the{" "}
+        {sim.aiMode ? "manual" : "AI-assisted"} world runs alongside, unseen, for the comparison below.
       </p>
+
+      <RushChart />
 
       <Compare ai={sim.ai} manual={sim.manual} />
     </div>

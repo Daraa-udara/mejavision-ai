@@ -2,7 +2,7 @@
 
 import { memo } from "react";
 import { AlertTriangle, ChefHat, Ticket, Users, Utensils } from "lucide-react";
-import { useFloorStore } from "@/store/useFloorStore";
+import { useFloorStore, sendCommand } from "@/store/useFloorStore";
 import {
   LOW_YIELD_META,
   STATUS_META,
@@ -11,8 +11,8 @@ import {
   tableDwellMinutes,
 } from "@/lib/status";
 import { activeTimerMs } from "@/lib/stateMachine";
+import { LIMITS, formatMinutes, isResetOverdue } from "@/lib/timing";
 import { formatClock, formatIdrShort } from "@/lib/economics";
-import { floorEngine } from "@/lib/floorEngine";
 import type { ManualEvent, Settings, TableState } from "@/lib/types";
 
 const NEXT: Partial<Record<TableState["status"], { ev: ManualEvent; label: string }>> = {
@@ -44,6 +44,7 @@ const TableCard = memo(function TableCard({
   const isUrgent = disp === "URGENT";
   const isLowYield = disp === "LOW_YIELD";
   const dwellMins = tableDwellMinutes(t, clock, settings);
+  const overdue = isResetOverdue(t, clock);
 
   return (
     <div
@@ -55,8 +56,8 @@ const TableCard = memo(function TableCard({
             : "border-black/[0.08] bg-white"
       }`}
     >
-      <div className="flex items-center justify-between gap-1.5">
-        <div className="font-display text-sm font-bold text-zinc-900">{t.name}</div>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="whitespace-nowrap font-display text-sm font-bold text-zinc-900">{t.name}</div>
         <span
           className={`chip border ${
             isUrgent
@@ -83,9 +84,18 @@ const TableCard = memo(function TableCard({
           <div className="font-mono text-xl font-bold tabular-nums tracking-tight" style={{ color: m.hex }}>
             {isLowYield ? `${dwellMins}m` : formatClock(ms)}
           </div>
+          {waiting && (
+            <div className="font-mono text-[10px] font-semibold text-zinc-600">
+              SLA {formatMinutes(slaMs)}
+            </div>
+          )}
+          {overdue && (
+            <div className="text-[10px] font-bold text-red-700">Reset overdue ({">"}{LIMITS.resetTargetMinutes} min)</div>
+          )}
           {t.posBillIdr > 0 && (
             <div className="font-mono text-[10px] font-semibold text-zinc-600">
-              POS {formatIdrShort(t.posBillIdr)}
+              POS {t.posEstimated && <span title="No till connected: guests × average check">est. </span>}
+              {formatIdrShort(t.posBillIdr)}
             </div>
           )}
         </div>
@@ -137,7 +147,7 @@ const TableCard = memo(function TableCard({
               ? "bg-[#DC2626] text-white hover:bg-red-700"
               : "border border-black/10 bg-[#F6F6F4] text-zinc-800 hover:bg-[#18181B] hover:text-white"
           }`}
-          onClick={() => floorEngine.tableEvent(t.id, next.ev, "manager")}
+          onClick={() => sendCommand({ kind: "table", tableId: t.id, event: next.ev, actor: "manager" })}
           title="Manual override (logged to the audit trail)"
         >
           {next.label}

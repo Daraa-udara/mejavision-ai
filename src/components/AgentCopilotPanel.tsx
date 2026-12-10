@@ -279,6 +279,7 @@ export default function AgentCopilotPanel() {
           value={goal}
           onChange={(e) => setGoal(e.target.value)}
           placeholder="Give the agent an operational goal…"
+          aria-label="Operational goal for the agent"
           maxLength={500}
           className="min-w-0 flex-1 rounded-xl border border-black/[0.12] bg-[#F6F6F4] px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-500 outline-none transition-colors focus:border-[#18181B] focus:bg-white"
         />

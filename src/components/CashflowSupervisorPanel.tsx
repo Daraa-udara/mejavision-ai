@@ -55,19 +55,20 @@ export default function CashflowSupervisorPanel() {
         </div>
       </div>
 
-      {/* Live Policy Quick Controls (Demo Time-Scale Slider + Min Spend) */}
+      {/* Live policy controls: the dwell window (restaurant minutes, same clock as every timer) + min spend */}
       <div className="mb-3 grid gap-3 rounded-xl border border-black/[0.06] bg-[#F6F6F4] p-3 sm:grid-cols-2">
         <label className="block">
           <div className="mb-1 flex justify-between text-[11px] font-medium text-zinc-700">
-            <span>Demo time-scale (accelerate 2h dwell into seconds)</span>
-            <span className="font-mono font-bold text-violet-700">{settings.cashflowTimeScale}×</span>
+            <span>Dwell window before the spend check</span>
+            <span className="font-mono font-bold text-violet-700">{settings.maxDwellMins} min</span>
           </div>
           <input
             type="range"
-            min={1}
-            max={120}
-            value={settings.cashflowTimeScale}
-            onChange={(e) => updatePolicy({ cashflowTimeScale: Number(e.target.value) })}
+            min={60}
+            max={180}
+            step={15}
+            value={settings.maxDwellMins}
+            onChange={(e) => updatePolicy({ maxDwellMins: Number(e.target.value) })}
             className="mv-slider w-full"
           />
         </label>
@@ -120,7 +121,13 @@ export default function CashflowSupervisorPanel() {
                     <div className="mt-0.5 font-mono text-xs text-zinc-600">
                       Dwell <span className={lowYield ? "font-bold text-violet-800" : "font-semibold text-zinc-900"}>{dwell}m</span>
                       {" · "}
-                      POS <span className="font-bold text-zinc-900">{formatIdr(t.posBillIdr)}</span>
+                      POS{" "}
+                      {t.posEstimated && (
+                        <span className="text-zinc-500" title="No till connected: guests × average check">
+                          est.{" "}
+                        </span>
+                      )}
+                      <span className="font-bold text-zinc-900">{formatIdr(t.posBillIdr)}</span>
                     </div>
                   </div>
                   {lowYield ? (

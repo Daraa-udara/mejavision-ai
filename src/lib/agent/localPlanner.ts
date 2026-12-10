@@ -14,6 +14,9 @@ import type {
 import { assessAction, parseBudgetIdr, runReadTool } from "./tools";
 import { formatIdr } from "../economics";
 
+/** "12 min" or "45 s" for a duration in seconds. */
+const mins = (sec: number) => (sec >= 60 ? `${Math.round(sec / 60)} min` : `${Math.round(sec)} s`);
+
 let seq = 0;
 const step = (s: Omit<TraceStep, "id">): TraceStep => ({ ...s, id: `l${Date.now().toString(36)}${seq++}` });
 
@@ -115,7 +118,7 @@ export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResp
         kind: "tool_call",
         title: `trigger_kitchen_prep_priority(${t.id}, ${level})`,
         tool: "trigger_kitchen_prep_priority",
-        detail: `${t.name} waited ${t.waitSec}s vs SLA ${sla}s. Low-stakes & reversible → executed autonomously.`,
+        detail: `${t.name} waited ${mins(t.waitSec)} vs the ${mins(sla)} SLA. Low-stakes & reversible → executed autonomously.`,
       }),
     );
   }
@@ -162,7 +165,7 @@ export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResp
         table_id: t.id,
         discount_pct: pct,
         max_value_idr: 25_000,
-        reason: `Waited ${t.waitSec}s (${Math.round((t.waitSec / sla) * 100)}% of SLA) with no food detected on the table surface.`,
+        reason: `Waited ${mins(t.waitSec)} (${Math.round((t.waitSec / sla) * 100)}% of SLA) with no food detected on the table surface.`,
       },
     };
     pending.push(
@@ -170,7 +173,7 @@ export function runLocalPlanner(goalRaw: string, snap: FloorSnapshot): AgentResp
         `local_${++n}`,
         action,
         snap,
-        `CV shows ${t.name} seated ${t.waitSec}s with zero tableware/plates detected — past the ${sla}s SLA. A ${pct}% voucher keeps a ${Math.max(1, t.guests)}-guest table from walking away.`,
+        `CV shows ${t.name} seated ${mins(t.waitSec)} with zero tableware/plates detected — past the ${mins(sla)} SLA. A ${pct}% voucher keeps a ${Math.max(1, t.guests)}-guest table from walking away.`,
         budget,
       ),
     );

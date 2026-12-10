@@ -12,6 +12,7 @@ import { useFloorStore } from "@/store/useFloorStore";
 import { floorEngine } from "@/lib/floorEngine";
 import { getDisplayStatus, getStatusMeta, tableDwellMinutes } from "@/lib/status";
 import { activeTimerMs } from "@/lib/stateMachine";
+import { LIMITS, formatMinutes, isResetOverdue, tableWalkawayMs } from "@/lib/timing";
 import { formatClock, formatIdr, formatIdrShort } from "@/lib/economics";
 import { EVENT_TEXT } from "@/lib/eventText";
 import type { DisplayStatus } from "@/lib/types";
@@ -141,14 +142,18 @@ export function TableInspector({ tableId, onClose, dashboardHref }: { tableId: s
   const dwell = tableDwellMinutes(table, clock, settings);
   const guests = table.status === "AVAILABLE" ? 0 : table.lastObs?.personCount || table.guests;
   const ware = table.lastObs?.tablewareLabels ?? [];
-  const slaLeft = table.waitStart !== null ? Math.max(0, Math.ceil(settings.slaSeconds - (clock - table.waitStart) / 1000)) : settings.slaSeconds;
+  const slaMs = settings.slaSeconds * 1000;
+  const slaLeft = table.waitStart !== null ? Math.max(0, slaMs - (clock - table.waitStart)) : slaMs;
+  const overdue = isResetOverdue(table, clock);
 
   const next: Record<DisplayStatus, string> = {
     AVAILABLE: queue > 0 ? `Ready: seat the next party (${queue} waiting in the queue).` : "Ready for the next party.",
-    WAITING: `Guests are seated but nothing is on the table yet. ${slaLeft}s left before the ${settings.slaSeconds}s service SLA escalates.`,
-    URGENT: "Service SLA missed: the kitchen ticket is bumped to priority and a runner checks in with the guests.",
+    WAITING: `Guests are seated but nothing is on the table yet. ${formatClock(slaLeft)} left on the ${formatMinutes(slaMs)} service SLA (first food or drink).`,
+    URGENT: `Nothing served after ${formatMinutes(slaMs)}: the kitchen ticket is bumped to priority and a runner checks in. Guests usually give up around ${formatMinutes(tableWalkawayMs(slaMs))}.`,
     DINING: "Food or drinks are on the table. Watching dwell time against spend.",
-    DIRTY: "Guests left, leftovers are still on the table: a busser is dispatched to reset it.",
+    DIRTY: overdue
+      ? `Reset overdue: dirty for ${timer}, past the ${LIMITS.resetTargetMinutes}-minute target. A busser is dispatched now.`
+      : `Guests left, leftovers are still on the table: a busser resets it (target ${LIMITS.resetTargetMinutes} min).`,
     LOW_YIELD: `${dwell} min at ${formatIdr(table.posBillIdr)} while ${queue} parties wait (rule: ${formatIdr(settings.minSpendIdr)} per ${settings.maxDwellMins} min). A soft upsell is drafted and waits for your approval.`,
   };
 

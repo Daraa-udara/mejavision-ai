@@ -99,18 +99,23 @@ test("manual clean overrides lagging CV evidence", () => {
 });
 
 test("AI-assisted world beats manual world on identical arrivals", () => {
-  const base = { tableCount: 8, slaMs: 15_000, avgCheckIdr: 85_000, seed: 42, rush: true };
-  const ai = new SimWorld({ ...base, aiAssisted: true });
-  const manual = new SimWorld({ ...base, aiAssisted: false });
-  ai.setRunning(true);
-  manual.setRunning(true);
-  for (let i = 0; i < 600; i++) {
-    ai.step(1000);
-    manual.step(1000);
+  // One seed is one lunch: luck at the door swings it. Four lunches decide.
+  const sum = { ai: { rev: 0, lost: 0, dirty: 0 }, man: { rev: 0, lost: 0, dirty: 0 } };
+  for (const seed of [42, 1, 2, 3]) {
+    const base = { tableCount: 8, slaMs: 12 * 60_000, avgCheckIdr: 85_000, seed, rush: true };
+    for (const aiAssisted of [true, false]) {
+      const w = new SimWorld({ ...base, aiAssisted });
+      w.setRunning(true);
+      for (let i = 0; i < 120; i++) w.step(60_000); // a two-hour rush, minute by minute
+      const acc = aiAssisted ? sum.ai : sum.man;
+      acc.rev += w.stats.revenueIdr;
+      acc.lost += w.stats.lostRevenueIdr;
+      acc.dirty += w.stats.dirtyIdleMs / w.stats.dirtyCount;
+    }
   }
-  assert.ok(ai.stats.revenueIdr > manual.stats.revenueIdr, `ai ${ai.stats.revenueIdr} manual ${manual.stats.revenueIdr}`);
-  assert.ok(ai.stats.lostRevenueIdr < manual.stats.lostRevenueIdr);
-  assert.ok(ai.stats.dirtyIdleMs / ai.stats.dirtyCount < manual.stats.dirtyIdleMs / manual.stats.dirtyCount);
+  assert.ok(sum.ai.rev > sum.man.rev, `ai ${sum.ai.rev} manual ${sum.man.rev}`);
+  assert.ok(sum.ai.lost < sum.man.lost, `lost ai ${sum.ai.lost} manual ${sum.man.lost}`);
+  assert.ok(sum.ai.dirty < sum.man.dirty);
 });
 
 function synth(plate: boolean, W = 96, H = 96) {

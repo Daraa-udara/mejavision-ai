@@ -98,12 +98,16 @@ export function getStatusMeta(status: DisplayStatus): StatusStyle {
   return status === "LOW_YIELD" ? LOW_YIELD_META : STATUS_META[status];
 }
 
-/** Live scaled dwell minutes for Cashflow Supervisor (combines base dwell + scaled live dining elapsed time). */
-export function tableDwellMinutes(t: TableState, clockMs: number, settings: Settings): number {
+/**
+ * Minutes a party has been dining, on the same restaurant clock as every other
+ * timer (real time on cameras, the sped-up clock in the simulator). There is
+ * no separate time-scale any more: a dwell of 120 minutes means 120 minutes.
+ */
+export function tableDwellMinutes(t: TableState, clockMs: number, _settings?: Settings): number {
+  void _settings;
   if (t.status !== "DINING") return 0;
   const elapsedMs = t.diningStart !== null ? Math.max(0, clockMs - t.diningStart) : 0;
-  const scaledMins = (elapsedMs / 60_000) * Math.max(1, settings.cashflowTimeScale);
-  return Math.round(t.baseDwellMins + scaledMins);
+  return Math.round(t.baseDwellMins + elapsedMs / 60_000);
 }
 
 /** Determines whether a table violates the minimum-spend-per-dwell-window policy during active rush/queue. */

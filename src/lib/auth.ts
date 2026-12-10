@@ -526,13 +526,22 @@ export function generateRandomState(): string {
 export function sanitizeCallbackUrl(raw: string | null | undefined, fallback = "/dashboard"): string {
   if (!raw || typeof raw !== "string") return fallback;
   const trimmed = raw.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+  // Browsers drop tabs and newlines inside URLs, so "/\t/evil.com" becomes
+  // "//evil.com" (another site). Refuse control characters and backslashes outright.
+  if (/[\u0000-\u001F\u007F\\]/.test(trimmed)) return fallback;
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return fallback;
+  // Then resolve it the way the browser will, and keep it only if it stays on this site.
+  const BASE = "http://same-origin.invalid";
+  let url: URL;
+  try {
+    url = new URL(trimmed, BASE);
+  } catch {
     return fallback;
   }
-  if (trimmed === "/login" || trimmed.startsWith("/login?") || trimmed.startsWith("/api/")) {
-    return fallback;
-  }
-  return trimmed;
+  if (url.origin !== BASE) return fallback;
+  const path = `${url.pathname}${url.search}${url.hash}`;
+  if (url.pathname === "/login" || url.pathname.startsWith("/api/")) return fallback;
+  return path;
 }
 
 export function getRequestOrigin(req: Request): string {

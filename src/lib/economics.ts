@@ -1,3 +1,4 @@
+import { MEAL_AVG_MINUTES } from "./timing";
 // Transparent, deterministic economics model. Every number on the analytics
 // page and in the landing ROI preview comes from these functions, and every
 // assumption is a named input so judges can audit it.
@@ -13,10 +14,14 @@ export const formatIdrShort = (n: number): string => {
   return formatIdr(n);
 };
 
+/** A timer: "mm:ss", or "h:mm:ss" from one hour up. */
 export const formatClock = (ms: number): string => {
   const s = Math.max(0, Math.floor(ms / 1000));
-  const m = Math.floor(s / 60);
-  return `${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const mm = String(h ? m : Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 };
 
 export interface OpsProfile {
@@ -31,22 +36,28 @@ export interface OpsProfile {
   walkawayRate: number;
 }
 
-/** Assumed manual baseline, typical for a 40-80 seat casual-dining floor. */
+// Both profiles are measured from the 2D rush simulator (lunch preset, 8
+// tables, 12-min SLA, averaged over 8 seeded lunches), so Analytics and the
+// simulator tell the same story. A test re-measures them and fails if the
+// simulator drifts away from these numbers.
+
+/** Manual baseline: waiters notice needs by eye (~2.5 min), first come, first served. */
 export const MANUAL: OpsProfile = {
   label: "Manual Operations",
-  dirtyIdleMins: 9,
-  waitToServeMins: 11,
-  slaCompliance: 0.68,
-  walkawayRate: 0.07,
+  /** Guests leave → table reset, clearing included. */
+  dirtyIdleMins: 4.5,
+  waitToServeMins: 12.5,
+  slaCompliance: 0.45,
+  walkawayRate: 0.08,
 };
 
-/** Assumed with MejaVision AI alerts + agent interventions. */
+/** With MejaVision AI: alerts in ~30 s, most urgent job first. */
 export const AI: OpsProfile = {
   label: "MejaVision AI",
   dirtyIdleMins: 2.5,
-  waitToServeMins: 6,
-  slaCompliance: 0.92,
-  walkawayRate: 0.02,
+  waitToServeMins: 9.7,
+  slaCompliance: 0.96,
+  walkawayRate: 0.04,
 };
 
 export interface EconInput {
@@ -74,7 +85,8 @@ const DEMAND: { hour: string; perTable: number }[] = [
 ];
 
 export function turnMinutes(p: OpsProfile, input: EconInput): number {
-  return p.waitToServeMins + (input.diningMins ?? 48) + p.dirtyIdleMins + (input.resetMins ?? 3);
+  // Dirty idle already includes clearing the table (as in the simulator); resetMins is extra setup, if any.
+  return Math.round((p.waitToServeMins + (input.diningMins ?? MEAL_AVG_MINUTES) + p.dirtyIdleMins + (input.resetMins ?? 0)) * 10) / 10;
 }
 
 export interface HourPoint {
@@ -100,8 +112,9 @@ export function hourlySeries(input: EconInput): HourPoint[] {
     const servedA = Math.min(perTable, capA) * (1 - AI.walkawayRate * pressure);
     const party = guests * input.avgCheckIdr * input.tables;
     // SLA degrades under load; AI degrades far less because it re-prioritises.
-    const slaM = Math.max(0.35, MANUAL.slaCompliance - 0.22 * Math.max(0, pressure - 0.6));
-    const slaA = Math.max(0.7, AI.slaCompliance - 0.06 * Math.max(0, pressure - 0.6));
+    // Peak load costs a few points (simulator: manual 45% → 42%, AI 96% → 95% at the lunch peak).
+    const slaM = Math.max(0.3, MANUAL.slaCompliance - 0.06 * Math.max(0, pressure - 0.6));
+    const slaA = Math.max(0.7, AI.slaCompliance - 0.02 * Math.max(0, pressure - 0.6));
     return {
       hour,
       demand: perTable,

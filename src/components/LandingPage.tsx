@@ -45,7 +45,7 @@ const CORE_PILLARS = [
     accent: "text-[#EA580C]",
     points: [
       "Decoupled 60 FPS overlay & ~20 FPS WebGL inference",
-      "1.5s seating dwell filter & 5s restroom exit grace",
+      "3 s seat filter & 10 s exit grace (real time), 12-min service SLA",
       "Supports 2D Rush Simulator, Demo CCTV & Live Webcam",
     ],
   },
@@ -314,7 +314,7 @@ export default function LandingPage() {
                 </span>
               </div>
               <span className="font-mono text-[11px] text-zinc-500">
-                1.5s dwell filter · 5s exit grace · SLA escalation
+                3 s seat filter · 10 s exit grace · 12-min SLA escalation
               </span>
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
@@ -649,7 +649,7 @@ export default function LandingPage() {
             </span>
             Meja<span className="text-[#EA580C]">Vision</span> AI
           </div>
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 [&>a]:inline-flex [&>a]:min-h-[40px] [&>a]:items-center [&>a]:px-1.5 sm:gap-4 sm:[&>a]:min-h-0 sm:[&>a]:px-0">
             <a href="#tour" className="hover:text-zinc-900">
               3D Tour
             </a>

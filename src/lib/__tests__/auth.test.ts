@@ -65,6 +65,12 @@ test("sanitizeCallbackUrl prevents open redirects and loops", () => {
   assert.equal(sanitizeCallbackUrl("/login?error=1"), "/dashboard");
   assert.equal(sanitizeCallbackUrl("/api/auth/logout"), "/dashboard");
   assert.equal(sanitizeCallbackUrl(null), "/dashboard");
+  // Tabs/newlines are dropped by browsers: "/\t/evil" would become "//evil".
+  assert.equal(sanitizeCallbackUrl("/\t/evil.example"), "/dashboard");
+  assert.equal(sanitizeCallbackUrl("/\n/evil.example"), "/dashboard");
+  assert.equal(sanitizeCallbackUrl("/\r\n//evil.example"), "/dashboard");
+  assert.equal(sanitizeCallbackUrl("/%2F/evil.example"), "/%2F/evil.example");
+  assert.equal(sanitizeCallbackUrl("/login/../api/auth/logout"), "/dashboard");
 });
 
 test("readCookieFromHeader extracts named cookie safely", () => {

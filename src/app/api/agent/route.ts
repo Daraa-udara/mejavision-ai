@@ -12,6 +12,7 @@ import type {
 import { GATED_TOOLS } from "@/lib/agent/protocol";
 import { runLocalPlanner, resumeLocalPlanner } from "@/lib/agent/localPlanner";
 import { AGENT_MODEL, runClaudeAgent } from "@/lib/agent/claudeAgent";
+import { AGENT_LIMITS, RateLimiter } from "@/lib/rateLimit";
 import {
   READ_TOOLS,
   TOOL_DEFS,
@@ -26,6 +27,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
 const MAX_BODY_BYTES = 2_000_000;
+const limiter = new RateLimiter(AGENT_LIMITS);
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
 
 function claudeConfigured(): boolean {
@@ -81,7 +83,7 @@ async function runOpenAiAgent(body: AgentRequest): Promise<AgentResponse> {
       },
       {
         role: "user",
-        content: `Goal: "${goal}". SLA: ${snap.settings.slaSeconds}s, avg check Rp${snap.settings.avgCheckIdr.toLocaleString("id-ID")}, min spend Rp${(snap.settings.minSpendIdr ?? 50_000).toLocaleString("id-ID")}/${snap.settings.maxDwellMins ?? 120}m.`,
+        content: `Goal: "${goal}". SLA: ${Math.round(snap.settings.slaSeconds / 60)} min, avg check Rp${snap.settings.avgCheckIdr.toLocaleString("id-ID")}, min spend Rp${(snap.settings.minSpendIdr ?? 50_000).toLocaleString("id-ID")}/${snap.settings.maxDwellMins ?? 120}m.`,
       },
     ];
   } else {
@@ -214,9 +216,23 @@ export async function POST(req: Request) {
   const len = Number(req.headers.get("content-length") ?? 0);
   if (len > MAX_BODY_BYTES) return NextResponse.json({ error: "Request too large" }, { status: 413 });
 
+  // Paid engines only: the built-in local planner costs nothing to run.
+  if (claudeConfigured() || openaiConfigured()) {
+    const waitSec = limiter.take(sessionUser.sub);
+    if (waitSec > 0) {
+      return NextResponse.json(
+        { error: `Too many agent runs. Please wait ${waitSec} s and try again.` },
+        { status: 429, headers: { "Retry-After": String(waitSec) } },
+      );
+    }
+  }
+
   let body: AgentRequest;
   try {
-    body = (await req.json()) as AgentRequest;
+    // Content-Length can be missing (chunked upload): check the real size too.
+    const raw = await req.text();
+    if (raw.length > MAX_BODY_BYTES) return NextResponse.json({ error: "Request too large" }, { status: 413 });
+    body = JSON.parse(raw) as AgentRequest;
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }

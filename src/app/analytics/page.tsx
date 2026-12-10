@@ -29,9 +29,10 @@ import {
   turnMinutes,
 } from "@/lib/economics";
 import { isTableLowYield, tableOpportunityCostIdr } from "@/lib/status";
+import { LIMITS, MEAL_AVG_MINUTES, MEAL_MINUTES } from "@/lib/timing";
 
 // High-contrast CVD-safe dataviz pair on light alabaster/white surfaces
-const C_AI = "#0F766E";
+const C_AI = "#0D9488"; // same AI colour as the rush chart (validated pair with C_MANUAL)
 const C_MANUAL = "#EA580C";
 const GRID = "rgba(24, 24, 27, 0.08)";
 const AXIS = { stroke: "#71717A", fontSize: 11, tickLine: false, axisLine: false } as const;
@@ -146,7 +147,7 @@ function LiveSessionBanner() {
   const clock = useFloorStore((s) => s.clock);
   const queueDepth = useFloorStore((s) => s.sim.queueDepth);
 
-  const sessionSla = kpis.slaTotal ? Math.round((kpis.slaMet / kpis.slaTotal) * 100) : 100;
+  const sessionSla = kpis.slaTotal ? `${Math.round((kpis.slaMet / kpis.slaTotal) * 100)}%` : "–";
   const protectedTotal = ledger.reduce((a, l) => a + l.protectedIdr, 0);
   const costTotal = ledger.reduce((a, l) => a + l.costIdr, 0);
   const lowYieldOpp = tablesState.reduce(
@@ -189,7 +190,7 @@ function LiveSessionBanner() {
         </div>
         <div className="rounded-xl border border-black/[0.06] bg-white p-3">
           <div className="text-zinc-500">Live SLA Compliance</div>
-          <div className="mt-0.5 font-mono text-base font-bold text-cyan-700">{sessionSla}%</div>
+          <div className="mt-0.5 font-mono text-base font-bold text-cyan-700">{sessionSla}</div>
         </div>
         <div className="rounded-xl border border-black/[0.06] bg-white p-3">
           <div className="text-zinc-500">Active Low-Yield Opp. Cost</div>
@@ -206,8 +207,9 @@ function LiveSessionBanner() {
 function MeasuredSimBanner() {
   const simAi = useFloorStore((s) => s.sim.ai);
   const simManual = useFloorStore((s) => s.sim.manual);
-  if (simAi.simMs <= 30_000) return null;
-  const sla = (s: typeof simAi) => (s.slaTotal ? Math.round((s.slaMet / s.slaTotal) * 100) : 0);
+  // Show it once a meaningful stretch of the rush has run (10 restaurant minutes).
+  if (simAi.simMs <= 10 * 60_000) return null;
+  const sla = (s: typeof simAi) => (s.slaTotal ? `${Math.round((s.slaMet / s.slaTotal) * 100)}%` : "–");
 
   return (
     <section className="panel border-black/15 p-4 md:p-5">
@@ -231,7 +233,7 @@ function MeasuredSimBanner() {
         <div className="rounded-xl border border-black/[0.06] bg-[#F6F6F4] p-3">
           <div className="text-zinc-500">SLA AI / Manual</div>
           <div className="mt-0.5 font-mono font-bold text-zinc-900">
-            <span className="text-emerald-700">{sla(simAi)}%</span> / {sla(simManual)}%
+            <span className="text-emerald-700">{sla(simAi)}</span> / {sla(simManual)}
           </div>
         </div>
         <div className="rounded-xl border border-black/[0.06] bg-[#F6F6F4] p-3">
@@ -483,11 +485,11 @@ export default function AnalyticsPage() {
             </thead>
             <tbody className="text-zinc-700">
               {[
-                ["Dirty idle per turn", `${MANUAL.dirtyIdleMins} min`, `${AI.dirtyIdleMins} min`, "Busser alerted immediately on guest exit vs. noticed on walk-by"],
-                ["Seat → first service", `${MANUAL.waitToServeMins} min`, `${AI.waitToServeMins} min`, "Autonomous kitchen priority bumps + runner SLA alerts"],
-                ["Base SLA compliance", `${Math.round(MANUAL.slaCompliance * 100)}%`, `${Math.round(AI.slaCompliance * 100)}%`, "Degraded dynamically under peak load"],
-                ["Peak walk-away rate", `${Math.round(MANUAL.walkawayRate * 100)}%`, `${Math.round(AI.walkawayRate * 100)}%`, "HITL recovery vouchers + faster table resets"],
-                ["Dining time / party size", "48 min / 2.6", "48 min / 2.6", "Held constant: model credits operational speed only"],
+                ["Dirty idle per turn", `${MANUAL.dirtyIdleMins} min`, `${AI.dirtyIdleMins} min`, "Guests leave → table reset, clearing included. Busser alerted at once vs. noticed on walk-by"],
+                ["Seat → first service", `${MANUAL.waitToServeMins} min`, `${AI.waitToServeMins} min`, `Order, kitchen, delivery; SLA is ${LIMITS.slaMinutes} min. Alerts in ~30 s vs. ~2.5 min by eye`],
+                ["Base SLA compliance", `${Math.round(MANUAL.slaCompliance * 100)}%`, `${Math.round(AI.slaCompliance * 100)}%`, "Share served within the SLA; drops a few points at peak load"],
+                ["Walk-away rate", `${Math.round(MANUAL.walkawayRate * 100)}%`, `${Math.round(AI.walkawayRate * 100)}%`, "Parties lost at the door, rises with load"],
+                ["Dining time / party size", `${MEAL_AVG_MINUTES} min / 2.6`, `${MEAL_AVG_MINUTES} min / 2.6`, `Meals take ${MEAL_MINUTES[0]}–${MEAL_MINUTES[1]} min. Held constant: model credits operational speed only`],
               ].map((r) => (
                 <tr key={r[0]} className="border-t border-black/[0.06]">
                   <td className="py-2 font-semibold text-zinc-900">{r[0]}</td>

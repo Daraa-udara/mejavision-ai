@@ -2,7 +2,7 @@
   "name": "mejavision-ai",
   "version": "1.0.0",
   "private": true,
-  "description": "MejaVision AI — Autonomous Restaurant Floor & Revenue Operations Copilot (Edge CV + Agentic HITL)",
+  "description": "MejaVision AI \u2014 Autonomous Restaurant Floor & Revenue Operations Copilot (Edge CV + Agentic HITL)",
   "scripts": {
     "dev": "next dev --turbopack",
     "build": "next build",
@@ -37,5 +37,8 @@
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "postcss": "^8.5.34"
   }
 }

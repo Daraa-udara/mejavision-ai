@@ -2,8 +2,8 @@
 // vision observations, and runs every table through the state machine at
 // 10 Hz. Synced directly with the shared Zustand store (`useFloorStore`).
 
-import { SimWorld, emptyStats, floorLayout, type SimPhase, type SimTable } from "./simulation";
-import { applyManualEvent, createTable, defaultConfig, stepTable, type SMEvent, cameraConfig } from "./stateMachine";
+import { SimWorld, floorLayout, type SimPhase, type SimTable } from "./simulation";
+import { applyManualEvent, createTable, defaultConfig, simConfig, stepTable, type SMEvent, cameraConfig } from "./stateMachine";
 import {
   addLedger,
   audit,
@@ -19,7 +19,7 @@ import {
 import { useFloorStore } from "@/store/useFloorStore";
 import { isTableLowYield, tableDwellMinutes, tableOpportunityCostIdr } from "./status";
 import type { AgentAction, FloorSnapshot } from "./agent/protocol";
-import type { FloorEvent, ManualEvent, PosItem, ROI, SourceMode, TableObservation, TableState, Zone } from "./types";
+import type { FloorEvent, ManualEvent, PosItem, ROI, RushAssumptions, SimSample, SourceMode, TableObservation, TableState, Zone } from "./types";
 import { formatIdr } from "./economics";
 
 const TICK_MS = 100;
@@ -68,6 +68,12 @@ class FloorEngine {
    * every start: the timers carry on instead of jumping back.
    */
   private simOffset = 0;
+  /** Scenario the worlds were last given (settings.rush), to apply changes live. */
+  private appliedRush: RushAssumptions | null = null;
+  /** Simulation time of the last chart point. */
+  private lastSampleT = 0;
+  /** One chart point per restaurant minute (120 points over a two-hour rush). */
+  private static readonly SAMPLE_MS = 60_000;
   private eventSeq = 0;
 
   get active() {
@@ -145,7 +151,7 @@ class FloorEngine {
     const st = getState();
     const s = st.settings;
     const cfg = defaultConfig(s.slaSeconds, s.dwellSeconds, s.graceSeconds);
-    return st.source === "sim" ? cfg : cameraConfig(cfg);
+    return st.source === "sim" ? simConfig(cfg) : cameraConfig(cfg);
   }
 
   private newWorld(aiAssisted: boolean, rush = true) {
@@ -157,6 +163,7 @@ class FloorEngine {
       aiAssisted,
       seed: this.seed,
       rush,
+      assumptions: s.rush,
     });
   }
 
@@ -186,9 +193,14 @@ class FloorEngine {
       this.simAI.seed(floor, parties);
       this.simManual.seed(floor, parties);
       this.simOffset = clock - this.simAI.t;
+      this.appliedRush = s.settings.rush;
+      this.lastSampleT = 0;
     } else {
       // Demo CCTV and the webcam are camera inputs: real time, no hidden simulation.
       tables = keepKpis && s.source === mode ? s.tables : [];
+      // No camera watches the door, so there is no known queue: the simulator's
+      // queue must not feed the low-yield rule or the opportunity cost here.
+      queueDepth = 0;
     }
 
     setState({
@@ -201,8 +213,15 @@ class FloorEngine {
         ...s.sim,
         running: false,
         queueDepth,
-        // New worlds: the A/B comparison starts again too.
-        ...(mode === "sim" ? { ai: emptyStats(), manual: emptyStats() } : {}),
+        // New worlds: the A/B comparison and its chart start again too.
+        ...(mode === "sim" && this.simAI && this.simManual
+          ? {
+              ai: { ...this.simAI.stats },
+              manual: { ...this.simManual.stats },
+              history: [sampleOf(this.simAI, this.simManual)],
+              stages: (s.sim.aiMode ? this.simAI : this.simManual).stages(),
+            }
+          : {}),
       },
     });
     if (!keepKpis) audit("system", "input_mode", `Switched input mode to ${mode.toUpperCase()}`);
@@ -313,7 +332,7 @@ class FloorEngine {
     setState({
       tables,
       kitchenBacklog: tables.filter((t) => t.status === "WAITING" || t.status === "URGENT").length,
-      sim: { ...s.sim, aiMode: ai, queueDepth: world.queue.length },
+      sim: { ...s.sim, aiMode: ai, queueDepth: world.queue.length, stages: world.stages() },
     });
   }
 
@@ -343,6 +362,16 @@ class FloorEngine {
     const s = getState();
     const speed = s.settings.demoSpeed;
 
+    // Scenario sliders moved (here or in another tab): both worlds change together.
+    if (s.source === "sim" && this.simAI && this.simManual && s.settings.rush !== this.appliedRush) {
+      this.appliedRush = s.settings.rush;
+      this.simAI.setAssumptions(s.settings.rush);
+      this.simManual.setAssumptions(s.settings.rush);
+      const shown = s.sim.aiMode ? this.simAI : this.simManual;
+      setState({ sim: { ...s.sim, ai: { ...this.simAI.stats }, manual: { ...this.simManual.stats }, stages: shown.stages() } });
+      return;
+    }
+
     // When in sim mode and paused (showcase state), only commit UI clock at 1 Hz
     // and preserve referential equality on `tables` when no status changed — eliminating 10 Hz re-render thrashing!
     if (s.source === "sim" && !s.sim.running) {
@@ -364,7 +393,9 @@ class FloorEngine {
       this.idleClockAccum = 0;
 
       if (!escalated) {
-        setState({ clock: nextClock }, false);
+        // Once a second: also tells the other tabs this tab still runs the floor
+        // (and moves their timers along with it).
+        setState({ clock: nextClock });
         return;
       }
 
@@ -387,7 +418,6 @@ class FloorEngine {
           kitchenBacklog: backlog,
           events: newEvents.length ? [...newEvents.reverse(), ...s.events].slice(0, 120) : s.events,
         },
-        false,
       );
       return;
     }
@@ -443,7 +473,8 @@ class FloorEngine {
           };
         } else {
           const check = synthPosCheck(nextTable.guests, s.settings.avgCheckIdr, `${nextTable.id}-${Math.round(clock)}`);
-          nextTable = { ...nextTable, posItems: check.items, posBillIdr: check.total };
+          // Cameras have no till behind them: the stand-in bill is marked as an estimate.
+          nextTable = { ...nextTable, posItems: check.items, posBillIdr: check.total, posEstimated: s.source !== "sim" };
         }
       }
       this.recordEvents(nextTable, r.events, clock, kpis, newEvents);
@@ -462,21 +493,30 @@ class FloorEngine {
     }
 
     const backlog = tables.filter((t) => t.status === "WAITING" || t.status === "URGENT").length;
+    let sim = s.sim;
+    if (s.source === "sim" && this.simAI && this.simManual) {
+      const shown = s.sim.aiMode ? this.simAI : this.simManual;
+      let history = s.sim.history;
+      if (this.simAI.t - this.lastSampleT >= FloorEngine.SAMPLE_MS) {
+        this.lastSampleT = this.simAI.t;
+        history = [...history, sampleOf(this.simAI, this.simManual)].slice(-400);
+      }
+      sim = {
+        ...s.sim,
+        ai: { ...this.simAI.stats },
+        manual: { ...this.simManual.stats },
+        queueDepth: shown.queue.length,
+        history,
+        stages: shown.stages(),
+      };
+    }
     setState({
       clock,
       tables,
       kpis,
       kitchenBacklog: backlog,
       events: newEvents.length ? [...newEvents.reverse(), ...s.events].slice(0, 120) : s.events,
-      sim:
-        s.source === "sim" && this.simAI && this.simManual
-          ? {
-              ...s.sim,
-              ai: { ...this.simAI.stats },
-              manual: { ...this.simManual.stats },
-              queueDepth: (s.sim.aiMode ? this.simAI : this.simManual).queue.length,
-            }
-          : s.sim,
+      sim,
     });
   }
 
@@ -560,7 +600,7 @@ class FloorEngine {
       }
       if (event === "serve" && nextTable.posBillIdr === 0) {
         const check = synthPosCheck(nextTable.guests, s.settings.avgCheckIdr, `${nextTable.id}-m`);
-        nextTable = { ...nextTable, posItems: check.items, posBillIdr: check.total };
+        nextTable = { ...nextTable, posItems: check.items, posBillIdr: check.total, posEstimated: s.source !== "sim" };
       }
       this.recordEvents(nextTable, r.events, s.clock, kpis, newEvents);
       return nextTable;
@@ -570,7 +610,7 @@ class FloorEngine {
       kpis,
       events: [...newEvents.reverse(), ...s.events].slice(0, 120),
       // Seating takes a party from the door: show it even while the rush is paused.
-      ...(world ? { sim: { ...s.sim, queueDepth: world.queue.length } } : {}),
+      ...(world ? { sim: { ...s.sim, queueDepth: world.queue.length, stages: world.stages() } } : {}),
     });
     if (event === "clean" || event === "serve") {
       useFloorStore.getState().pushDispatchAnimation(tableId, `${event === "clean" ? "Reset" : "Serve"} ${name}`, event === "clean" ? "clean" : "serve");
@@ -695,7 +735,6 @@ class FloorEngine {
         tableCount: s.tables.length,
         minSpendIdr: s.settings.minSpendIdr,
         maxDwellMins: s.settings.maxDwellMins,
-        cashflowTimeScale: s.settings.cashflowTimeScale,
       },
       tables: s.tables.map((t) => ({
         id: t.id,
@@ -710,6 +749,7 @@ class FloorEngine {
         kitchenPriority: t.kitchenPriority,
         hasVoucher: t.voucher !== null,
         posBillIdr: t.posBillIdr,
+        posEstimated: Boolean(t.posEstimated),
         posItems: t.posItems,
         dwellMins: tableDwellMinutes(t, now, s.settings),
         isLowYield: isTableLowYield(t, now, s.settings, qDepth),
@@ -809,5 +849,16 @@ function tableFromWorld(
     guests: w.guests,
     tablewareSince: dirtySince,
     tablewareLastSeen: clock,
+  };
+}
+
+/** One chart point: both worlds' cumulative losses and door queues. */
+function sampleOf(ai: SimWorld, manual: SimWorld): SimSample {
+  return {
+    t: Math.round(ai.t / 1000),
+    aiLost: ai.stats.lostRevenueIdr,
+    manualLost: manual.stats.lostRevenueIdr,
+    aiQueue: ai.queue.length,
+    manualQueue: manual.queue.length,
   };
 }

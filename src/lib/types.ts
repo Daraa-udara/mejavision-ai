@@ -83,6 +83,11 @@ export interface TableState {
   /** POS & Cashflow Supervisor telemetry */
   posItems: PosItem[];
   posBillIdr: number;
+  /**
+   * The bill is a stand-in (guests × average check) because no till is
+   * connected: Demo CCTV and Live Camera. Shown as "est." wherever it appears.
+   */
+  posEstimated?: boolean;
   /** Base seated/dining minutes accumulated (for realistic demo + scaled live ticking). */
   baseDwellMins: number;
   vipExempt: boolean;
@@ -111,19 +116,49 @@ export interface FloorEvent {
   revenueIdr?: number;
 }
 
+/** Shape of the guest arrival curve over the rush. */
+export type RushPreset = "lunch" | "dinner" | "short";
+
+/**
+ * What the 2D rush simulator assumes about the restaurant. Both A/B worlds use
+ * the same values; they differ only in how staff find out about work (AI alert
+ * vs noticing it) and in which job they do first.
+ */
+export interface RushAssumptions {
+  preset: RushPreset;
+  /** Floor staff who take orders, run food and clear tables. */
+  waiters: number;
+  /** Orders the kitchen can cook at the same time. */
+  cooks: number;
+  /** Average kitchen time until an order's first item is ready, restaurant minutes. */
+  cookMinutes: number;
+  /** Average time before a waiter notices a table needs something, without AI (minutes). */
+  manualNoticeMinutes: number;
+  /** Time from the camera seeing it to the waiter's alert, with AI (seconds). */
+  aiNoticeSeconds: number;
+  /** How long a party waits at the door for a table before leaving (minutes). */
+  doorPatienceMinutes: number;
+}
+
 export interface Settings {
+  /** Service SLA in restaurant time: seated until the first food or drink (default 12 min). */
   slaSeconds: number;
   avgCheckIdr: number;
   tableCount: number;
-  demoSpeed: 1 | 3 | 10;
+  /** Simulator clock speed: 30, 60 or 120 restaurant seconds per real second. */
+  demoSpeed: number;
+  /** Camera filter, real seconds: a person must stay this long to count as seated. */
   dwellSeconds: number;
+  /** Camera filter, real seconds: a person must be gone this long to count as left. */
   graceSeconds: number;
   /** AI Cashflow Supervisor: Minimum order policy during peak rush */
   minSpendIdr: number;
   /** Maximum dining dwell window in minutes before minimum-spend check triggers */
   maxDwellMins: number;
-  /** Demo time-scale multiplier so 2 hours can be demonstrated in seconds (e.g., 60 = 1 real sec -> 1 sim min) */
+  /** @deprecated Dwell now runs on the restaurant clock; kept so older saves still load. */
   cashflowTimeScale: number;
+  /** 2D rush simulator scenario. */
+  rush: RushAssumptions;
 }
 
 export interface StaffMember {
@@ -190,6 +225,35 @@ export interface SimStats {
   turns: number;
   queueDepth: number;
   simMs: number;
+  /** Orders in the kitchen (waiting or cooking). */
+  kitchenOrders: number;
+  /** Waiters busy right now, and on shift. */
+  staffBusy: number;
+  staffTotal: number;
+  /** 0..1 through the rush (1 = the rush is over). */
+  rushProgress: number;
+}
+
+/** Where a simulated table is in service, for the floor plan. */
+export type SimStage =
+  | "empty"
+  | "needs_waiter"
+  | "ordering"
+  | "in_kitchen"
+  | "food_ready"
+  | "serving"
+  | "eating"
+  | "needs_clearing"
+  | "clearing";
+
+/** One point of the A/B over-time chart (both worlds share the clock). */
+export interface SimSample {
+  /** Simulation seconds. */
+  t: number;
+  aiLost: number;
+  manualLost: number;
+  aiQueue: number;
+  manualQueue: number;
 }
 
 /** A normalised detection box (0..1 frame coords). */

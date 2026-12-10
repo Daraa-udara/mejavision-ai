@@ -80,7 +80,7 @@ export async function runClaudeAgent(args: {
     messages = [
       {
         role: "user",
-        content: `Manager's operational goal: "${goal}"\nSLA threshold: ${snap.settings.slaSeconds}s. Average check per guest: Rp${snap.settings.avgCheckIdr.toLocaleString("id-ID")}. Input mode: ${snap.source}.`,
+        content: `Manager's operational goal: "${goal}"\nSLA threshold: ${snap.settings.slaSeconds}s (${Math.round(snap.settings.slaSeconds / 60)} min, seated until first food or drink; all *_sec fields are restaurant time). Average check per guest: Rp${snap.settings.avgCheckIdr.toLocaleString("id-ID")}. Input mode: ${snap.source}.`,
       },
     ];
   } else {

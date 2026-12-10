@@ -38,6 +38,7 @@ export default function KpiStrip() {
   const clock = useFloorStore((s) => s.clock);
   const settings = useFloorStore((s) => s.settings);
   const queueDepth = useFloorStore((s) => s.sim.queueDepth);
+  const source = useFloorStore((s) => s.source);
 
   const sla = k.slaTotal ? Math.round((k.slaMet / k.slaTotal) * 100) : null;
   const avgDirty = k.dirtyCleanCount ? k.dirtyIdleMsTotal / k.dirtyCleanCount : 0;
@@ -54,7 +55,7 @@ export default function KpiStrip() {
       <Kpi
         label="Session Revenue"
         value={formatIdrShort(k.revenueIdr)}
-        sub={`${k.turns} turns · live store`}
+        sub={source === "sim" ? `${k.turns} turns · live store` : `${k.turns} turns · est. from avg check`}
         tone="text-emerald-700"
         accent="bg-[#10B981]"
       />

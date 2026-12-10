@@ -59,11 +59,22 @@ export function defaultConfig(slaSeconds: number, dwellSeconds = 1.5, graceSecon
 }
 
 /**
+ * Timings for the 2D simulator. Its observations are exact (no detector
+ * flicker, no guest hidden behind a waiter), so nothing needs smoothing. The
+ * smoothing windows would even hide real changes: a table cleared and
+ * re-seated within the 5 s grace looked like the same party still eating,
+ * so the new party's wait (and its red SLA timer) never showed.
+ */
+export function simConfig(base: SMConfig): SMConfig {
+  return { ...base, dwellMs: 0, graceMs: 0, flickerMs: 0, tablewareHoldMs: 0, strayTablewareMs: 0, minWalkawayMs: 0 };
+}
+
+/**
  * Timings for real cameras (demo clip and webcam). A seated guest is often
  * hidden for a few seconds by someone walking past, so "they left" needs a
  * longer absence; someone pausing next to a table is not a seated party; a
  * small glass is missed now and then, so leftover tableware must persist,
- * and be gone, for longer. The simulator keeps the base timings.
+ * and be gone, for longer.
  */
 export function cameraConfig(base: SMConfig): SMConfig {
   return {
@@ -105,6 +116,7 @@ export function createTable(
     overrideUntil: null,
     lastObs: null,
     posItems: [],
+    posEstimated: false,
     posBillIdr: 0,
     baseDwellMins: 0,
     vipExempt: false,
@@ -247,6 +259,7 @@ function resetToAvailable(t: TableState, now: number): TableState {
     kitchenPriority: "normal",
     personSince: null,
     posItems: [],
+    posEstimated: false,
     posBillIdr: 0,
     baseDwellMins: 0,
     vipExempt: false,

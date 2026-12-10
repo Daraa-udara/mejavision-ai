@@ -41,6 +41,7 @@ function BrandMark({ href, compact = false }: { href: string; compact?: boolean 
   return (
     <Link
       href={href}
+      aria-label="MejaVision AI home"
       className="group flex shrink-0 items-center gap-2.5 font-display text-[15px] font-bold tracking-tight text-zinc-900"
     >
       <span className="relative grid h-8 w-8 place-items-center rounded-xl bg-[#18181B] text-white shadow-sm transition-transform duration-200 group-hover:scale-105">
@@ -268,6 +269,8 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
                     key={href}
                     href={href}
                     prefetch={true}
+                    aria-label={label}
+                    aria-current={active ? "page" : undefined}
                     className={`relative flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors sm:text-[13px] ${
                       active ? "text-white" : "text-zinc-600 hover:text-zinc-950"
                     }`}

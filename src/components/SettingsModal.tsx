@@ -7,6 +7,7 @@ import { audit, getState, updateSettings, useStore } from "@/lib/store";
 import { floorEngine } from "@/lib/floorEngine";
 import type { Settings } from "@/lib/types";
 import { formatIdr } from "@/lib/economics";
+import { DEFAULT_SIM_SPEED, LIMITS, SIM_SPEEDS, isSimSpeed, speedHint } from "@/lib/timing";
 
 export default function SettingsModal({ onClose }: { onClose: () => void }) {
   const current = useStore((s) => s.settings);
@@ -22,14 +23,15 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
     const prev = getState().settings;
     const clean: Settings = {
       ...draft,
-      slaSeconds: Math.min(1800, Math.max(5, Math.round(draft.slaSeconds) || 15)),
+      // Restaurant time: 3 to 45 minutes, in whole minutes.
+      slaSeconds: Math.min(45, Math.max(3, Math.round(draft.slaSeconds / 60) || LIMITS.slaMinutes)) * 60,
       avgCheckIdr: Math.min(5_000_000, Math.max(5_000, Math.round(draft.avgCheckIdr) || 85_000)),
       tableCount: Math.min(12, Math.max(4, Math.round(draft.tableCount) || 8)),
       graceSeconds: Math.min(60, Math.max(1, draft.graceSeconds || 5)),
       dwellSeconds: Math.min(10, Math.max(0.5, draft.dwellSeconds || 1.5)),
       minSpendIdr: Math.min(2_000_000, Math.max(10_000, Math.round(draft.minSpendIdr) || 50_000)),
-      maxDwellMins: Math.min(360, Math.max(15, Math.round(draft.maxDwellMins) || 120)),
-      cashflowTimeScale: Math.min(180, Math.max(1, Math.round(draft.cashflowTimeScale) || 60)),
+      maxDwellMins: Math.min(360, Math.max(30, Math.round(draft.maxDwellMins) || LIMITS.maxDwellMinutes)),
+      demoSpeed: isSimSpeed(draft.demoSpeed) ? draft.demoSpeed : DEFAULT_SIM_SPEED,
     };
     updateSettings(clean);
     const changed = (Object.keys(clean) as (keyof Settings)[]).filter((k) => clean[k] !== prev[k]);
@@ -81,13 +83,16 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-zinc-700">SLA threshold (sec)</span>
+              <span className="mb-1 block text-xs font-medium text-zinc-700">Service SLA (min, 3–45)</span>
               <input
                 type="number"
+                min={3}
+                max={45}
                 className={field}
-                value={draft.slaSeconds}
-                onChange={(e) => setDraft({ ...draft, slaSeconds: Number(e.target.value) })}
+                value={draft.slaSeconds / 60}
+                onChange={(e) => setDraft({ ...draft, slaSeconds: Number(e.target.value) * 60 })}
               />
+              <span className="mt-1 block text-[10.5px] leading-snug text-zinc-500">Seated until the first food or drink. Past it the table turns red.</span>
             </label>
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-zinc-700">Table count (4–12)</span>
@@ -144,26 +149,12 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
                 />
               </label>
             </div>
-            <label className="mt-3 block">
-              <div className="mb-1 flex justify-between text-xs font-medium text-zinc-700">
-                <span>Demo time-scale (1 real sec = sim mins)</span>
-                <span className="font-mono text-violet-700">{draft.cashflowTimeScale}×</span>
-              </div>
-              <input
-                type="range"
-                min={1}
-                max={120}
-                value={draft.cashflowTimeScale}
-                onChange={(e) => setDraft({ ...draft, cashflowTimeScale: Number(e.target.value) })}
-                className="mv-slider w-full"
-              />
-            </label>
           </div>
 
           <div>
-            <span className="mb-1.5 block text-xs font-medium text-zinc-700">Simulator speed</span>
+            <span className="mb-1.5 block text-xs font-medium text-zinc-700">Simulator speed (2D rush)</span>
             <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-1">
-              {([1, 3, 10] as const).map((v) => {
+              {SIM_SPEEDS.map((v) => {
                 const active = draft.demoSpeed === v;
                 return (
                   <button
@@ -173,6 +164,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
                       active ? "text-white" : "text-zinc-600 hover:text-zinc-900"
                     }`}
                     onClick={() => setDraft({ ...draft, demoSpeed: v })}
+                    title={speedHint(v)}
                   >
                     {active && (
                       <motion.span
@@ -186,11 +178,12 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
                 );
               })}
             </div>
+            <span className="mt-1 block text-[10.5px] text-zinc-500">{speedHint(draft.demoSpeed)}. Cameras always run in real time.</span>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-zinc-700">CV Dwell filter (s)</span>
+              <span className="mb-1 block text-xs font-medium text-zinc-700">Camera seat filter (real s)</span>
               <input
                 type="number"
                 step={0.5}
@@ -200,7 +193,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs font-medium text-zinc-700">Exit grace (s)</span>
+              <span className="mb-1 block text-xs font-medium text-zinc-700">Camera exit grace (real s)</span>
               <input
                 type="number"
                 className={field}
@@ -211,7 +204,8 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
           </div>
 
           <p className="rounded-xl border border-black/[0.06] bg-[#F6F6F4] px-3 py-2 text-[11px] leading-relaxed text-zinc-500">
-            Changing table count or SLA restarts the floor simulator. All changes are logged to the immutable FNV-1a audit trail.
+            Timers count restaurant time. The two camera filters are real seconds that smooth detector noise; the simulator does not
+            use them. Changing table count or SLA restarts the floor simulator. All changes are logged to the immutable FNV-1a audit trail.
           </p>
         </div>
 

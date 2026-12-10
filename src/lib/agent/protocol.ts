@@ -16,6 +16,8 @@ export interface FloorSnapshotTable {
   hasVoucher: boolean;
   /** AI Cashflow Supervisor + POS fields (optional for backwards compatibility) */
   posBillIdr?: number;
+  /** True when no till is connected and the bill is guests × average check. */
+  posEstimated?: boolean;
   posItems?: PosItem[];
   dwellMins?: number;
   isLowYield?: boolean;
