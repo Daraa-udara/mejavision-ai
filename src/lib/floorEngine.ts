@@ -43,6 +43,9 @@ function synthPosCheck(guests: number, avgCheckIdr: number, idSeed: string): { i
   return { items, total: (mainPrice + drinkPrice) * g };
 }
 
+/** Input mode the landing-page tour switched away from, restored when the dashboard opens. */
+const TOUR_RESUME_KEY = "mejavision-tour-resume-source";
+
 class FloorEngine {
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastReal = 0;
@@ -86,6 +89,36 @@ class FloorEngine {
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  /**
+   * The landing page's 3D tour, when no other tab runs the floor: it shows
+   * its own simulated café. A camera mode has no video on that page (its clock
+   * would stand still), so the mode the dashboard was in is remembered and
+   * put back by restoreAfterTour() when the dashboard opens.
+   */
+  startTourPreview() {
+    this.start();
+    const s = getState();
+    if (s.source === "sim") return;
+    try {
+      localStorage.setItem(TOUR_RESUME_KEY, s.source);
+    } catch {
+      /* private mode: the dashboard just opens in the simulator */
+    }
+    this.setSource("sim");
+  }
+
+  /** Put back the input mode the 3D tour switched away from (see startTourPreview). */
+  restoreAfterTour() {
+    let mode: string | null = null;
+    try {
+      mode = localStorage.getItem(TOUR_RESUME_KEY);
+      localStorage.removeItem(TOUR_RESUME_KEY);
+    } catch {
+      return;
+    }
+    if ((mode === "demo" || mode === "webcam") && getState().source === "sim") this.setSource(mode);
   }
 
   /** Register as a passive mirror (no tick) so commands from this tab still route correctly. */

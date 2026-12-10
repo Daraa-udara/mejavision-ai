@@ -10,7 +10,6 @@ import {
   ArrowLeft,
   ArrowRight,
   BarChart3,
-  Bot,
   ChevronDown,
   LayoutDashboard,
   Lock,
@@ -226,7 +225,6 @@ function PublicLandingHeader({ isLogin }: { isLogin: boolean }) {
 function DashboardShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [agentEngine, setAgentEngine] = useState<{ engine: string; model: string | null } | null>(null);
   const urgent = useFloorStore((s) => s.tables.filter((t) => t.status === "URGENT").length);
   const openTasks = useFloorStore((s) => s.staffTasks.filter((tk) => !tk.completed).length);
 
@@ -235,6 +233,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
     floorEngine.attachPassive();
     if (path === "/dashboard") {
       floorEngine.start();
+      floorEngine.restoreAfterTour();
       return;
     }
     const t = setTimeout(() => {
@@ -242,13 +241,6 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
     }, 900);
     return () => clearTimeout(t);
   }, [path]);
-
-  useEffect(() => {
-    fetch("/api/agent")
-      .then((r) => r.json())
-      .then(setAgentEngine)
-      .catch(() => setAgentEngine({ engine: "local", model: null }));
-  }, []);
 
   const staffBadge = urgent + openTasks;
 
@@ -302,19 +294,6 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
           </nav>
 
           <div className="hidden items-center gap-2 lg:flex">
-            {agentEngine && (
-              <span
-                className="chip border border-black/[0.08] bg-white text-zinc-700"
-                title={
-                  agentEngine.engine !== "local"
-                    ? `Live LLM tool-calling (${agentEngine.model})`
-                    : "Deterministic multi-step reasoning engine"
-                }
-              >
-                <Bot className="h-3 w-3 text-[#EA580C]" />
-                {agentEngine.engine !== "local" ? agentEngine.model : "Local Reasoner"}
-              </span>
-            )}
             <span
               className="chip border border-emerald-600/20 bg-emerald-50 text-emerald-800"
               title="Edge CV runs 100% in-browser. No video frames or facial data ever leave the device."
@@ -356,7 +335,7 @@ function ShellRouter({ children }: { children: React.ReactNode }) {
     if (!isLanding) return;
     floorEngine.attachPassive();
     const t = setTimeout(() => {
-      if (!floorEngine.active && Date.now() - lastRemoteSnapshotAt() > 900) floorEngine.start();
+      if (!floorEngine.active && Date.now() - lastRemoteSnapshotAt() > 900) floorEngine.startTourPreview();
     }, 900);
     return () => clearTimeout(t);
   }, [isLanding]);

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Component, useEffect, useMemo, useState } from "react";
+import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
@@ -35,6 +35,7 @@ import {
 } from "@/lib/status";
 import { formatIdr, formatIdrShort, summarize } from "@/lib/economics";
 import { floorEngine } from "@/lib/floorEngine";
+import { RushControl, StatusLegend, TableInspector, TourEventFeed } from "./TourPanels";
 
 // Strictly load Three.js / R3F client-only inside this Client Component wrapper (NEVER in page.tsx).
 const RestaurantDiorama = dynamic(() => import("./RestaurantDiorama"), {
@@ -115,6 +116,9 @@ const STATIONS: StationDef[] = [
     defaultRoofOpen: true,
   },
 ];
+
+/** How long the auto-tour stays on each station. */
+const AUTO_TOUR_MS = 7000;
 
 /** WebGL capability check (runs only on client). */
 function detectWebGL(): boolean {
@@ -221,6 +225,11 @@ export default function DioramaClientWrapper() {
   const [webglOk, setWebglOk] = useState(true);
   const [debugMode, setDebugMode] = useState(false);
   const [perf, setPerf] = useState<{ calls: number; triangles: number; fps: number } | null>(null);
+  /** A table the visitor clicked: the camera flies to it and its details open. */
+  const [selected, setSelected] = useState<string | null>(null);
+  /** The tour is on screen and the tab is visible (otherwise nothing renders or advances). */
+  const [visible, setVisible] = useState(true);
+  const rootRef = useRef<HTMLDivElement>(null);
 
   const tables = useFloorStore((s) => s.tables);
   const clock = useFloorStore((s) => s.clock);
@@ -230,6 +239,7 @@ export default function DioramaClientWrapper() {
   const sim = useFloorStore((s) => s.sim);
   const audit = useFloorStore((s) => s.audit);
   const station5Approved = useFloorStore((s) => s.station5Approved);
+  const source = useFloorStore((s) => s.source);
   const approveSoftUpsell = useFloorStore((s) => s.approveSoftUpsell);
 
   useEffect(() => {
@@ -238,15 +248,44 @@ export default function DioramaClientWrapper() {
     floorEngine.attachPassive();
   }, []);
 
-  // Auto-tour progression every 7s when enabled
+  // Auto-tour: each station gets a full AUTO_TOUR_MS (shown by the progress
+  // bar), counted from when it appeared, including right after pressing play.
   useEffect(() => {
-    if (!autoTour) return;
-    const id = setInterval(() => {
+    if (!autoTour || !visible) return;
+    const id = setTimeout(() => {
       setRoofOverride(null);
       setStation((s) => (s + 1) % STATIONS.length);
-    }, 7000);
-    return () => clearInterval(id);
-  }, [autoTour]);
+    }, AUTO_TOUR_MS);
+    return () => clearTimeout(id);
+  }, [autoTour, station, visible]);
+
+  // Scrolled away or tab hidden: stop rendering the 3D scene and the auto-tour.
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    let onScreen = true;
+    const update = () => setVisible(onScreen && !document.hidden);
+    const io = new IntersectionObserver(([e]) => {
+      onScreen = e.intersectionRatio > 0.15;
+      update();
+    }, { threshold: [0, 0.15, 0.5] });
+    io.observe(el);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      io.disconnect();
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+
+  const selectTable = useCallback((id: string) => {
+    setAutoTour(false);
+    setRoofOverride(true);
+    setSelected((cur) => (cur === id ? null : id));
+  }, []);
+  const closeTable = useCallback(() => {
+    setSelected(null);
+    setRoofOverride(null);
+  }, []);
 
   const currentStation = STATIONS[station];
   const roofOpen = roofOverride !== null ? roofOverride : currentStation.defaultRoofOpen;
@@ -292,11 +331,34 @@ export default function DioramaClientWrapper() {
     [tables.length, settings.avgCheckIdr],
   );
 
-  const goStation = (idx: number) => {
+  const goStation = useCallback((idx: number) => {
     setAutoTour(false);
     setRoofOverride(null);
+    setSelected(null);
     setStation(idx);
-  };
+  }, []);
+
+  // Keyboard, only while the tour is on screen: ← → stations, Space play/pause, Esc closes a table.
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      // A focused button or link handles Space/Enter itself.
+      if (el && /^(BUTTON|A)$/.test(el.tagName) && (e.key === " " || e.key === "Enter")) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const r = rootRef.current?.getBoundingClientRect();
+      if (!r || r.top > window.innerHeight * 0.5 || r.bottom < window.innerHeight * 0.5) return;
+      if (e.key === "ArrowRight") goStation((station + 1) % STATIONS.length);
+      else if (e.key === "ArrowLeft") goStation((station + STATIONS.length - 1) % STATIONS.length);
+      else if (e.key === " ") setAutoTour((v) => !v);
+      else if (e.key === "Escape") closeTable();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visible, station, goStation, closeTable]);
 
   // Dynamic store-computed telemetry pill per station (zero fabricated static numbers)
   const telemetryPill = useMemo(() => {
@@ -327,6 +389,7 @@ export default function DioramaClientWrapper() {
   return (
     <div
       id="tour"
+      ref={rootRef}
       className="relative h-[calc(100dvh-3.5rem)] min-h-[620px] max-h-[960px] w-full overflow-hidden border-b border-black/[0.07] bg-[#F5F3EE] text-zinc-900"
     >
       {/* Full-stage 3D Architectural Canvas (with WebGL fallback) */}
@@ -339,6 +402,9 @@ export default function DioramaClientWrapper() {
               resetTick={resetTick}
               showLabels={showLabels}
               onMetrics={debugMode ? setPerf : undefined}
+              focusTableId={selected}
+              onSelectTable={selectTable}
+              active={visible}
             />
           </WebGLErrorBoundary>
         ) : (
@@ -350,17 +416,30 @@ export default function DioramaClientWrapper() {
       {debugMode && perf && (
         <div
           data-testid="perf-debug"
-          className="absolute left-5 top-4 z-30 rounded-full border border-black/10 bg-[#18181B]/95 px-3 py-1 font-mono text-[11px] font-semibold text-white shadow-md"
+          className="absolute left-5 top-14 z-30 rounded-full border border-black/10 bg-[#18181B]/95 px-3 py-1 font-mono text-[11px] font-semibold text-white shadow-md"
         >
           {perf.calls} draw calls · {perf.fps} FPS · {perf.triangles.toLocaleString()} tris
         </div>
       )}
 
+      {/* Top-left: what the colours mean, and a hint that tables are clickable */}
+      <div className="pointer-events-none absolute left-5 top-4 z-20 hidden flex-col items-start gap-1.5 lg:flex">
+        <StatusLegend />
+        <span className="rounded-full bg-white/80 px-2.5 py-0.5 text-[10.5px] text-zinc-500">
+          Click a table for details · ← → stations · Space auto-tour
+        </span>
+      </div>
+
+      {/* Phones: live rush control top-right (the desktop strip is hidden there) */}
+      <div className="absolute right-3 top-3 z-30 sm:hidden">
+        <RushControl compact />
+      </div>
+
       {/* Subtle top-right Simulated Live Telemetry status strip */}
       <div className="pointer-events-none absolute right-5 top-4 z-20 hidden flex-col items-end gap-1.5 sm:flex">
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-black/8 bg-white/95 px-3 py-1.5 text-[11px] font-medium text-zinc-700 shadow-sm">
           <span className="h-2 w-2 rounded-full bg-[#10B981]" />
-          <span>Interactive 3D Tour · Simulated Telemetry</span>
+          <span>Interactive 3D Tour · {source === "sim" ? "Simulated Telemetry" : "Mirroring your live dashboard"}</span>
           <span className="text-zinc-300">·</span>
           <span className="font-mono font-semibold text-zinc-900">{formatIdrShort(kpis.revenueIdr)}</span>
         </div>
@@ -373,11 +452,27 @@ export default function DioramaClientWrapper() {
             {metrics.urgentCount} Urgent SLA Alert{metrics.urgentCount > 1 ? "s" : ""}
           </Link>
         )}
+        <div className="pointer-events-auto">
+          <RushControl />
+        </div>
+        {!selected && <TourEventFeed onPick={selectTable} />}
       </div>
+
+      {/* Table details: a side card on larger screens, a bottom sheet on phones */}
+      <AnimatePresence>
+        {selected && (
+          <div
+            key="inspector"
+            className="absolute inset-x-3 bottom-3 z-40 sm:inset-x-auto sm:bottom-auto sm:right-5 sm:top-[150px] sm:w-[330px]"
+          >
+            <TableInspector tableId={selected} onClose={closeTable} dashboardHref={dashboardHref} />
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Station 5 Interactive Live HITL Approval Card (floating right above bottom-right controls) */}
       <AnimatePresence>
-        {station === 4 && (
+        {station === 4 && !selected && (
           <motion.div
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -450,7 +545,7 @@ export default function DioramaClientWrapper() {
       </AnimatePresence>
 
       {/* Bottom-Left Anchored Frosted Storytelling HUD Card + Horizontal 6-Station Icon Dock */}
-      <div className="absolute bottom-5 left-4 z-30 flex w-[calc(100vw-2rem)] max-w-[408px] flex-col gap-2.5 sm:left-8">
+      <div className={`absolute bottom-5 left-4 z-30 w-[calc(100vw-2rem)] max-w-[408px] flex-col gap-2.5 sm:left-8 ${selected ? "hidden sm:flex" : "flex"}`}>
         <AnimatePresence mode="wait">
           <motion.div
             key={station}
@@ -465,10 +560,31 @@ export default function DioramaClientWrapper() {
                 <span className="h-1.5 w-1.5 rounded-full bg-[#EA580C]" />
                 {currentStation.badge}
               </span>
-              <span className="font-mono text-[10px] font-semibold text-zinc-400">
-                {station + 1} / {STATIONS.length}
+              <span className="flex items-center gap-2">
+                {/* Phones have no room for the corner controls: auto-tour lives here. */}
+                <button
+                  onClick={() => setAutoTour((v) => !v)}
+                  aria-label={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
+                  className="grid h-6 w-6 place-items-center rounded-full border border-black/10 bg-white text-zinc-700 sm:hidden"
+                >
+                  {autoTour ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                </button>
+                <span className="whitespace-nowrap font-mono text-[10px] font-semibold text-zinc-400">
+                  {station + 1} / {STATIONS.length}
+                </span>
               </span>
             </div>
+            {autoTour && (
+              <div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-black/[0.06]" aria-hidden>
+                <motion.div
+                  key={`progress-${station}`}
+                  className="h-full rounded-full bg-[#EA580C]"
+                  initial={{ width: "0%" }}
+                  animate={{ width: "100%" }}
+                  transition={{ duration: AUTO_TOUR_MS / 1000, ease: "linear" }}
+                />
+              </div>
+            )}
 
             <h1 className="mt-2 font-display text-xl font-bold leading-snug tracking-tight text-zinc-900 sm:text-[22px]">
               {currentStation.headline}

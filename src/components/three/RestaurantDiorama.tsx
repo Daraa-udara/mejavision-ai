@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { useFloorStore } from "@/store/useFloorStore";
@@ -71,16 +71,47 @@ function PerfReporter({ onMetrics }: { onMetrics?: (m: PerfMetrics) => void }) {
   return null;
 }
 
+/** Width/height the station shots were framed for. */
+const DESIGN_ASPECT = 1.35;
+
+/** How far the camera pulls back so a wide-framed shot fits this canvas (1 = as framed). */
+function framePull(size: { width: number; height: number }) {
+  return Math.min(2.4, Math.max(1, DESIGN_ASPECT / (size.width / Math.max(1, size.height))));
+}
+
+/** Haze for depth; it moves back with the camera so a phone's wider shot is not washed out. */
+function SceneFog() {
+  const size = useThree((st) => st.size);
+  const pull = framePull(size);
+  return <fog attach="fog" args={["#F5F3EE", 38 * pull, 72 * pull]} />;
+}
+
 /** Smooth damped Low-FOV Perspective camera rig + subtle pointer parallax. */
 function CameraRig({
   station,
   resetTick,
+  focusTableId,
 }: {
   station: number;
   resetTick: number;
+  /** A table picked by the visitor: the camera flies to it, whatever the station. */
+  focusTableId: string | null;
 }) {
-  const { camera } = useThree();
+  const { camera, size } = useThree();
   const tables = useFloorStore((s) => s.tables);
+
+  // The station shots are framed for a wide screen. On a narrow (portrait)
+  // one the café would be cropped to a slice, so the camera pulls back until
+  // the same width fits, and the picture moves up out from under the
+  // storytelling card that covers the lower part of a phone screen.
+  const pull = framePull(size);
+  useEffect(() => {
+    const cam = camera as THREE.PerspectiveCamera;
+    if (!cam.isPerspectiveCamera) return;
+    if (pull > 1.05) cam.setViewOffset(size.width, size.height, 0, size.height * 0.18, size.width, size.height);
+    else cam.clearViewOffset();
+    cam.updateProjectionMatrix();
+  }, [camera, size.width, size.height, pull]);
   const settings = useFloorStore((s) => s.settings);
   const queueDepth = useFloorStore((s) => s.sim.queueDepth);
 
@@ -112,12 +143,12 @@ function CameraRig({
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.1);
     const base = STATION_CAMERAS[station] ?? STATION_CAMERAS[0];
-    const targetPos: [number, number, number] =
-      station === 2
-        ? [focusCoords[0] - 5.4, 6.0, focusCoords[1] + 7.6]
-        : base.position;
-    const targetLook: [number, number, number] =
-      station === 2 ? [focusCoords[0], 0.85, focusCoords[1]] : base.target;
+    const picked = focusTableId ? TABLE_COORDS[focusTableId] : undefined;
+    const focus = picked ?? focusCoords;
+    const closeUp = !!picked || station === 2;
+    const shotPos: [number, number, number] = closeUp ? [focus[0] - 5.4, 6.0, focus[1] + 7.6] : base.position;
+    const targetLook: [number, number, number] = closeUp ? [focus[0], 0.85, focus[1]] : base.target;
+    const targetPos = shotPos.map((v, i) => targetLook[i] + (v - targetLook[i]) * pull) as [number, number, number];
 
     if (!initRef.current) {
       camera.position.set(...targetPos);
@@ -144,18 +175,78 @@ function CameraRig({
   return null;
 }
 
+/**
+ * An invisible click target over every table, plus a ring under the one that
+ * is hovered or picked. Clicking a table opens its details in the tour.
+ */
+function TableHitTargets({
+  selected,
+  onSelect,
+}: {
+  selected: string | null;
+  onSelect: (id: string) => void;
+}) {
+  const tables = useFloorStore((s) => s.tables);
+  const [hover, setHover] = useState<string | null>(null);
+  const gl = useThree((st) => st.gl);
+  useEffect(() => {
+    gl.domElement.style.cursor = hover ? "pointer" : "";
+  }, [hover, gl]);
+  return (
+    <group>
+      {tables.slice(0, 8).map((t) => {
+        const c = TABLE_COORDS[t.id];
+        if (!c) return null;
+        const on = hover === t.id || selected === t.id;
+        return (
+          <group key={t.id} position={[c[0], 0, c[1]]}>
+            <mesh
+              position={[0, 0.6, 0]}
+              onPointerOver={(e) => {
+                e.stopPropagation();
+                setHover(t.id);
+              }}
+              onPointerOut={() => setHover((h) => (h === t.id ? null : h))}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelect(t.id);
+              }}
+            >
+              <boxGeometry args={[1.5, 1.3, 1.4]} />
+              <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+            </mesh>
+            {on && (
+              <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.012, 0]}>
+                <ringGeometry args={[0.92, 1.0, 48]} />
+                <meshBasicMaterial color={selected === t.id ? "#EA580C" : "#18181B"} transparent opacity={selected === t.id ? 0.9 : 0.35} />
+              </mesh>
+            )}
+          </group>
+        );
+      })}
+    </group>
+  );
+}
+
 function RestaurantDiorama({
   station,
   roofOpen,
   resetTick,
   showLabels = true,
   onMetrics,
+  focusTableId = null,
+  onSelectTable,
+  active = true,
 }: {
   station: number;
   roofOpen: boolean;
   resetTick: number;
   showLabels?: boolean;
   onMetrics?: (m: PerfMetrics) => void;
+  focusTableId?: string | null;
+  onSelectTable?: (id: string) => void;
+  /** Off screen (or the tab is hidden): stop rendering frames. */
+  active?: boolean;
 }) {
   // Local 3D-layer visual override set preventing duplicate dirty plates during waiter pickup
   const hiddenDirtyTableIdsRef = useRef<Set<string>>(new Set());
@@ -164,20 +255,21 @@ function RestaurantDiorama({
     <Canvas
       shadows
       dpr={[1, 1.25]}
-      camera={{ fov: 28, near: 0.1, far: 120, position: STATION_CAMERAS[0].position }}
+      camera={{ fov: 28, near: 0.1, far: 220, position: STATION_CAMERAS[0].position }}
       gl={{
         antialias: true,
         powerPreference: "high-performance",
         toneMapping: THREE.ACESFilmicToneMapping,
         toneMappingExposure: 1.02,
       }}
+      frameloop={active ? "always" : "never"}
       className="h-full w-full"
     >
       <color attach="background" args={["#F5F3EE"]} />
-      <fog attach="fog" args={["#F5F3EE", 38, 72]} />
+      <SceneFog />
 
       <LightingRig />
-      <CameraRig station={station} resetTick={resetTick} />
+      <CameraRig station={station} resetTick={resetTick} focusTableId={focusTableId} />
       <PerfReporter onMetrics={onMetrics} />
 
       <RestaurantInterior
@@ -190,6 +282,7 @@ function RestaurantDiorama({
         hiddenDirtyTableIdsRef={hiddenDirtyTableIdsRef}
       />
       <TelemetryOverlays station={station} roofOpen={roofOpen} showLabels={showLabels} />
+      {onSelectTable && <TableHitTargets selected={focusTableId} onSelect={onSelectTable} />}
     </Canvas>
   );
 }

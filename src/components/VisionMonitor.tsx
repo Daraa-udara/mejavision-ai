@@ -24,12 +24,13 @@ import { floorEngine } from "@/lib/floorEngine";
 import { getState, setState, useStore } from "@/lib/store";
 import { loadTableClassifier, type TableClassifier } from "@/lib/tableClassifier";
 import { loadPersonDetector, type PersonDetector } from "@/lib/personDetector";
+import { EVENT_TEXT } from "@/lib/eventText";
 import { DEMO_H, DEMO_SRC, DEMO_W, DEMO_ZONES } from "@/lib/cafeCctv";
 import { VisionPipeline, autoScanTables, expand, loadModel } from "@/lib/visionEngine";
 import { STATUS_META } from "@/lib/status";
 import { activeTimerMs } from "@/lib/stateMachine";
 import { formatClock } from "@/lib/economics";
-import type { FloorEvent, ROI, TableState } from "@/lib/types";
+import type { ROI, TableState } from "@/lib/types";
 
 type ModelLoad = "idle" | "loading" | "ready" | "error";
 type CocoModel = import("@tensorflow-models/coco-ssd").ObjectDetection;
@@ -790,14 +791,6 @@ function TableEvidence({
   );
 }
 
-const EVENT_TEXT: Record<FloorEvent["kind"], (e: FloorEvent) => string> = {
-  SEATED: () => "guests sat down → Waiting",
-  SERVED: (e) => `food or drinks seen → Dining${e.waitMs !== undefined ? ` (waited ${formatClock(e.waitMs)})` : ""}`,
-  SLA_ESCALATED: () => "no food or drinks within the SLA → Urgent",
-  LEFT: () => "guests left",
-  CLEANED: () => "table clear → Available",
-  WALKAWAY: () => "guests left before being served",
-};
 
 /** The last status changes, in plain words, so a viewer can follow the clip. */
 function ChangeFeed() {
