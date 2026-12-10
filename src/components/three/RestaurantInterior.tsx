@@ -237,12 +237,14 @@ function InstancedDiningTables({
   const stemRef = useRef<THREE.InstancedMesh>(null);
   const baseRef = useRef<THREE.InstancedMesh>(null);
   const dummy = useMemo(() => new THREE.Object3D(), []);
-  const count = Math.max(1, tableStates.length);
+  const zeroMatrix = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
+  const maxCount = 8;
 
   useEffect(() => {
     if (!topRef.current || !stemRef.current || !baseRef.current) return;
-    tableStates.forEach(({ table }, idx) => {
-      const [tx, tz] = TABLE_COORDS[table.id] ?? [0, 0];
+    const active = tableStates.slice(0, maxCount);
+    active.forEach(({ table }, idx) => {
+      const [tx, tz] = TABLE_COORDS[table.id] ?? TABLE_COORDS[`T${idx + 1}`] ?? [0, 0];
 
       dummy.position.set(tx, METRIC.TABLETOP_Y - METRIC.TABLETOP_THICKNESS / 2, tz);
       dummy.rotation.set(0, 0, 0);
@@ -258,14 +260,19 @@ function InstancedDiningTables({
       dummy.updateMatrix();
       baseRef.current!.setMatrixAt(idx, dummy.matrix);
     });
+    for (let idx = active.length; idx < maxCount; idx++) {
+      topRef.current.setMatrixAt(idx, zeroMatrix);
+      stemRef.current.setMatrixAt(idx, zeroMatrix);
+      baseRef.current.setMatrixAt(idx, zeroMatrix);
+    }
     topRef.current.instanceMatrix.needsUpdate = true;
     stemRef.current.instanceMatrix.needsUpdate = true;
     baseRef.current.instanceMatrix.needsUpdate = true;
-  }, [tableStates, dummy]);
+  }, [tableStates, dummy, zeroMatrix]);
 
   return (
     <group>
-      <instancedMesh ref={topRef} args={[topGeo, undefined, count]} castShadow receiveShadow>
+      <instancedMesh ref={topRef} args={[topGeo, undefined, maxCount]} frustumCulled={false} castShadow receiveShadow>
         <meshStandardMaterial
           map={oakColor}
           roughnessMap={oakRoughness}
@@ -273,11 +280,11 @@ function InstancedDiningTables({
           color={oakColor ? "#FFFFFF" : "#D6B083"}
         />
       </instancedMesh>
-      <instancedMesh ref={stemRef} args={[undefined, undefined, count]} castShadow>
+      <instancedMesh ref={stemRef} args={[undefined, undefined, maxCount]} frustumCulled={false} castShadow>
         <cylinderGeometry args={[0.065, 0.11, 0.69, 8]} />
         <meshStandardMaterial color="#35312E" metalness={0.75} roughness={0.3} />
       </instancedMesh>
-      <instancedMesh ref={baseRef} args={[undefined, undefined, count]} castShadow={false} receiveShadow>
+      <instancedMesh ref={baseRef} args={[undefined, undefined, maxCount]} frustumCulled={false} castShadow={false} receiveShadow>
         <cylinderGeometry args={[0.28, 0.32, 0.04, 10]} />
         <meshStandardMaterial color="#272422" metalness={0.75} roughness={0.3} />
       </instancedMesh>
@@ -473,9 +480,11 @@ function InstancedBistroChairs({
   const cushionRef = useRef<THREE.InstancedMesh>(null);
   const backRef = useRef<THREE.InstancedMesh>(null);
 
-  const count = tableStates.length * 2;
+  const maxChairs = 16;
+  const maxLegs = maxChairs * 6;
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const legDummy = useMemo(() => new THREE.Object3D(), []);
+  const zeroMatrix = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
 
   useEffect(() => {
     if (!frameRef.current || !cushionRef.current || !backRef.current) return;
@@ -484,9 +493,11 @@ function InstancedBistroChairs({
     const cushionColorA = new THREE.Color("#363B40");
     const cushionColorB = new THREE.Color("#687B72");
 
-    for (let tIdx = 0; tIdx < tableStates.length; tIdx++) {
-      const { table, display } = tableStates[tIdx];
-      const slots = getChairSlotsForTable(table.id);
+    const active = tableStates.slice(0, 8);
+    for (let tIdx = 0; tIdx < active.length; tIdx++) {
+      const { table, display } = active[tIdx];
+      const slotId = TABLE_COORDS[table.id] ? table.id : `T${tIdx + 1}`;
+      const slots = getChairSlotsForTable(slotId);
       const isDirty = display === "DIRTY";
       const isAvailable = display === "AVAILABLE";
 
@@ -536,23 +547,31 @@ function InstancedBistroChairs({
       }
     }
 
+    for (let k = cIdx; k < maxChairs; k++) {
+      cushionRef.current.setMatrixAt(k, zeroMatrix);
+      backRef.current.setMatrixAt(k, zeroMatrix);
+    }
+    for (let k = legIdx; k < maxLegs; k++) {
+      frameRef.current.setMatrixAt(k, zeroMatrix);
+    }
+
     frameRef.current.instanceMatrix.needsUpdate = true;
     cushionRef.current.instanceMatrix.needsUpdate = true;
     if (cushionRef.current.instanceColor) cushionRef.current.instanceColor.needsUpdate = true;
     backRef.current.instanceMatrix.needsUpdate = true;
-  }, [tableStates, dummy, legDummy]);
+  }, [tableStates, dummy, legDummy, zeroMatrix]);
 
   return (
     <group>
-      <instancedMesh ref={frameRef} args={[undefined, undefined, Math.max(1, count * 6)]} castShadow={false}>
+      <instancedMesh ref={frameRef} args={[undefined, undefined, maxLegs]} frustumCulled={false} castShadow={false}>
         <cylinderGeometry args={[0.014, 0.012, 1, 5]} />
         <meshStandardMaterial color="#3A3532" metalness={0.75} roughness={0.32} />
       </instancedMesh>
-      <instancedMesh ref={cushionRef} args={[undefined, undefined, Math.max(1, count)]} castShadow={false} receiveShadow>
+      <instancedMesh ref={cushionRef} args={[undefined, undefined, maxChairs]} frustumCulled={false} castShadow={false} receiveShadow>
         <boxGeometry args={[0.42, 0.05, 0.42]} />
         <meshStandardMaterial color="#FFFFFF" roughness={0.92} />
       </instancedMesh>
-      <instancedMesh ref={backRef} args={[undefined, undefined, Math.max(1, count)]} castShadow={false}>
+      <instancedMesh ref={backRef} args={[undefined, undefined, maxChairs]} frustumCulled={false} castShadow={false}>
         <boxGeometry args={[0.42, 0.22, 0.036]} />
         <meshStandardMaterial color="#C89B6C" roughness={0.72} />
       </instancedMesh>

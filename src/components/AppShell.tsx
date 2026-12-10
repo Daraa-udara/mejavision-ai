@@ -337,6 +337,14 @@ function ShellRouter({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!isLanding) return;
     floorEngine.attachPassive();
+    // If this tab already owns the floor engine (e.g. returning from /dashboard
+    // while in Demo CCTV or Live Camera mode), switch straight to the simulated
+    // tour café so tables never disappear; restoreAfterTour() restores camera mode
+    // when reopening /dashboard.
+    if (floorEngine.active) {
+      floorEngine.startTourPreview();
+      return;
+    }
     const t = setTimeout(() => {
       if (!floorEngine.active && Date.now() - lastRemoteSnapshotAt() > 900) floorEngine.startTourPreview();
     }, 900);

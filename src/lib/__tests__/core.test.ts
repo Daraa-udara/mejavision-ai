@@ -9,7 +9,8 @@ import type { Detection } from "../types";
 import { runLocalPlanner, resumeLocalPlanner } from "../agent/localPlanner";
 import { normalizeAction, parseBudgetIdr } from "../agent/tools";
 import type { FloorSnapshot } from "../agent/protocol";
-import { buildAuditEntry, verifyAuditChain, INITIAL_STAFF, emptyKpis } from "../store";
+import { buildAuditEntry, verifyAuditChain, INITIAL_STAFF, emptyKpis, getState, setState } from "../store";
+import { floorEngine } from "../floorEngine";
 import { summarize } from "../economics";
 
 const cfg = defaultConfig(15);
@@ -420,4 +421,25 @@ test("MotionTracker.setCadence: a slow detector needs two passes before a person
   assert.equal(tr.update([d(0)], 0).size, 0);
   const second = d(1200);
   assert.ok(tr.update([second], 1200).has(second));
+});
+
+test("startTourPreview restores all simulated tables after returning from Live Camera mode", () => {
+  try {
+    floorEngine.start();
+    floorEngine.setSource("webcam");
+    assert.equal(getState().source, "webcam");
+    assert.equal(getState().tables.length, 0);
+
+    // Returning to the 3D Tour in the same tab while engine is already active.
+    floorEngine.startTourPreview();
+    assert.equal(getState().source, "sim");
+    assert.equal(getState().tables.length, 8);
+
+    // Even if tables were somehow emptied while in sim mode, startTourPreview rebuilds them.
+    setState({ tables: [] }, false);
+    floorEngine.startTourPreview();
+    assert.equal(getState().tables.length, 8);
+  } finally {
+    floorEngine.stop();
+  }
 });

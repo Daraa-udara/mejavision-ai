@@ -112,11 +112,13 @@ class FloorEngine {
   startTourPreview() {
     this.start();
     const s = getState();
-    if (s.source === "sim") return;
-    try {
-      localStorage.setItem(TOUR_RESUME_KEY, s.source);
-    } catch {
-      /* private mode: the dashboard just opens in the simulator */
+    if (s.source === "sim" && s.tables.length > 0) return;
+    if (s.source !== "sim") {
+      try {
+        localStorage.setItem(TOUR_RESUME_KEY, s.source);
+      } catch {
+        /* private mode: the dashboard just opens in the simulator */
+      }
     }
     this.setSource("sim");
   }
