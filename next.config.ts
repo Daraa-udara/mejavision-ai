@@ -9,6 +9,19 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["lucide-react", "recharts", "framer-motion"],
   },
+  webpack(config) {
+    // ONNX Runtime Web loads its .wasm binaries from jsDelivr via ort.env.wasm.wasmPaths
+    // (see cvWorker.ts and onnxWorker.ts). Do not emit the 27.4 MiB asyncify WASM into
+    // .next/static/media/, which exceeds Cloudflare Workers' 25 MiB static asset limit.
+    config.module.rules.push({
+      test: /ort-wasm.*\.wasm$/,
+      type: "asset/resource",
+      generator: {
+        emit: false,
+      },
+    });
+    return config;
+  },
   async headers() {
     return [
       {
