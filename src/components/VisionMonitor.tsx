@@ -37,7 +37,7 @@ import { getState, setState, useStore } from "@/lib/store";
 import { EVENT_TEXT } from "@/lib/eventText";
 import { DEMO_H, DEMO_SRC, DEMO_W, DEMO_ZONES } from "@/lib/cafeCctv";
 import { CvEngine, type EngineDiagnostics } from "@/lib/cv/cvEngine";
-import { verifyTable } from "@/lib/cv/verifyClient";
+import { aiVerifyNote, verifyConfigured, verifyTable } from "@/lib/cv/verifyClient";
 import { inPoly, polyBounds, type Quad } from "@/lib/cv/geometry";
 import { DEFAULT_QUAD, MAX_ZONES, loadZones, moveQuad, moveVertex, quadAt, quadsFromTables, saveZones } from "@/lib/cv/zones";
 import { PHASE_TEXT, drawOverlay, liveCounts, mainSeconds, mmss, quadOf } from "@/components/vision/drawOverlay";
@@ -198,6 +198,8 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const [health, setHealth] = useState<HealthReport>(HEALTHY);
   const [showBoxes, setShowBoxes] = useState(true);
   const [clip, setClip] = useState({ t: 0, dur: 0, replay: 1, paused: false, loop: true });
+  /** Whether the server has a vision AI key (null until asked, or unknown). */
+  const [aiKeyConfigured, setAiKeyConfigured] = useState<boolean | null>(null);
   const [needsPlay, setNeedsPlay] = useState(false);
   const replayRef = useRef(1);
   const showBoxesRef = useRef(true);
@@ -292,6 +294,19 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   }, [mode]);
 
   const stopEngine = () => engineRef.current?.stop();
+
+  // AI Dish Verify on: ask the server once whether it has a key (local-only otherwise).
+  useEffect(() => {
+    if (!liveUi.aiVerify || aiKeyConfigured !== null) return;
+    let live = true;
+    void verifyConfigured().then((c) => {
+      if (live && c !== null) setAiKeyConfigured(c);
+    });
+    return () => {
+      live = false;
+    };
+  }, [liveUi.aiVerify, aiKeyConfigured]);
+  const aiNote = aiVerifyNote(liveUi.aiVerify, aiKeyConfigured);
 
   // The worker ends with the view.
   useEffect(() => () => engineRef.current?.dispose(), []);
@@ -1575,7 +1590,16 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
                 <input type="checkbox" className="mt-0.5" checked={liveUi.aiVerify} onChange={(e) => updateLive({ aiVerify: e.target.checked })} />
                 <span>
                   AI Dish Verify
-                  <span className="block text-zinc-500">Sends one small picture of the table to the AI when an unnamed dish lingers or a table needs cleaning (at most once per table every 45 s).</span>
+                  <span className="block text-zinc-500">
+                    Checks seated parties with a small picture of their table when no dish is seen locally (most useful on far, low-resolution tables), and
+                    double-checks tables that look dirty only from a table-top change. Runs in the background without slowing the camera, switches to a
+                    backup Gemini model when one is busy, and falls back to local-only detection when the server has no API key.
+                  </span>
+                  {aiNote && (
+                    <span className="mt-0.5 block text-[11px] text-amber-700" role="status">
+                      {aiNote}
+                    </span>
+                  )}
                 </span>
               </label>
             </div>

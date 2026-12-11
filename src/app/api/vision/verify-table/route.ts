@@ -15,7 +15,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
 import { SESSION_COOKIE, readCookieFromHeader, verifySession } from "@/lib/auth";
 import { RateLimiter } from "@/lib/rateLimit";
-import { ATTEMPT_TIMEOUT_MS, COMPARE, PROMPT, verifyWithGemini, type Attempt, type FetchLike, type VerifyAnswer } from "@/lib/visionVerify";
+import { ATTEMPT_TIMEOUT_MS, COMPARE, PROMPT, verifyProvider, verifyWithGemini, type Attempt, type FetchLike, type VerifyAnswer } from "@/lib/visionVerify";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -57,11 +57,7 @@ const VERDICT_SCHEMA = {
   additionalProperties: false,
 } as const;
 
-function provider(): "gemini" | "claude" | null {
-  if (process.env.GEMINI_API_KEY) return "gemini";
-  if (process.env.AGENT_ENGINE === "local" || process.env.AGENT_ENGINE === "openai") return null;
-  return process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN ? "claude" : null;
-}
+const provider = () => verifyProvider(process.env);
 
 const none = () => NextResponse.json({ verdict: null });
 
@@ -87,6 +83,13 @@ async function askClaude(images: string[], prompt: string, timeoutMs: number, si
   );
   const o = res.parsed_output;
   return o ? { verdict: o.verdict, confidence: Math.min(1, Math.max(0, o.confidence)), evidence: o.evidence.slice(0, 80), model: CLAUDE_MODEL } : null;
+}
+
+/** Whether AI Dish Verify can run (a vision key is set on the server). Never says which key, or anything about it. */
+export async function GET(req: Request) {
+  const sessionUser = await verifySession(readCookieFromHeader(req.headers.get("cookie"), SESSION_COOKIE));
+  if (!sessionUser) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  return NextResponse.json({ configured: provider() !== null }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(req: Request) {

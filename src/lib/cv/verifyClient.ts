@@ -28,3 +28,20 @@ async function postVerify(q: VerifyRequest, evalRun: boolean): Promise<VerifyRes
     return null;
   }
 }
+
+/** Whether the server has a vision AI key (null: unknown, e.g. offline or signed out). */
+export async function verifyConfigured(): Promise<boolean | null> {
+  try {
+    const r = await fetch("/api/vision/verify-table", { method: "GET", cache: "no-store" });
+    if (!r.ok) return null;
+    const j = (await r.json()) as { configured?: unknown };
+    return typeof j.configured === "boolean" ? j.configured : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The quiet note in the Live Camera settings: only when AI Dish Verify is on and the server is known to have no key. */
+export function aiVerifyNote(enabled: boolean, configured: boolean | null): string | null {
+  return enabled && configured === false ? "Local-only mode: no API key configured on server" : null;
+}

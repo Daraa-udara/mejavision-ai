@@ -104,6 +104,13 @@ export type FetchLike = (url: string, init: { method: string; headers: Record<st
   text(): Promise<string>;
 }>;
 
+/** Which vision AI the server can use: Gemini when its key is set; Claude unless the app runs on a local/OpenAI agent engine; else none (local-only). */
+export function verifyProvider(env: Record<string, string | undefined>): "gemini" | "claude" | null {
+  if (env.GEMINI_API_KEY?.trim()) return "gemini";
+  if (env.AGENT_ENGINE === "local" || env.AGENT_ENGINE === "openai") return null;
+  return env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN ? "claude" : null;
+}
+
 // ------------------------------------------------------- circuit breaker
 //
 // A model that was busy (429 / 503 / 504) or timed out is skipped for a

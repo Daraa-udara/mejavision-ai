@@ -14,6 +14,7 @@
 // this worker uses WebGL, so it can never take the 3D floor's context away.
 
 /// <reference lib="webworker" />
+import { withRetries } from "./readiness";
 import * as ort from "onnxruntime-web/webgpu";
 import { COCO80, groupOf } from "../visionClasses";
 import { nms } from "./geometry";
@@ -260,6 +261,9 @@ function samplePatches(bitmap: ImageBitmap, gain: number): { key: string; data: 
   });
 }
 
+// A dropped connection on a fresh browser must not quietly leave the camera on the COCO-SSD fallback.
+const retrying = (what: string) => (i: number, n: number) => post({ type: "progress", text: `Loading the ${what} failed (try ${i} of ${n}); retrying…` });
+
 self.onmessage = async (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   if (m.type === "frame") return onFrame(m);
@@ -269,7 +273,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
   }
   if (m.type === "init") {
     try {
-      detector = await onnxDetector(m.tier);
+      detector = await withRetries(() => onnxDetector(m.tier), retrying("detector"));
     } catch (err) {
       console.warn("[cv worker] ONNX model unavailable, falling back to COCO-SSD:", err);
       try {
@@ -288,7 +292,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     // The crop model loads before "ready" so a stepped scorecard is reproducible.
     if (m.cropModel && !detector.fallback && detector.backend.includes("WebGPU")) {
       try {
-        cropDetector = await onnxDetector(m.cropModel, true);
+        cropDetector = await withRetries(() => onnxDetector(m.cropModel!, true), retrying("crop model"));
         await cropDetector.run(new ImageData(SIZE, SIZE), 0.99);
       } catch (err) {
         console.warn("[cv worker] crop model unavailable, crops use the main model:", err);

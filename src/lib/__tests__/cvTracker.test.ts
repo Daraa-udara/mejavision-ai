@@ -150,3 +150,71 @@ test("smoothing is by time: 4 and 8 fps follow a moved person equally fast", () 
   };
   assert.ok(Math.abs(follow(250) - follow(125)) < 1e-9, `${follow(250)} vs ${follow(125)}`);
 });
+
+// ---- The fast (2.5 s) walk-off only on unambiguous departure ----------------
+
+/** A guest seated at T1 for 1.5 s (box at x, on a chair); returns the tracker and the last association. */
+function seatedAt(xs: number[]) {
+  const tables = [table("T1", 0.4, 0.45, 0.2, 0.15)];
+  const chairs = new ChairMemory();
+  chairs.update(xs.map((x) => ({ x: x + 0.01, y: 0.48, w: 0.06, h: 0.14 })), 0);
+  const tr = new PersonTracker(16 / 9);
+  let assoc: ReturnType<typeof associate> = [];
+  for (let ms = 0; ms <= 1500; ms += 100) {
+    tr.update(xs.map((x) => box(x, 0.38, 0.07, 0.2)), ms);
+    assoc = associate(tr.tracks, tables, chairs.boxes(), ms);
+  }
+  return { tables, chairs, tr, assoc };
+}
+
+test("walk-off: a guest who vanishes in place (occluded, missed) is never a walk-off", () => {
+  const { tables, chairs, tr } = seatedAt([0.35]);
+  let left = new Set<string>();
+  for (let ms = 1600; ms <= 4000; ms += 100) {
+    tr.update([], ms);
+    left = leavingTables(tr.tracks, associate(tr.tracks, tables, chairs.boxes(), ms), ms);
+    assert.equal(left.size, 0, `${ms} ms`);
+  }
+});
+
+test("walk-off: a box off the seat for a single frame is not leaving (sustained exit needed)", () => {
+  const { tables, chairs, tr } = seatedAt([0.35]);
+  for (let ms = 1600; ms <= 2600; ms += 100) {
+    const x = ms === 1800 ? 0.31 : 0.35; // one frame half a body off, then back
+    tr.update([box(x, 0.38, 0.07, 0.2)], ms);
+    assert.equal(leavingTables(tr.tracks, associate(tr.tracks, tables, chairs.boxes(), ms), ms).size, 0, `${ms} ms`);
+  }
+});
+
+test("walk-off: one guest walks off while another is still at the table: not a walk-off", () => {
+  const { tables, chairs, tr } = seatedAt([0.35, 0.6]);
+  let left = new Set<string>();
+  for (let ms = 1600; ms <= 4500; ms += 100) {
+    const up = Math.min(1, (ms - 1500) / 500);
+    const walk = Math.max(0, ms - 2100) * 0.00015;
+    // The first stands and walks away to the left; the second stays put in their seat.
+    tr.update([box(0.35 - walk, 0.38 - 0.13 * up, 0.07 - 0.02 * up, 0.2 + 0.2 * up), box(0.6, 0.38, 0.07, 0.2)], ms);
+    left = leavingTables(tr.tracks, associate(tr.tracks, tables, chairs.boxes(), ms), ms);
+    assert.equal(left.size, 0, `${ms} ms: the table still has a guest`);
+  }
+});
+
+test("walk-off: a track that hops onto a passer-by and walks off with them is not a walk-off", () => {
+  const { tables, chairs, tr } = seatedAt([0.35]);
+  let left = new Set<string>();
+  let withoutGuard = false;
+  for (let ms = 1600; ms <= 4500; ms += 100) {
+    // At 1.6 s the box hops half its width in one frame (another person; the track keeps it), then drifts away to the left.
+    const x = 0.315 - (ms - 1600) * 0.00008;
+    tr.update([box(x, 0.38, 0.07, 0.2)], ms);
+    const assoc = associate(tr.tracks, tables, chairs.boxes(), ms);
+    // The same situation without the hop on record would read as walking off.
+    const t = tr.tracks[0];
+    withoutGuard ||= leavingTables([{ ...t, hist: [...t.hist], jumpAt: null }], assoc, ms).size > 0;
+    left = leavingTables(tr.tracks, assoc, ms);
+    assert.equal(left.size, 0, `${ms} ms`);
+  }
+  assert.equal(tr.tracks[0].id, "P1", "the hop stayed on the seated guest's track");
+  assert.ok(tr.tracks[0].jumpAt !== null, "the hop was noticed");
+  assert.ok(withoutGuard, "without the hop guard this would have been a walk-off");
+});

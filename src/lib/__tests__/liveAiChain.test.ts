@@ -140,3 +140,33 @@ test("live: an answer that arrives after the camera stopped, after the party lef
   assert.equal(ledger.checksFor("T1").count, 0);
   await flush();
 });
+
+test("well-seen table: one 'food' answer is not enough, two agreeing ones are (then Dining at once)", async () => {
+  const ai = deferredAi();
+  const ledger = new AiVerifyLedger(ai.send);
+  ledger.syncPhase("T1", "WAITING");
+  const ask = (now: number) => ledger.ask({ tableId: "T1", reason: "waiting", jpeg: "x", reference: null, far: false }, now);
+  let job = ask(10_000);
+  ai.pending[0].answer({ verdict: "food_or_drinks", confidence: 0.9, evidence: "" });
+  await job;
+  assert.equal(ledger.hasDish("T1"), false, "a single answer about a table the detector sees well may be a hallucination");
+  job = ask(19_000);
+  ai.pending[1].answer({ verdict: "food_or_drinks", confidence: 0.8, evidence: "" });
+  await job;
+  assert.equal(ledger.hasDish("T1"), true);
+});
+
+test("a check that got no answer (every model busy) gives its check back and is marked for a sooner retry", async () => {
+  const ai = deferredAi();
+  const ledger = new AiVerifyLedger(ai.send);
+  ledger.syncPhase("T1", "WAITING");
+  const job = ledger.ask({ tableId: "T1", reason: "lowres", jpeg: "x", reference: null, far: true }, 3_000);
+  assert.equal(ledger.checksFor("T1").count, 1);
+  ai.pending[0].answer(null);
+  await job;
+  const c = ledger.checksFor("T1");
+  assert.equal(c.count, 0, "does not use up one of the two checks");
+  assert.equal(c.failures, 1);
+  assert.equal(c.lastFailed, true);
+  assert.equal(c.inFlight, false);
+});

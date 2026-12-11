@@ -22,7 +22,7 @@ import { DEFAULT_LIVE_OPTIONS } from "@/lib/visionClasses";
 
 declare global {
   interface Window {
-    __evalReport?: ScoreReport & { fps: number; ms: number };
+    __evalReport?: ScoreReport & { fps: number; ms: number; model?: string; backend?: string };
     __evalProgress?: number;
     __evalCrops?: string[];
     __evalPersons?: { t: number; boxes: number[][] }[];
@@ -44,7 +44,7 @@ function seek(v: HTMLVideoElement, t: number) {
 export default function EvalRunner() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [progress, setProgress] = useState("loading model…");
-  const [report, setReport] = useState<(ScoreReport & { fps: number; ms: number }) | null>(null);
+  const [report, setReport] = useState<(ScoreReport & { fps: number; ms: number; model?: string; backend?: string }) | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -219,7 +219,7 @@ async function runCvEval(
   qs: URLSearchParams,
   setProgress: (s: string) => void,
   cancelled: () => boolean,
-): Promise<(ScoreReport & { fps: number; ms: number }) | null> {
+): Promise<(ScoreReport & { fps: number; ms: number; model?: string; backend?: string }) | null> {
   if (v.readyState < 1) await new Promise((r) => v.addEventListener("loadedmetadata", r, { once: true }));
   const tier = qs.get("tier") === "lite" ? "lite" : "full";
   // ?ai=1: AI Dish Verify on, as live (needs a signed-in session and an API key; otherwise every call answers null).
@@ -300,6 +300,8 @@ async function runCvEval(
       // ?scene=0: without the table-top classifier; ?sceneMs=: its pace (one table per 800 ms, as live).
       clipT = t;
       const raw = await engine.stepFrame(canvas, t * 1000, 2, qs.get("scene") === "0" ? null : Number(qs.get("sceneMs")) || 800);
+      // A model that failed to download leaves the far weaker fallback detector: such a run says nothing about the engine.
+      if (i === 0 && engine.diag.fallback) throw new Error(`Detector fell back to ${engine.diag.model} (the D-FINE model did not load): this run is not scored.`);
       // Per-frame detail for offline analysis (?debug=1).
       if (qs.get("debug")) {
         const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -330,7 +332,7 @@ async function runCvEval(
         const r = stepCv(
           cv.get(z.id)!,
           o
-            ? { seated: o.seated, arrivedAt: o.arrivedAgoMs != null ? t * 1000 - o.arrivedAgoMs : null, dish: o.dish, utensils: o.utensils, surfaceDirty: o.surfaceDirty, leaving: o.leaving, bootSettled: o.bootSettled }
+            ? { seated: o.seated, arrivedAt: o.arrivedAgoMs != null ? t * 1000 - o.arrivedAgoMs : null, dish: o.dish, utensils: o.utensils, surfaceDirty: o.surfaceDirty, leaving: o.leaving, bootSettled: o.bootSettled, aiDish: o.aiDish }
             : { seated: 0, dish: false, utensils: 0, surfaceDirty: false },
           t * 1000,
           CV_CONFIG,
@@ -358,5 +360,5 @@ async function runCvEval(
     engine.dispose();
   }
   if (cancelled()) return null;
-  return { ...scoreRun(CAFE_TRUTH, frames, events, cfg), fps, ms: Math.round(performance.now() - started) };
+  return { ...scoreRun(CAFE_TRUTH, frames, events, cfg), fps, ms: Math.round(performance.now() - started), model: engine.diag.model, backend: engine.diag.backend };
 }

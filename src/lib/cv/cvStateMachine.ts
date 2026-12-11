@@ -76,6 +76,13 @@ export interface CvInput {
    * seatConfirmMs, which exists to tell arrivals from people passing by.
    */
   bootSettled?: boolean;
+  /**
+   * AI Dish Verify accepted "food or drinks" for this party (one sure answer
+   * on a far table, two agreeing ones on a well-seen table). A verified
+   * answer needs no diningConfirmMs: that window filters a detector flickering
+   * for a frame, which an accepted AI verdict is not.
+   */
+  aiDish?: boolean;
 }
 
 export interface CvTableState {
@@ -225,7 +232,7 @@ export function stepCv(prev: CvTableState, input: CvInput, now: number, cfg: CvC
     let next: CvTableState = { ...st, seatedAt, pendingSince: null, peakGuests: Math.max(st.peakGuests, st.guests), awayFrom: null, leftAt: null, finalStayMs: null };
     events.push({ kind: "SEATED", guests: next.guests, seatedAt });
     // Mid-session boot: the dish has been there the confirm time (no wait measured).
-    if (viaDish && dishFor >= cfg.diningConfirmMs) {
+    if (viaDish && (dishFor >= cfg.diningConfirmMs || input.aiDish)) {
       next = { ...go(next, "DINING", now), diningAt: now };
       events.push({ kind: "SERVED", waitMs: now - seatedAt, boot: true });
     } else next = go(next, "WAITING", now);
@@ -273,7 +280,7 @@ export function stepCv(prev: CvTableState, input: CvInput, now: number, cfg: CvC
         s.guests = input.seated;
         s.peakGuests = Math.max(s.peakGuests, input.seated);
       }
-      if (dishFor >= cfg.diningConfirmMs) {
+      if (dishFor >= cfg.diningConfirmMs || input.aiDish) {
         s = { ...go(s, "DINING", now), diningAt: now };
         events.push({ kind: "SERVED", waitMs: now - (s.seatedAt ?? now), boot: false });
       } else if (goneFor > cfg.dropToleranceMs) {

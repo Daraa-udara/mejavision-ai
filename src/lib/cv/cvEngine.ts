@@ -19,7 +19,8 @@ import { GROUP_META, PLATED_ITEM, groupOf, isSmall, type VisionGroup } from "../
 import { CvClient } from "./cvClient";
 import type { CropModel, CropRequest, ModelTier, WorkerDet } from "./cvProtocol";
 import type { CvPhase } from "./cvStateMachine";
-import { STARTUP_SCAN_MS, cleaningCheckNeeded, isLowResTable, startupCropsPerFrame, waitingTrigger } from "./verifyPolicy";
+import { liveGate } from "./readiness";
+import { STARTUP_SCAN_MS, cleaningCheckNeeded, isLowResTable, liveStartupCrops, startupCropsPerFrame, startupOrder, waitingTrigger } from "./verifyPolicy";
 import { AiVerifyLedger, type VerifyReason, type VerifyRequest, type VerifyResult } from "./aiVerifyLedger";
 import { ChairMemory, PersonTracker, associate, leavingTables, type Association, type SeatTable, type Track } from "./cvTracker";
 import { itemsOn, tableEvidence } from "./evidence";
@@ -124,6 +125,8 @@ export interface EngineDeps {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MIN_INTERVAL = { full: 100, lite: 200 } as const; // 10 / 5 passes a second at most
+/** Live Camera scorecard probe (dev builds, or NEXT_PUBLIC_FLOOR_PROBE=1): per-frame tracks for offline analysis. */
+const PROBE = process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_FLOOR_PROBE === "1";
 /** Live: the startup scan's zoomed crops never take more than this per frame (the picture keeps its frame rate). */
 const STARTUP_ZOOM_BUDGET_MS = 55;
 const MAX_INTERVAL = 500; // aim for at least 2 passes a second
@@ -193,6 +196,14 @@ export class CvEngine {
   private bootAt: number | null = null;
   /** When crops were last picked (the stepped frame interval). */
   private lastPickAt: number | null = null;
+  /** Probe only: the last frame's observations. */
+  private lastObs: Record<string, CvObservation> = {};
+  /** Tables someone was seen walking away from on the last frame. */
+  private lastLeaving = new Set<string>();
+  /** A pass has run on a real frame since the camera started (the startup clock waits for it). */
+  private warmed = false;
+  /** Close looks each table got in the startup scan. */
+  private startupLooks = new Map<string, number>();
   /** Measured cost of one zoomed crop (ms), for the startup zoom budget. */
   private perCropMs = 20;
   /** Driven frame by frame (the scorecard), which waits for AI answers; live never does. */
@@ -230,6 +241,7 @@ export class CvEngine {
     this.running = true;
     // A (re)started camera is a fresh session: startup scan, mid-service seating and AI checks begin again.
     this.resetEvidence();
+    this.warmed = false;
     const epoch = ++this.epoch;
     this.watchJank();
     void this.ensureClient().then(() => this.loop(epoch));
@@ -264,6 +276,7 @@ export class CvEngine {
     this.bootParty.clear();
     this.bootAt = null;
     this.lastPickAt = null;
+    this.startupLooks.clear();
     // Table-top references stay: the tables did not change, only who is at them.
   }
 
@@ -367,6 +380,8 @@ export class CvEngine {
         return;
       }
       this.client = c;
+      // A new worker (or model): its first pass on a real frame warms it up again.
+      this.warmed = false;
       this.clientTier = tier;
       this.geo.clear(); // re-send the table grids to the new worker
       this.diag = { ...this.diag, status: "ready", progress: undefined, model: c.info.model, backend: c.info.backend, fallback: c.info.fallback };
@@ -524,7 +539,16 @@ export class CvEngine {
       if (this.clientTier !== this.deps.tier()) await this.ensureClient();
       const client = this.client;
       const v = this.deps.video;
-      if (!client || v.readyState < 2 || !v.videoWidth || v.paused || document.hidden || !this.deps.isUsable()) {
+      const gate = liveGate({
+        modelReady: !!client,
+        readyState: v.readyState,
+        videoWidth: v.videoWidth,
+        paused: v.paused,
+        hidden: document.hidden,
+        usable: this.deps.isUsable(),
+        warmed: this.warmed,
+      });
+      if (gate === "wait" || !client) {
         await sleep(200);
         continue;
       }
@@ -536,12 +560,32 @@ export class CvEngine {
       }
       this.lastVideoTime = ct;
 
-      const t0 = performance.now();
       const tables = this.deps.getTables();
       this.syncTables(client, tables);
+      // Readiness: one pass on a real decoded frame before the startup clock
+      // (startup zoom, people already seated) starts, so neither is spent on
+      // a first pass that uploads and compiles. Its result is thrown away.
+      if (gate === "warm") {
+        try {
+          const warm = await createImageBitmap(v);
+          await client.infer(warm, tables.length ? this.pickWarmCrop(tables, v.videoWidth / v.videoHeight) : [], this.deps.getGain(), false);
+        } catch {
+          /* a failed warm-up only means the first real pass is slower */
+        }
+        if (!this.running || epoch !== this.epoch) break;
+        this.warmed = true;
+        continue;
+      }
+      const t0 = performance.now();
       // Live: sized for the frame rate aimed at, not the one measured (a slow frame must not ask for more crops),
       // and within the zoom budget per frame at the measured cost of a crop.
-      const crops = this.pickCrops(tables, t0, v.videoWidth / v.videoHeight, MIN_INTERVAL[this.deps.tier()], Math.floor(STARTUP_ZOOM_BUDGET_MS / Math.max(1, this.perCropMs)));
+      const crops = this.pickCrops(
+        tables,
+        t0,
+        v.videoWidth / v.videoHeight,
+        MIN_INTERVAL[this.deps.tier()],
+        liveStartupCrops({ tables: tables.length, budgetMs: STARTUP_ZOOM_BUDGET_MS, perCropMs: this.perCropMs, usual: this.cropsPerPass }),
+      );
       if (this.deps.getGain() <= 1.05) this.checkPlates(v, tables, t0);
       // Not awaited: the classifier runs in its own worker beside the
       // detector, one table every 0.8 s (1.5 s when the detector itself is on
@@ -567,6 +611,7 @@ export class CvEngine {
       if (!this.running || epoch !== this.epoch) break;
       this.tracker.frameAspect = v.videoWidth / v.videoHeight;
       this.process(r.dets, r.patches, tables, t0);
+      if (PROBE) this.probeFrame(ct, tables, t0);
       this.govern(r.stage1Ms, r.stage2Ms, r.crops, t0);
       const wait = this.diag.intervalMs - (performance.now() - t0);
       if (wait > 0) await sleep(wait);
@@ -604,27 +649,62 @@ export class CvEngine {
     this.emit();
   }
 
+  /** Probe only: the last ~6 minutes of live frames (tracks, who is seated where, phases) on window.__cvLive. */
+  private probeFrame(ct: number, tables: EngineTable[], now: number) {
+    if (typeof window === "undefined") return;
+    const w = window as Window & { __cvLive?: unknown[] };
+    const buf = (w.__cvLive ??= []);
+    const r3 = (n: number) => Math.round(n * 1000) / 1000;
+    const assoc = new Map(this.lastAssoc.map((a) => [a.trackId, a]));
+    buf.push({
+      ct: r3(ct),
+      now: Math.round(now),
+      tracks: this.tracker.tracks.map((k) => {
+        const a = assoc.get(k.id);
+        return [k.id, r3(k.box.x + k.box.w / 2), r3(k.box.y + k.box.h / 2), r3(k.box.w), r3(k.box.h), k.coasting ? 1 : 0, k.hits, a?.tableId ?? null, a?.seated ? 1 : 0, k.satAt, k.satUntil === null ? null : Math.round(now - k.satUntil)];
+      }),
+      leaving: [...this.lastLeaving],
+      obs: Object.fromEntries(Object.entries(this.lastObs).map(([id, o]) => [id, [o.seated, o.dish ? 1 : 0, o.utensils, o.surfaceDirty ? 1 : 0, r3(o.surfaceScore), o.labels.join("+")]])),
+      crops: [...this.cropKeys],
+      phase: Object.fromEntries(tables.map((t) => [t.id, this.deps.getPhase(t.id) ?? "EMPTY"])),
+    });
+    if (buf.length > 4000) buf.splice(0, buf.length - 4000);
+  }
+
+  /** Warm-up only: one table crop, so the crop model has run on a real frame too. */
+  private pickWarmCrop(tables: EngineTable[], aspect: number): CropRequest[] {
+    return [{ key: tables[0].id, roi: squareCrop(polyBounds(tables[0].quad), 0.15, aspect) }];
+  }
+
   private inStartup(now: number) {
     return this.bootAt !== null && now - this.bootAt < STARTUP_SCAN_MS;
   }
 
   /** Stage 2 is staggered: the tables that need a close look most, least recently looked at. */
-  private pickCrops(tables: EngineTable[], now: number, aspect: number, frameMs: number, budget = Infinity): CropRequest[] {
+  /**
+   * @param liveCount Live: crops a startup frame takes (as many as fit in the zoom budget).
+   * Stepped (scorecard): spread by the frame interval instead (startupCropsPerFrame).
+   */
+  private pickCrops(tables: EngineTable[], now: number, aspect: number, frameMs: number, liveCount?: number): CropRequest[] {
     if (!tables.length) return [];
     this.bootAt ??= now;
     this.lastPickAt = now;
-    // Startup: every table looked at a few times in the first seconds, spread over the frames; then the usual rotation.
-    const count = this.inStartup(now)
-      ? Math.max(this.cropsPerPass, Math.min(budget, startupCropsPerFrame({ tables: tables.length, frameMs, usual: this.cropsPerPass })))
-      : this.cropsPerPass;
-    const ranked = tables
-      .map((t) => {
-        const phase = this.deps.getPhase(t.id) ?? "EMPTY";
-        const since = now - (this.lastCropAt.get(t.id) ?? 0);
-        return { t, rank: Math.min(since, 60_000) * PHASE_WEIGHT[phase] };
-      })
-      .sort((a, b) => b.rank - a.rank)
-      .slice(0, count);
+    let ranked: { t: EngineTable }[];
+    if (this.inStartup(now)) {
+      // Startup: every table looked at a few times in the first seconds, the free ones (leftovers to find) first.
+      const count = Math.max(this.cropsPerPass, liveCount ?? startupCropsPerFrame({ tables: tables.length, frameMs, usual: this.cropsPerPass }));
+      ranked = startupOrder(tables.map((t) => ({ t, phase: this.deps.getPhase(t.id) ?? "EMPTY", looks: this.startupLooks.get(t.id) ?? 0 }))).slice(0, count);
+      for (const { t } of ranked) this.startupLooks.set(t.id, (this.startupLooks.get(t.id) ?? 0) + 1);
+    } else {
+      ranked = tables
+        .map((t) => {
+          const phase = this.deps.getPhase(t.id) ?? "EMPTY";
+          const since = now - (this.lastCropAt.get(t.id) ?? 0);
+          return { t, rank: Math.min(since, 60_000) * PHASE_WEIGHT[phase] };
+        })
+        .sort((a, b) => b.rank - a.rank)
+        .slice(0, this.cropsPerPass);
+    }
     this.cropKeys = ranked.map(({ t }) => t.id);
     return ranked.map(({ t }) => {
       this.lastCropAt.set(t.id, now);
@@ -689,6 +769,7 @@ export class CvEngine {
     const held = this.tracker.heldSeats(now);
     const trackById = new Map([...tracks, ...this.tracker.lostTracks()].map((tr) => [tr.id, tr]));
     const leaving = leavingTables(tracks, assoc, now);
+    this.lastLeaving = leaving;
     const small = dets.filter((d) => isSmall(d.label));
     const crop2 = small.filter((d) => d.stage === 2);
 
@@ -783,6 +864,7 @@ export class CvEngine {
         seated: seated.length,
         leaving: leaving.has(t.id),
         bootSettled,
+        aiDish: this.ai.hasDish(t.id),
         arrivedAgoMs: arrived.length ? now - Math.min(...arrived) : null,
         dish: ev.dish,
         utensils: ev.utensils,
@@ -797,6 +879,7 @@ export class CvEngine {
       };
       this.maybeVerify(t, verdict, ev.dish, directLeftovers, st, now);
     }
+    if (PROBE) this.lastObs = obs;
     this.deps.onObservations(obs);
 
     // Overlay: smoothed tracks for people, live boxes for the rest.
@@ -884,8 +967,12 @@ export class CvEngine {
 
     const v = this.deps.video;
     const far = isLowResTable(polyBounds(t.quad), v.videoWidth, v.videoHeight);
+    // A party already at the table when the camera started is almost surely
+    // real: it is checked while its seating is still being confirmed, so the
+    // answer is back by the time it is (walk-ins wait for confirmation).
+    const bootPending = phase === "SEATING_PENDING" && this.bootParty.has(t.id);
     let reason: VerifyReason | null = waitingTrigger({
-      waiting: phase === "WAITING",
+      waiting: phase === "WAITING" || bootPending,
       dish: detectedDish || this.ai.hasDish(t.id),
       waitingMs: now - (this.phaseAt.get(t.id) ?? now),
       lowRes: far,

@@ -141,6 +141,8 @@ export interface CvObservation {
   leaving?: boolean;
   /** Every seated guest was already here when the camera started, and has sat still a moment. */
   bootSettled?: boolean;
+  /** AI Dish Verify accepted "food or drinks" for this seating (see aiVerifyLedger.ts). */
+  aiDish?: boolean;
   /** The earliest seated guest arrived this long ago (seating is back-dated to it). */
   arrivedAgoMs: number | null;
   dish: boolean;

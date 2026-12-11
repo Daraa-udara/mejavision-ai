@@ -85,7 +85,7 @@ export interface LiveVisionOptions {
   surface: boolean;
   /** Surface check sensitivity 0..1. */
   sensitivity: number;
-  /** Ask the AI to check an unclassed dish or a table that needs cleaning (rate-limited). */
+  /** AI Dish Verify: ask the vision AI about seated parties with no dish seen and ambiguous tables (on by default; local-only without a server key). */
   aiVerify: boolean;
 }
 
@@ -96,5 +96,5 @@ export const DEFAULT_LIVE_OPTIONS: LiveVisionOptions = {
   loneBottle: false,
   surface: true,
   sensitivity: 0.5,
-  aiVerify: false,
+  aiVerify: true,
 };

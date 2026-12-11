@@ -130,9 +130,19 @@ export class AiVerifyLedger {
     return this.send({ ...q, signal: this.controller.signal })
       .then((r) => {
         // Reset or stopped since it was asked: the answer is about a scene that is gone.
-        if (gen !== this.gen || !r?.verdict) return;
+        if (gen !== this.gen) return;
         // The party it was about has left: its dish would go to the next one.
         const sameParty = (this.seating.get(tableId) ?? 0) === seat;
+        if (!r?.verdict) {
+          // No answer at all (every model busy, offline): it does not use up a check, and is asked again sooner.
+          if (waitCheck && sameParty) {
+            checks.count = Math.max(0, checks.count - 1);
+            checks.failures++;
+            checks.lastFailed = true;
+          }
+          return;
+        }
+        if (waitCheck) checks.lastFailed = false;
         const sure = (r.confidence ?? 0) >= AI_DISH_CONFIDENCE;
         if (r.verdict === "personal_items_only") this.onPersonalItems(tableId);
         if (waitCheck) {

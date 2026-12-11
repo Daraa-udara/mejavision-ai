@@ -237,3 +237,30 @@ test("a party already seated when the camera started is confirmed once settled; 
   const empty = run(createCvState(0), 0, 1000, () => ({ ...none, bootSettled: true }));
   assert.equal(empty.phase, "EMPTY");
 });
+
+test("an accepted AI dish verdict turns a waiting party Dining at once; a raw detector dish still needs 2 s", () => {
+  const party = { seated: 2, dish: false, utensils: 0, surfaceDirty: false };
+  const waiting = seated();
+  assert.equal(waiting.phase, "WAITING");
+  // Verified by AI Dish Verify (the ledger already required its confidence / two agreeing answers).
+  const ai = stepCv(waiting, { ...party, dish: true, aiDish: true }, 3100, CV_CONFIG);
+  assert.equal(ai.state.phase, "DINING", "no 2 s confirmation window for a verified verdict");
+  assert.ok(ai.events.some((e) => e.kind === "SERVED"));
+  // The detector alone: a cup seen for 1.9 s is not yet a meal, 2 s is.
+  let s = waiting;
+  s = run(s, 3100, 5000, () => ({ ...party, dish: true }));
+  assert.equal(s.phase, "WAITING", "1.9 s of a raw dish sighting");
+  s = run(s, 5100, 5100, () => ({ ...party, dish: true }));
+  assert.equal(s.phase, "DINING");
+});
+
+test("a party seated before the camera started, with the AI's dish answer in, is confirmed straight to Dining", () => {
+  let s = createCvState(0);
+  const events: CvEvent[] = [];
+  s = run(s, 0, 300, () => ({ seated: 2, dish: false, utensils: 0, surfaceDirty: false, arrivedAt: 0 }), events);
+  assert.equal(s.phase, "SEATING_PENDING");
+  s = run(s, 400, 400, () => ({ seated: 2, dish: false, utensils: 0, surfaceDirty: false, arrivedAt: 0, bootSettled: true, aiDish: true }), events);
+  assert.equal(s.phase, "DINING");
+  const served = events.find((e) => e.kind === "SERVED");
+  assert.ok(served && served.kind === "SERVED" && served.boot, "served before the camera started: no wait is measured");
+});

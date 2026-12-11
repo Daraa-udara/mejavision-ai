@@ -44,9 +44,18 @@ export interface WaitChecks {
   inFlight: boolean;
   /** Sure "food or drinks" answers so far this seating. */
   foodVotes: number;
+  /** Checks that got no answer at all (every model busy, or offline): they do not use up MAX_WAIT_CHECKS. */
+  failures: number;
+  /** The last check got no answer: it is asked again sooner (FAILED_RETRY_MS). */
+  lastFailed: boolean;
 }
 
-export const freshChecks = (): WaitChecks => ({ count: 0, lastAt: null, settled: false, inFlight: false, foodVotes: 0 });
+export const freshChecks = (): WaitChecks => ({ count: 0, lastAt: null, settled: false, inFlight: false, foodVotes: 0, failures: 0, lastFailed: false });
+
+/** A check that got no answer (not an "unclear" one) is asked again this soon... */
+export const FAILED_RETRY_MS = 3_000;
+/** ...at most this many times a seating (the AI is down: the camera carries on alone). */
+export const MAX_FAILED_CHECKS = 3;
 
 /** A "food or drinks" answer counts only this sure. */
 export const AI_DISH_CONFIDENCE = 0.65;
@@ -83,6 +92,8 @@ export function waitingTrigger(o: {
 }): WaitReason | null {
   const c = o.checks;
   if (!o.waiting || o.dish || c.inFlight || c.settled) return null;
+  // The last check got no answer at all: the same question again, sooner.
+  if (c.lastFailed) return c.failures < MAX_FAILED_CHECKS && c.lastAt !== null && o.now - c.lastAt >= FAILED_RETRY_MS ? "retry" : null;
   if (c.count === 0) {
     if (o.lowRes) return "lowres";
     if (o.boot) return "boot";
@@ -118,4 +129,23 @@ export const STARTUP_SCAN_MS = 2_000;
 export function startupCropsPerFrame(o: { tables: number; frameMs: number; usual: number }): number {
   const frames = Math.max(1, Math.floor(STARTUP_SCAN_MS / Math.max(1, o.frameMs)));
   return Math.min(o.tables, Math.max(o.usual, Math.ceil((STARTUP_LOOKS * o.tables) / frames)));
+}
+
+/** Live startup: as many zoomed crops a frame as fit in the zoom budget at the measured cost of one (never fewer than usual, never more than every table). */
+export function liveStartupCrops(o: { tables: number; budgetMs: number; perCropMs: number; usual: number }): number {
+  return Math.min(o.tables, Math.max(o.usual, Math.floor(o.budgetMs / Math.max(1, o.perCropMs))));
+}
+
+/**
+ * Startup zoom order. Tables still owed close looks come first, fewest looks
+ * first, and at equal looks the free tables (leftovers to find) before the
+ * occupied ones. A table whose party is already confirmed (waiting, with its
+ * dish the AI's to check, or dining) needs only two looks; the rest of its
+ * share goes to the tables that could still be hiding leftovers.
+ */
+export function startupOrder<T extends { phase: string; looks: number }>(tables: T[]): T[] {
+  const confirmed = (t: T) => t.phase === "WAITING" || t.phase === "DINING";
+  const owed = (t: T) => t.looks < (confirmed(t) ? 2 : STARTUP_LOOKS);
+  const busy = (t: T) => t.phase !== "EMPTY" && t.phase !== "NEEDS_CLEANING";
+  return [...tables].sort((a, b) => Number(owed(b)) - Number(owed(a)) || a.looks - b.looks || Number(busy(a)) - Number(busy(b)));
 }

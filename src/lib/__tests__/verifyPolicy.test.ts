@@ -27,7 +27,7 @@ test("trigger: low-res and mid-service parties at once; a walk-in after 10 s", (
 });
 
 test("trigger: one follow-up after 9 s when unsettled, none in flight, at most 2 per seating", () => {
-  const asked = { count: 1, lastAt: 1000, settled: false, inFlight: false, foodVotes: 0 };
+  const asked = { count: 1, lastAt: 1000, settled: false, inFlight: false, foodVotes: 0, failures: 0, lastFailed: false };
   assert.equal(waitingTrigger({ ...base, lowRes: true, checks: { ...asked, inFlight: true }, now: 20_000 }), null, "in flight");
   assert.equal(waitingTrigger({ ...base, lowRes: true, checks: asked, now: 1000 + RETRY_AFTER_MS - 1 }), null, "cooldown");
   assert.equal(waitingTrigger({ ...base, lowRes: true, checks: asked, now: 1000 + RETRY_AFTER_MS }), "retry");
@@ -65,4 +65,35 @@ test("startup scan: every table looked at 4 times in 2 s, spread over the frames
   }
   assert.equal(startupCropsPerFrame({ tables: 2, frameMs: 250, usual: 1 }), 1, "few tables: the usual rotation is enough");
   assert.equal(startupCropsPerFrame({ tables: 10, frameMs: 2000, usual: 1 }), 10, "never more than every table");
+});
+
+test("a check that got no answer is asked again after 3 s, without using up the two checks, at most 3 times", async () => {
+  const { FAILED_RETRY_MS, MAX_FAILED_CHECKS, freshChecks } = await import("../cv/verifyPolicy");
+  const failed = { ...freshChecks(), count: 0, lastAt: 1000, failures: 1, lastFailed: true };
+  assert.equal(waitingTrigger({ ...base, lowRes: true, checks: failed, now: 1000 + FAILED_RETRY_MS - 1 }), null);
+  assert.equal(waitingTrigger({ ...base, lowRes: true, checks: failed, now: 1000 + FAILED_RETRY_MS }), "retry", "sooner than the 9 s after an unclear answer");
+  assert.equal(waitingTrigger({ ...base, lowRes: true, checks: { ...failed, failures: MAX_FAILED_CHECKS }, now: 60_000 }), null, "the AI is down: stop asking");
+});
+
+test("live startup: as many zoomed crops as fit in the 55 ms budget", async () => {
+  const { liveStartupCrops } = await import("../cv/verifyPolicy");
+  assert.equal(liveStartupCrops({ tables: 10, budgetMs: 55, perCropMs: 17.5, usual: 2 }), 3);
+  assert.equal(liveStartupCrops({ tables: 10, budgetMs: 55, perCropMs: 9, usual: 2 }), 6, "fast GPU: more per frame");
+  assert.equal(liveStartupCrops({ tables: 10, budgetMs: 55, perCropMs: 80, usual: 1 }), 1, "slow machine: never fewer than usual");
+  assert.equal(liveStartupCrops({ tables: 3, budgetMs: 55, perCropMs: 5, usual: 1 }), 3, "never more than every table");
+});
+
+test("startup zoom order: free tables still owed looks first; a confirmed party needs only two", async () => {
+  const { startupOrder, STARTUP_LOOKS } = await import("../cv/verifyPolicy");
+  const order = (ts: { id: string; phase: string; looks: number }[]) => startupOrder(ts).map((t) => t.id);
+  // Everyone new: free tables before a party not yet confirmed, at equal looks.
+  assert.deepEqual(order([{ id: "busy", phase: "SEATING_PENDING", looks: 0 }, { id: "free", phase: "EMPTY", looks: 0 }]), ["free", "busy"]);
+  // Fewest looks first.
+  assert.deepEqual(order([{ id: "a", phase: "EMPTY", looks: 2 }, { id: "b", phase: "EMPTY", looks: 1 }]), ["b", "a"]);
+  // A confirmed waiting or dining party with two looks steps aside for a free table still owed some.
+  assert.deepEqual(
+    order([{ id: "waiting", phase: "WAITING", looks: 2 }, { id: "dining", phase: "DINING", looks: 2 }, { id: "free", phase: "EMPTY", looks: 3 }]),
+    ["free", "waiting", "dining"],
+  );
+  assert.ok(STARTUP_LOOKS > 2, "free tables are owed more looks than confirmed ones");
 });

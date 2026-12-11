@@ -51,6 +51,12 @@ export interface Track {
   /** Not walking since (null while walking): standing people must stay put a while to count. */
   quietSince: number | null;
   hist: { t: number; cx: number; cy: number }[];
+  /** The last raw detection centre (before smoothing), to spot a box that hops onto someone else. */
+  lastRaw: { t: number; cx: number; cy: number } | null;
+  /** When the raw box last hopped faster than anyone walks (another person taking over the track). */
+  jumpAt: number | null;
+  /** Away from the seat they last sat in, without a break, since (see leavingTables). */
+  offSeatSince: number | null;
 }
 
 export interface TrackerConfig {
@@ -63,6 +69,13 @@ export interface TrackerConfig {
 }
 
 export const TRACKER_CONFIG: TrackerConfig = { alpha: 0.4, coastMs: 1_000, matchIou: 0.2, historyMs: 1_500, stillSpeed: 0.04 };
+
+/** Faster than this (own box sizes per second, raw) a box has jumped to another person: people walk at about 3, standing up moves it about 1. */
+const JUMP_BOXES_PER_S = 4.5;
+/** Walking off is believed only once someone has been away from their seat this long without a break. */
+export const LEAVE_SUSTAIN_MS = 500;
+/** Someone still at the table, seated or standing still there this long: the party has not left. */
+export const LINGER_MS = 500;
 
 /** A lost seated guest can be found again this long after their box was last seen. */
 const REVIVE_MS = 20_000;
@@ -181,6 +194,9 @@ export class PersonTracker {
         apronSince: null,
         quietSince: null,
         hist: [{ t: now, cx: c.x, cy: c.y }],
+        lastRaw: { t: now, cx: c.x, cy: c.y },
+        jumpAt: null,
+        offSeatSince: null,
       });
     });
     return this.tracks;
@@ -201,6 +217,14 @@ export class PersonTracker {
       w: a * d.w + (1 - a) * t.box.w,
       h: a * d.h + (1 - a) * t.box.h,
     };
+    // A raw box that hops faster than anyone walks (in its own box sizes per
+    // second) is another person taking the track over, not this one moving.
+    const rc = this.center(d);
+    if (t.lastRaw && gap > 0 && gap <= 400) {
+      const hop = Math.hypot((rc.x - t.lastRaw.cx) / Math.max(1e-6, t.box.w), (rc.y - t.lastRaw.cy) / Math.max(1e-6, t.box.h));
+      if ((hop * 1000) / gap > JUMP_BOXES_PER_S) t.jumpAt = now;
+    }
+    t.lastRaw = { t: now, cx: rc.x, cy: rc.y };
     t.score = d.score;
     const b = 1 - Math.pow(0.75, k);
     t.conf = (1 - b) * t.conf + b * d.score;
@@ -479,23 +503,52 @@ export function associate(
 }
 
 /**
- * Tables a guest just walked away from: someone who sat there within the
- * last 10 s is seen this frame, no longer at that table, and off their seat.
+ * Tables a party has visibly walked away from (the fast 2.5 s departure).
+ * Only on unambiguous evidence; anything less leaves the table on the full
+ * away grace (8 s):
+ * - someone who sat there within the last 10 s is seen (not a held box),
+ *   no longer at that table, half a body or more off their seat, for
+ *   LEAVE_SUSTAIN_MS without a break, and no closer to it than when they
+ *   got up (moving away, not a box flickering off the seat for a frame);
+ * - their box did not hop onto someone else lately (an id switch to a
+ *   passer-by walks "away" with that person);
+ * - and nobody else is still at the table, seated or standing still there
+ *   (a guest whose box changed shape is still a guest).
+ * Called once per frame: it keeps each track's offSeatSince.
  */
 export function leavingTables(tracks: Track[], assoc: Association[], now: number): Set<string> {
   const byId = new Map(assoc.map((a) => [a.trackId, a]));
-  const out = new Set<string>();
+  const trackById = new Map(tracks.map((t) => [t.id, t]));
+  const leavers = new Map<string, Set<string>>();
   for (const t of tracks) {
-    if (!t.satAt || t.satUntil === null || !t.satBox || now - t.satUntil > 10_000 || t.coasting) continue;
-    // Now at another table, or at none, and moved off their seat by half a
-    // body or more: they left the one they sat at. (A box that only hops
-    // between neighbouring tables in a crowd has not gone anywhere.)
-    const a = byId.get(t.id);
-    if (a?.tableId === t.satAt) continue;
     const b = t.satBox;
-    const moved = Math.hypot((t.box.x + t.box.w / 2 - b.x - b.w / 2) / b.w, (t.box.y + t.box.h / 2 - b.y - b.h / 2) / b.h);
-    if (moved < 0.5) continue;
-    out.add(t.satAt);
+    const off = (cx: number, cy: number) => (b ? Math.hypot((cx - b.x - b.w / 2) / b.w, (cy - b.y - b.h / 2) / b.h) : 0);
+    const here = { cx: t.box.x + t.box.w / 2, cy: t.box.y + t.box.h / 2 };
+    const away =
+      !!t.satAt && t.satUntil !== null && !!b && now - t.satUntil <= 10_000 && !t.coasting && byId.get(t.id)?.tableId !== t.satAt && off(here.cx, here.cy) >= 0.5;
+    if (!away) {
+      t.offSeatSince = null;
+      continue;
+    }
+    t.offSeatSince ??= now;
+    if (now - t.offSeatSince < LEAVE_SUSTAIN_MS) continue;
+    if (t.jumpAt !== null && now - t.jumpAt <= 10_000) continue;
+    // Moving away: no closer to the seat now than when they first got off it.
+    const start = t.hist.find((h) => h.t >= t.offSeatSince!) ?? t.hist[0];
+    if (start && off(here.cx, here.cy) + 1e-9 < off(start.cx, start.cy)) continue;
+    const set = leavers.get(t.satAt!) ?? new Set<string>();
+    set.add(t.id);
+    leavers.set(t.satAt!, set);
+  }
+  const out = new Set<string>();
+  for (const [tableId, ids] of leavers) {
+    const someoneStays = assoc.some((a) => {
+      if (a.tableId !== tableId || ids.has(a.trackId)) return false;
+      const k = trackById.get(a.trackId);
+      if (!k || k.coasting) return false;
+      return a.seated || (k.quietSince !== null && now - k.quietSince >= LINGER_MS);
+    });
+    if (!someoneStays) out.add(tableId);
   }
   return out;
 }

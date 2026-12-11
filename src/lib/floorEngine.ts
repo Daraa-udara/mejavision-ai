@@ -718,7 +718,7 @@ class FloorEngine {
         const r = stepCv(
           prev,
           o
-            ? { seated: o.seated, arrivedAt: o.arrivedAgoMs != null ? clock - o.arrivedAgoMs : null, dish: o.dish, utensils: o.utensils, surfaceDirty: o.surfaceDirty, leaving: o.leaving, bootSettled: o.bootSettled }
+            ? { seated: o.seated, arrivedAt: o.arrivedAgoMs != null ? clock - o.arrivedAgoMs : null, dish: o.dish, utensils: o.utensils, surfaceDirty: o.surfaceDirty, leaving: o.leaving, bootSettled: o.bootSettled, aiDish: o.aiDish }
             : { seated: 0, dish: false, utensils: 0, surfaceDirty: false },
           clock,
           CV_CONFIG,
