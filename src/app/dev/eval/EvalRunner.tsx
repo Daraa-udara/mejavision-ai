@@ -13,7 +13,12 @@ import { loadTableClassifier, type TableClassifier } from "@/lib/tableClassifier
 import { loadPersonDetector, type PersonDetector } from "@/lib/personDetector";
 import { CAFE_TRUTH, CLIP_END } from "@/lib/eval/cafeTruth";
 import { scoreRun, type EventRecord, type FrameRecord, type ScoreReport } from "@/lib/eval/scorecard";
-import type { TableState } from "@/lib/types";
+import type { CvObservation, FloorEventKind, TableState, TableStatus } from "@/lib/types";
+import { CvEngine, type VerifyReason, type VerifyResult } from "@/lib/cv/cvEngine";
+import { verifyTableEval } from "@/lib/cv/verifyClient";
+import { CV_CONFIG, createCvState, stepCv, waitingMs, type CvTableState } from "@/lib/cv/cvStateMachine";
+import { quadFromRoi } from "@/lib/cv/geometry";
+import { DEFAULT_LIVE_OPTIONS } from "@/lib/visionClasses";
 
 declare global {
   interface Window {
@@ -46,6 +51,16 @@ export default function EvalRunner() {
     (async () => {
       const qs = new URLSearchParams(location.search);
       const fps = Math.max(1, Math.min(10, Number(qs.get("fps")) || 4));
+      // ?engine=cv scores the live camera engine (worker detector, tracker,
+      // surface check, cv state machine) instead of the older pipeline.
+      if (qs.get("engine") === "cv") {
+        const r = await runCvEval(videoRef.current!, fps, qs, setProgress, () => cancelled);
+        if (cancelled || !r) return;
+        window.__evalReport = r;
+        setReport(r);
+        setProgress("done");
+        return;
+      }
       const { model } = await loadModel();
       // ?scene=0 scores the detector-only pipeline (no table-top classifier).
       let classifier: TableClassifier | null = null;
@@ -118,6 +133,12 @@ export default function EvalRunner() {
           for (const e of r.events) events.push({ t, key: keyOf.get(tb.id)!, kind: e.kind });
           return r.table;
         });
+        // ?debug=1: the tableware evidence each table got (which signal found the dish).
+        if (qs.get("debug"))
+          ((window as Window & { __evalOld?: unknown[] }).__evalOld ??= []).push({
+            t,
+            obs: Object.fromEntries(Object.entries(obs).map(([id, o]) => [keyOf.get(id), [o.tablewareLabels, Math.round((o.plateScore ?? 0) * 1000) / 1000, o.personCount]])),
+          });
         frames.push({
           t,
           tables: tables.map((tb) => ({
@@ -182,4 +203,160 @@ export default function EvalRunner() {
       )}
     </main>
   );
+}
+
+
+/** Live-engine phase as the scorecard's table status. */
+function cvStatus(cv: CvTableState, now: number, slaMs: number): TableStatus {
+  const p = cv.phase === "AWAY_GRACE" ? (cv.awayFrom ?? "WAITING") : cv.phase;
+  if (p === "WAITING") return waitingMs(cv, now) > slaMs ? "URGENT" : "WAITING";
+  return p === "DINING" ? "DINING" : p === "NEEDS_CLEANING" ? "DIRTY" : "AVAILABLE";
+}
+
+async function runCvEval(
+  v: HTMLVideoElement,
+  fps: number,
+  qs: URLSearchParams,
+  setProgress: (s: string) => void,
+  cancelled: () => boolean,
+): Promise<(ScoreReport & { fps: number; ms: number }) | null> {
+  if (v.readyState < 1) await new Promise((r) => v.addEventListener("loadedmetadata", r, { once: true }));
+  const tier = qs.get("tier") === "lite" ? "lite" : "full";
+  // ?ai=1: AI Dish Verify on, as live (needs a signed-in session and an API key; otherwise every call answers null).
+  const ai = qs.get("ai") === "1";
+  const settings = { ...DEFAULT_LIVE_OPTIONS, surface: qs.get("surface") !== "0", aiVerify: ai };
+  // Every AI call of the run, for the cost / latency report (window.__evalAi).
+  const aiLog: {
+    t: number;
+    table: string;
+    reason: VerifyReason;
+    far: boolean;
+    refImage: boolean;
+    ms: number;
+    verdict: string | null;
+    confidence?: number;
+    evidence?: string;
+    model?: string;
+    cached?: boolean;
+    attempts?: VerifyResult["attempts"];
+  }[] = [];
+  let clipT = 0;
+  (window as Window & { __evalAi?: unknown }).__evalAi = aiLog;
+  const zones = DEMO_ZONES.map((roi, i) => ({ id: `T${i + 1}`, name: `Meja ${i + 1}`, quad: quadFromRoi(roi), key: DEMO_ZONE_KEYS[i] }));
+  const cv = new Map<string, CvTableState>(zones.map((z) => [z.id, createCvState(0)]));
+  let obs: Record<string, CvObservation> = {};
+  const engine = new CvEngine({
+    video: v,
+    tier: () => tier,
+    // Table crops on D-FINE-L as live; ?crop=s: the small model only, ?crop=m: D-FINE-M.
+    cropModel: () => (qs.get("crop") === "s" ? null : qs.get("crop") === "m" ? "m" : "l"),
+    getTables: () => zones,
+    getPhase: (id) => cv.get(id)?.phase,
+    getSettings: () => settings,
+    isUsable: () => true,
+    getGain: () => 1,
+    onObservations: (o) => (obs = o),
+    onDiagnostics: (d) => d.progress && setProgress(d.progress),
+    verify: ai
+      ? async (q) => {
+          const t0 = performance.now();
+          const at = clipT;
+          const r = await verifyTableEval(q);
+          aiLog.push({
+            t: at,
+            table: q.tableId,
+            reason: q.reason,
+            far: q.far,
+            refImage: q.reference !== null,
+            ms: Math.round(performance.now() - t0),
+            verdict: r?.verdict ?? null,
+            confidence: r?.confidence,
+            evidence: r?.evidence,
+            model: r?.model,
+            cached: r?.cached,
+            attempts: r?.attempts,
+          });
+          return r;
+        }
+      : undefined,
+  });
+  const canvas = document.createElement("canvas");
+  const frames: FrameRecord[] = [];
+  const events: EventRecord[] = [];
+  const started = performance.now();
+  const end = Math.min(CLIP_END, v.duration - 0.05);
+  const debug: unknown[] = [];
+  (window as Window & { __evalCv?: unknown[] }).__evalCv = debug;
+  const cfg = cameraConfig(defaultConfig(15));
+  const slaMs = cfg.slaMs;
+  const kindOf: Partial<Record<string, FloorEventKind>> = { SEATED: "SEATED", SERVED: "SERVED", CLEANED: "CLEANED" };
+  try {
+    for (let i = 0; i / fps <= end && !cancelled(); i++) {
+      const t = i / fps;
+      await seek(v, t);
+      canvas.width = v.videoWidth;
+      canvas.height = v.videoHeight;
+      canvas.getContext("2d")!.drawImage(v, 0, 0);
+      // ?scene=0: without the table-top classifier; ?sceneMs=: its pace (one table per 800 ms, as live).
+      clipT = t;
+      const raw = await engine.stepFrame(canvas, t * 1000, 2, qs.get("scene") === "0" ? null : Number(qs.get("sceneMs")) || 800);
+      // Per-frame detail for offline analysis (?debug=1).
+      if (qs.get("debug")) {
+        const r3 = (n: number) => Math.round(n * 1000) / 1000;
+        const tr = new Map(engine.tracker.tracks.map((x) => [x.id, x]));
+        debug.push({
+          t,
+          people: engine.lastAssoc.map((a) => {
+            const k = tr.get(a.trackId)!;
+            return {
+              id: a.trackId,
+              box: [k.box.x, k.box.y, k.box.w, k.box.h].map(r3),
+              aspect: r3(k.aspect),
+              score: r3(k.score),
+              speed: r3(k.speed),
+              table: a.tableId,
+              seated: a.seated,
+              seat: a.seat ? [a.seat.score, a.seat.apron, a.seat.still, a.seat.chair, a.seat.framing].map(r3) : null,
+            };
+          }),
+          raw: raw.filter((d) => d.label !== "person").map((d) => [d.label, r3(d.score), r3(d.x), r3(d.y), r3(d.w), r3(d.h), d.stage]),
+          obs: Object.fromEntries(Object.entries(obs).map(([id, o]) => [id, { s: o.seated, d: o.dish, u: o.utensils, sd: o.surfaceDirty, ss: r3(o.surfaceScore), l: o.labels }])),
+          phase: Object.fromEntries([...cv].map(([id, c]) => [id, c.phase])),
+          scene: Object.fromEntries([...engine.scenes].map(([id, x]) => [id, [Math.round(x.score * 1000) / 1000, x.t / 1000]])),
+        });
+      }
+      for (const z of zones) {
+        const o = obs[z.id];
+        const r = stepCv(
+          cv.get(z.id)!,
+          o
+            ? { seated: o.seated, arrivedAt: o.arrivedAgoMs != null ? t * 1000 - o.arrivedAgoMs : null, dish: o.dish, utensils: o.utensils, surfaceDirty: o.surfaceDirty, leaving: o.leaving, bootSettled: o.bootSettled }
+            : { seated: 0, dish: false, utensils: 0, surfaceDirty: false },
+          t * 1000,
+          CV_CONFIG,
+        );
+        cv.set(z.id, r.state);
+        for (const e of r.events) {
+          const kind = e.kind === "LEFT" ? (e.walkaway ? "WALKAWAY" : "LEFT") : kindOf[e.kind];
+          if (kind && !(e.kind === "SERVED" && e.boot)) events.push({ t, key: z.key, kind });
+        }
+      }
+      frames.push({
+        t,
+        tables: zones.map((z) => ({
+          key: z.key,
+          name: z.name,
+          status: cvStatus(cv.get(z.id)!, t * 1000, slaMs),
+          personCount: obs[z.id]?.seated ?? 0,
+          tableware: !!obs[z.id] && (obs[z.id].dish || obs[z.id].utensils > 0),
+        })),
+      });
+      window.__evalProgress = t / end;
+      setProgress(`${t.toFixed(1)} / ${end.toFixed(1)} s · ${engine.diag.model} · ${engine.diag.backend}`);
+    }
+  } finally {
+    engine.dispose();
+  }
+  if (cancelled()) return null;
+  return { ...scoreRun(CAFE_TRUTH, frames, events, cfg), fps, ms: Math.round(performance.now() - started) };
 }

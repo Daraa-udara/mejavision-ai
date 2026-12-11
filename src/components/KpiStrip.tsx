@@ -39,6 +39,7 @@ export default function KpiStrip() {
   const settings = useFloorStore((s) => s.settings);
   const queueDepth = useFloorStore((s) => s.sim.queueDepth);
   const source = useFloorStore((s) => s.source);
+  const allTurns = useFloorStore((s) => s.turns);
 
   const sla = k.slaTotal ? Math.round((k.slaMet / k.slaTotal) * 100) : null;
   const avgDirty = k.dirtyCleanCount ? k.dirtyIdleMsTotal / k.dirtyCleanCount : 0;
@@ -49,6 +50,12 @@ export default function KpiStrip() {
     (acc, t) => acc + tableOpportunityCostIdr(t, clock, settings, queueDepth),
     0,
   );
+  // Camera: completed turns measured from the video (this source only).
+  const turns = source === "sim" ? [] : allTurns.filter((t) => t.source === source);
+  const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+  const served = turns.filter((t) => t.served);
+  const cleaned = turns.filter((t) => t.cleaningSec > 0);
+  const breached = turns.filter((t) => t.slaBreached).length;
 
   return (
     <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
@@ -80,13 +87,23 @@ export default function KpiStrip() {
         tone="text-violet-700"
         accent="bg-[#7C3AED]"
       />
-      <Kpi
-        label="Avg Dirty Idle"
-        value={formatClock(avgDirty)}
-        sub={`${k.dirtyCleanCount} resets logged`}
-        tone="text-amber-800"
-        accent="bg-[#D97706]"
-      />
+      {turns.length ? (
+        <Kpi
+          label="Camera Turns"
+          value={`${turns.length} turn${turns.length === 1 ? "" : "s"}`}
+          sub={`avg wait ${formatClock(avg(served.map((t) => t.waitSec * 1000)))} · dine ${formatClock(avg(served.map((t) => t.diningSec * 1000)))} · clean ${formatClock(avg(cleaned.map((t) => t.cleaningSec * 1000)))} · ${breached} past SLA`}
+          tone={breached ? "text-amber-800" : "text-emerald-700"}
+          accent={breached ? "bg-[#D97706]" : "bg-[#10B981]"}
+        />
+      ) : (
+        <Kpi
+          label="Avg Dirty Idle"
+          value={formatClock(avgDirty)}
+          sub={`${k.dirtyCleanCount} resets logged`}
+          tone="text-amber-800"
+          accent="bg-[#D97706]"
+        />
+      )}
       <Kpi
         label="Agent HITL ROI"
         value={cost ? `${(prot / cost).toFixed(1)}×` : prot > 0 ? "∞" : "—"}

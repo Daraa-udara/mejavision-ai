@@ -22,7 +22,9 @@ import type {
   SimStats,
   SourceMode,
   StaffDispatchTask,
+  SlaAlert,
   StaffMember,
+  TableTurnEvent,
   TableState,
   VisionStats,
 } from "@/lib/types";
@@ -61,6 +63,10 @@ export interface AppState {
   activeDispatches: DispatchAnimation[];
   /** Tracks Station 5 live HITL soft-upsell approval */
   station5Approved: boolean;
+  /** Completed table turns measured by the camera (newest first). */
+  turns: TableTurnEvent[];
+  /** Camera tables past their red SLA, for a person to act on (newest first). */
+  alerts: SlaAlert[];
 }
 
 export interface FloorStoreActions {
@@ -82,6 +88,8 @@ export interface FloorStoreActions {
   addPosOrder: (tableId: string, item: Omit<PosItem, "id">) => void;
   updatePolicy: (patch: Partial<Pick<Settings, "minSpendIdr" | "maxDwellMins" | "cashflowTimeScale">>) => void;
   resetShowcaseFloor: () => void;
+  /** The camera view attaches a small picture of the table to an alert. */
+  attachAlertThumb: (alertId: string, thumb: string) => void;
 }
 
 export type FloorStore = AppState & FloorStoreActions;
@@ -376,6 +384,8 @@ function initialStateData(): AppState {
     staffTasks: [],
     activeDispatches: [],
     station5Approved: false,
+    turns: [],
+    alerts: [],
   };
 }
 
@@ -445,6 +455,8 @@ function extractSerializable(s: FloorStore): AppState {
     staffTasks: s.staffTasks,
     activeDispatches: s.activeDispatches,
     station5Approved: s.station5Approved,
+    turns: s.turns,
+    alerts: s.alerts,
   };
 }
 
@@ -550,6 +562,9 @@ export function startSync() {
           },
           vision: cur.vision,
           staffTasks: Array.isArray(saved.staffTasks) ? saved.staffTasks : cur.staffTasks,
+          // Saves from before live turn telemetry and SLA alerts.
+          turns: Array.isArray(saved.turns) ? saved.turns : [],
+          alerts: Array.isArray(saved.alerts) ? saved.alerts : [],
           activeDispatches: [],
           rev: cur.rev + 1,
         });
@@ -839,6 +854,11 @@ export const useFloorStore = create<FloorStore>((set, get) => ({
       settings: next,
       audit: [...s.audit, entry],
     });
+    scheduleBroadcast();
+  },
+
+  attachAlertThumb: (alertId, thumb) => {
+    set((s) => ({ alerts: s.alerts.map((a) => (a.id === alertId ? { ...a, thumb } : a)) }));
     scheduleBroadcast();
   },
 

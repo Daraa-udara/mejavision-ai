@@ -5,6 +5,21 @@
 import { SimWorld, floorLayout, type SimPhase, type SimTable } from "./simulation";
 import { applyManualEvent, createTable, defaultConfig, rezone, simConfig, stepTable, type SMEvent, cameraConfig } from "./stateMachine";
 import {
+  CV_CONFIG,
+  applyCvManual,
+  cleaningMs,
+  createCvState,
+  cvSeverity,
+  stayMs,
+  stepCv,
+  waitingMs,
+  type CvEvent,
+  type CvTableState,
+} from "./cv/cvStateMachine";
+import { polyBounds, quadFromRoi, type Quad } from "./cv/geometry";
+import { restoreTables } from "./cv/restore";
+import { LIMITS, MINUTE } from "./timing";
+import {
   addLedger,
   audit,
   buildShowcaseTables,
@@ -19,7 +34,7 @@ import {
 import { useFloorStore } from "@/store/useFloorStore";
 import { isTableLowYield, tableDwellMinutes, tableOpportunityCostIdr } from "./status";
 import type { AgentAction, FloorSnapshot } from "./agent/protocol";
-import type { FloorEvent, ManualEvent, PosItem, ROI, RushAssumptions, SimSample, SourceMode, TableObservation, TableState, Zone } from "./types";
+import type { CvObservation, FloorEvent, LiveTableInfo, ManualEvent, PosItem, ROI, RushAssumptions, SimSample, SlaAlert, SourceMode, TableObservation, TableStatus, TableState, TableTurnEvent, Zone } from "./types";
 import { formatIdr } from "./economics";
 
 const TICK_MS = 100;
@@ -55,6 +70,8 @@ class FloorEngine {
   simAI: SimWorld | null = null;
   simManual: SimWorld | null = null;
   private visionObs: Record<string, TableObservation> = {};
+  /** Latest live-camera observations per table (cv/cvEngine.ts). */
+  private cvObs: Record<string, CvObservation> = {};
   /** performance.now() of the last camera observations. */
   private visionObsAt = -Infinity;
   /** Engine clock when the camera observations went stale; null while they are live. */
@@ -200,6 +217,14 @@ class FloorEngine {
     } else {
       // Demo CCTV and the webcam are camera inputs: real time, no hidden simulation.
       tables = keepKpis && s.source === mode ? s.tables : [];
+      // Restored after a reload: the camera clock started again from zero.
+      // The saved times move onto it, and the real time that passed since
+      // the save counts (the guests were still sitting there).
+      if (tables.length && clock !== s.clock) {
+        const r = restoreTables(tables, s.clock, s.wall, clock, Date.now());
+        tables = r.tables;
+        if (r.fresh) audit("system", "tables_reset", "camera tables start fresh: the page was closed for over 10 minutes");
+      }
       // No camera watches the door, so there is no known queue: the simulator's
       // queue must not feed the low-yield rule or the opportunity cost here.
       queueDepth = 0;
@@ -237,8 +262,16 @@ class FloorEngine {
    * be first, e.g. the whole-frame Instant zone inherited Meja 1's diners.
    */
   setZones(rois: ROI[], reason: string) {
+    this.setQuads(rois.map(quadFromRoi), reason);
+  }
+
+  /**
+   * Replace all zones with 4-corner table tops (Meja 1…). Each new zone keeps
+   * the state of the old zone it mostly covers; any other starts empty.
+   */
+  setQuads(quads: Quad[], reason: string) {
     const s = getState();
-    const tables = rezone(s.tables, rois, s.clock);
+    const tables = rezone(s.tables, quads.map(polyBounds), s.clock).map((t, i) => ({ ...t, quad: quads[i] }));
     // Observations are keyed by table id, and the ids were just renumbered.
     this.clearVision();
     setState({ tables });
@@ -246,16 +279,25 @@ class FloorEngine {
   }
 
   updateZone(id: string, roi: ROI) {
+    this.updateQuad(id, quadFromRoi(roi));
+  }
+
+  /** A zone's corners were dragged: same table, same party, new outline. */
+  updateQuad(id: string, quad: Quad) {
+    const roi = polyBounds(quad);
     setState((s) => ({
-      tables: s.tables.map((t) => (t.id === id ? { ...t, roi, zone: roi.x + roi.w / 2 < 0.5 ? "A" : "B" } : t)),
+      tables: s.tables.map((t) => (t.id === id ? { ...t, quad, roi, zone: roi.x + roi.w / 2 < 0.5 ? "A" : "B" } : t)),
     }));
   }
 
-  addZone(roi: ROI) {
+  addZone(roi: ROI, quad: Quad = quadFromRoi(roi)) {
     const s = getState();
-    const n = s.tables.reduce((m, t) => Math.max(m, Number(t.id.slice(1)) || 0), 0) + 1;
-    const t = createTable(`T${n}`, `Meja ${n}`, roi.x + roi.w / 2 < 0.5 ? "A" : "B", roi, s.clock);
-    setState({ tables: [...s.tables, t] });
+    // The lowest free Meja number (Meja 1–8 on a camera).
+    const used = new Set(s.tables.map((t) => Number(t.id.slice(1)) || 0));
+    let n = 1;
+    while (used.has(n)) n++;
+    const t = { ...createTable(`T${n}`, `Meja ${n}`, roi.x + roi.w / 2 < 0.5 ? "A" : "B", roi, s.clock), quad };
+    setState({ tables: [...s.tables, t].sort((a, b) => (Number(a.id.slice(1)) || 0) - (Number(b.id.slice(1)) || 0)) });
     audit("manager", "zone_added", `${t.name} drawn manually`);
   }
 
@@ -268,10 +310,207 @@ class FloorEngine {
    * demo clip loops: the scene jumps back 35 s, and evidence from the end of
    * the clip (an empty seat, a glass left behind) must not carry over.
    */
+  /**
+   * A camera table after a state-machine step: the legacy fields the rest of
+   * the app reads (status, timers, guests, 3D view) follow the live state,
+   * its events feed the KPIs, and completed turns are collected.
+   */
+  private applyCv(
+    t: TableState,
+    cv: CvTableState,
+    events: CvEvent[],
+    clock: number,
+    kpis: ReturnType<typeof emptyKpis>,
+    out: FloorEvent[],
+    turns: TableTurnEvent[],
+  ): TableState {
+    const s = getState();
+    const slaMs = s.settings.slaSeconds * 1000;
+    const resetMs = LIMITS.resetTargetMinutes * MINUTE;
+    const sm: SMEvent[] = [];
+    for (const e of events) {
+      if (e.kind === "SEATED") sm.push({ kind: "SEATED", guests: Math.max(1, e.guests) });
+      // A dish already there when the camera started: no real wait was measured.
+      else if (e.kind === "SERVED" && !e.boot) sm.push({ kind: "SERVED", waitMs: e.waitMs, slaMet: e.waitMs <= slaMs });
+      else if (e.kind === "LEFT") sm.push({ kind: e.walkaway ? "WALKAWAY" : "LEFT", guests: Math.max(1, e.guests) });
+      else if (e.kind === "CLEANED") sm.push({ kind: "CLEANED", dirtyMs: e.cleaningMs });
+      else if (e.kind === "TURN")
+        turns.push({
+          id: `TT${Date.now().toString(36)}${(++this.eventSeq).toString(36)}`,
+          tableId: t.id,
+          tableName: t.name,
+          waitSec: Math.round(e.turn.waitMs / 1000),
+          diningSec: Math.round(e.turn.diningMs / 1000),
+          cleaningSec: Math.round(e.turn.cleaningMs / 1000),
+          peakGuests: e.turn.peakGuests,
+          served: e.turn.served,
+          slaBreached: e.turn.waitMs > slaMs || e.turn.cleaningMs > resetMs,
+          completedAt: Date.now(),
+          source: s.source,
+        });
+    }
+    const shown = cv.phase === "AWAY_GRACE" ? (cv.awayFrom ?? "WAITING") : cv.phase;
+    const status: TableStatus =
+      shown === "WAITING" ? (waitingMs(cv, clock) > slaMs ? "URGENT" : "WAITING") : shown === "DINING" ? "DINING" : shown === "NEEDS_CLEANING" ? "DIRTY" : "AVAILABLE";
+    if (status === "URGENT" && t.status === "WAITING") sm.push({ kind: "SLA_ESCALATED", waitMs: waitingMs(cv, clock) });
+    const inSession = cv.seatedAt !== null && (shown === "WAITING" || shown === "DINING");
+    const o = this.cvObs[t.id];
+    let next: TableState = {
+      ...t,
+      cv,
+      visionSource: "live",
+      quad: t.quad ?? quadFromRoi(t.roi),
+      status,
+      statusSince: status !== t.status ? clock : t.statusSince,
+      waitStart: shown === "WAITING" ? cv.seatedAt : null,
+      diningStart: shown === "DINING" ? cv.diningAt : null,
+      dirtySince: shown === "NEEDS_CLEANING" ? cv.cleaningSince : null,
+      guests: inSession ? Math.max(1, cv.peakGuests, cv.guests) : status === "DIRTY" ? t.guests : 0,
+      seatedAt: cv.seatedAt,
+      lastDwellMs: cv.finalStayMs,
+      personSince: cv.pendingSince ?? cv.seatedAt,
+      personLastSeen: cv.lastSeenAt,
+      tablewareSince: cv.dishSince,
+      tablewareLastSeen: cv.dishLastSeen,
+      lastObs: {
+        personPresent: (o?.seated ?? 0) > 0,
+        personCount: o?.seated ?? 0,
+        tablewarePresent: !!o && (o.dish || o.utensils > 0),
+        tablewareLabels: o?.labels ?? [],
+        plateScore: o?.surfaceScore ?? 0,
+        counts: o ? { utensils: o.utensilsAll, food: o.food, chairs: 0 } : undefined,
+      },
+    };
+    // Back to free: the last party's bill and offers go with them.
+    if (status === "AVAILABLE" && t.status !== "AVAILABLE")
+      next = { ...next, posItems: [], posBillIdr: 0, posEstimated: false, voucher: null, softUpsell: null, courtesyReminderSent: false, vipExempt: false, baseDwellMins: 0 };
+    // A stand-in bill when the party starts eating (cameras have no till behind them).
+    if (status === "DINING" && next.posBillIdr === 0) {
+      const check = synthPosCheck(next.guests, s.settings.avgCheckIdr, `${next.id}-${Math.round(clock)}`);
+      next = { ...next, posItems: check.items, posBillIdr: check.total, posEstimated: true };
+    }
+    this.recordEvents(next, sm, clock, kpis, out);
+    return { ...next, live: this.cvInfo(next, cv, clock) };
+  }
+
+  /** Live camera summary of one table: phase, people, both timers, what is on it. */
+  private cvInfo(t: TableState, cv: CvTableState, clock: number): LiveTableInfo {
+    const settings = getState().settings;
+    const o = this.cvObs[t.id];
+    const phase = cv.phase;
+    return {
+      phase,
+      occupantCount:
+        phase === "EMPTY" || phase === "NEEDS_CLEANING" ? 0 : phase === "AWAY_GRACE" ? cv.peakGuests : Math.max(o?.seated ?? 0, cv.guests, phase === "SEATING_PENDING" ? 1 : 0),
+      dwellSeconds: Math.floor(stayMs(cv, clock) / 1000),
+      cleaningSeconds: Math.floor(cleaningMs(cv, clock) / 1000),
+      finalStaySeconds: cv.finalStayMs !== null ? Math.floor(cv.finalStayMs / 1000) : null,
+      seatedAt: cv.seatedAt,
+      hasFood: (o?.food ?? 0) > 0,
+      hasUtensils: (o?.utensilsAll ?? 0) > 0,
+      utensilCount: o?.utensilsAll ?? 0,
+      personalCount: o?.personal ?? 0,
+      plated: !!o?.plated,
+      surfaceScore: o?.surfaceScore ?? 0,
+      aiNote: o?.aiNote,
+      severity: cvSeverity(cv, clock, {
+        slaMs: settings.slaSeconds * 1000,
+        maxStayMs: (settings.maxDwellMins || LIMITS.maxDwellMinutes) * MINUTE,
+        resetMs: LIMITS.resetTargetMinutes * MINUTE,
+      }),
+    };
+  }
+
+  /**
+   * SLA alerts for people to act on: a table waiting past the service SLA,
+   * or needing cleaning past 5 minutes. One alert per table, kind and
+   * session (dismissing it does not bring it back); it resolves by itself
+   * when the condition ends.
+   */
+  private updateAlerts(tables: TableState[], prev: SlaAlert[], clock: number): SlaAlert[] {
+    const s = getState();
+    const slaMs = s.settings.slaSeconds * 1000;
+    const resetMs = LIMITS.resetTargetMinutes * MINUTE;
+    const active = new Map<string, { t: TableState; kind: SlaAlert["kind"]; since: number }>();
+    for (const t of tables) {
+      const cv = t.cv;
+      if (!cv) continue;
+      if (waitingMs(cv, clock) > slaMs && cv.seatedAt !== null) active.set(`${t.id}:WAIT:${Math.round(cv.seatedAt)}`, { t, kind: "WAIT_SLA", since: cv.seatedAt });
+      if (cleaningMs(cv, clock) > resetMs && cv.cleaningSince !== null)
+        active.set(`${t.id}:CLEAN:${Math.round(cv.cleaningSince)}`, { t, kind: "CLEANING_SLA", since: cv.cleaningSince });
+    }
+    let changed = false;
+    let next = prev.map((a) => {
+      if ((a.status === "open" || a.status === "dispatched") && !active.has(a.key)) {
+        changed = true;
+        return { ...a, status: "resolved" as const };
+      }
+      return a;
+    });
+    for (const [key, v] of active) {
+      if (next.some((a) => a.key === key)) continue;
+      changed = true;
+      next = [
+        { id: `AL${Date.now().toString(36)}${(++this.eventSeq).toString(36)}`, key, tableId: v.t.id, tableName: v.t.name, kind: v.kind, since: v.since, createdAt: Date.now(), status: "open" },
+        ...next,
+      ];
+      audit("system", "sla_alert", `${v.t.name} · ${v.kind === "WAIT_SLA" ? "waiting past the service SLA" : "needs cleaning past 5 minutes"}`);
+    }
+    return changed ? next.slice(0, 30) : prev;
+  }
+
+  /** Dispatch staff, mark cleared or dismiss an SLA alert (Live Camera panel and main HUD). */
+  alertAction(alertId: string, action: "dispatch" | "clear" | "dismiss") {
+    const s = getState();
+    const a = s.alerts.find((x) => x.id === alertId);
+    if (!a) return;
+    const status: SlaAlert["status"] = action === "dispatch" ? "dispatched" : action === "clear" ? "cleared" : "dismissed";
+    setState({ alerts: s.alerts.map((x) => (x.id === alertId ? { ...x, status } : x)) });
+    const table = s.tables.find((t) => t.id === a.tableId);
+    if (action === "dispatch" && table) {
+      const store = useFloorStore.getState();
+      const cleaning = a.kind === "CLEANING_SLA";
+      setState((st) => ({
+        staffTasks: [
+          {
+            id: `ST${Date.now().toString(36)}`,
+            tableId: table.id,
+            tableName: table.name,
+            zone: table.zone,
+            kind: cleaning ? ("RESET" as const) : ("RECOVERY" as const),
+            title: cleaning ? `Clear and reset ${table.name}` : `Check on ${table.name}: chase the first order`,
+            detail: cleaning ? "Camera: table needs cleaning past the 5-minute reset target." : "Camera: guests seated past the service SLA with nothing served yet.",
+            createdAt: Date.now(),
+            completed: false,
+          },
+          ...st.staffTasks,
+        ],
+      }));
+      store.pushDispatchAnimation(table.id, `${cleaning ? "Reset" : "Check"} ${table.name}`, cleaning ? "clean" : "serve");
+    }
+    if (action === "clear" && a.kind === "CLEANING_SLA" && table) this.tableEvent(table.id, "clean", "manager");
+    audit("manager", `sla_alert_${action}`, `${a.tableName} · ${a.kind === "WAIT_SLA" ? "waiting" : "needs cleaning"}`);
+  }
+
+  /** Start one table over (the camera keeps watching it): "Reset table timer". */
+  resetTable(id: string) {
+    const s = getState();
+    const t = s.tables.find((x) => x.id === id);
+    if (!t) return;
+    setState({
+      tables: s.tables.map((x) =>
+        x.id === id ? { ...createTable(t.id, t.name, t.zone, t.roi, s.clock, t.seats), quad: t.quad, visionSource: t.visionSource, cv: createCvState(s.clock) } : x,
+      ),
+    });
+    audit("manager", "table_reset", `${t.name}: timer reset by hand`);
+  }
+
   resetTableStates(reason: string) {
     const s = getState();
     this.clearVision();
-    setState({ tables: s.tables.map((t) => createTable(t.id, t.name, t.zone, t.roi, s.clock, t.seats)) });
+    setState({
+      tables: s.tables.map((t) => ({ ...createTable(t.id, t.name, t.zone, t.roi, s.clock, t.seats), quad: t.quad, visionSource: t.visionSource, cv: t.cv ? createCvState(s.clock) : undefined })),
+    });
     audit("system", "tables_reset", reason);
   }
 
@@ -280,8 +519,15 @@ class FloorEngine {
     this.visionObsAt = performance.now();
   }
 
+  /** Live CV engine output (webcam, test video, Demo CCTV). */
+  setCvObservations(obs: Record<string, CvObservation>) {
+    this.cvObs = obs;
+    this.visionObsAt = performance.now();
+  }
+
   private clearVision() {
     this.visionObs = {};
+    this.cvObs = {};
     this.visionObsAt = -Infinity;
     this.visionStaleSince = null;
   }
@@ -462,8 +708,28 @@ class FloorEngine {
     const cfg = this.cfg();
     const kpis = { ...s.kpis };
     const newEvents: FloorEvent[] = [];
+    const sourceTag = s.source === "sim" ? "simulation" : "live";
+    const turns: TableTurnEvent[] = [];
     const tables = current.map((t) => {
-      const r = stepTable(t, obs[t.id] ?? null, clock, cfg);
+      // Camera tables run the live state machine (cv/cvStateMachine.ts).
+      if (s.source !== "sim" && (t.visionSource ?? "live") === "live") {
+        const prev = t.cv ?? createCvState(clock);
+        const o = this.cvObs[t.id];
+        const r = stepCv(
+          prev,
+          o
+            ? { seated: o.seated, arrivedAt: o.arrivedAgoMs != null ? clock - o.arrivedAgoMs : null, dish: o.dish, utensils: o.utensils, surfaceDirty: o.surfaceDirty, leaving: o.leaving, bootSettled: o.bootSettled }
+            : { seated: 0, dish: false, utensils: 0, surfaceDirty: false },
+          clock,
+          CV_CONFIG,
+        );
+        return this.applyCv(t, r.state, r.events, clock, kpis, newEvents, turns);
+      }
+      // Guard: camera readings only drive camera ("live") tables, simulator
+      // readings only simulator tables. A table from the other world is
+      // held as it is (timers still run) instead of being re-judged.
+      const mine = (t.visionSource ?? sourceTag) === sourceTag;
+      const r = stepTable(t, mine ? (obs[t.id] ?? null) : null, clock, cfg);
       let nextTable = r.table;
       // Populate live POS check when table enters DINING with no bill yet.
       if (nextTable.status === "DINING" && nextTable.posBillIdr === 0) {
@@ -483,8 +749,10 @@ class FloorEngine {
         }
       }
       this.recordEvents(nextTable, r.events, clock, kpis, newEvents);
+      nextTable.visionSource ??= sourceTag;
       return nextTable;
     });
+    const alerts = s.source === "sim" ? s.alerts : this.updateAlerts(tables, s.alerts, clock);
 
     const world = s.source === "sim" ? this.displayedWorld() : null;
     if (world) {
@@ -517,11 +785,14 @@ class FloorEngine {
     }
     setState({
       clock,
+      wall: Date.now(),
       tables,
       kpis,
       kitchenBacklog: backlog,
       events: newEvents.length ? [...newEvents.reverse(), ...s.events].slice(0, 120) : s.events,
       sim,
+      ...(turns.length ? { turns: [...turns.reverse(), ...s.turns].slice(0, 200) } : {}),
+      ...(alerts !== s.alerts ? { alerts } : {}),
     });
   }
 
@@ -592,9 +863,14 @@ class FloorEngine {
     const kpis = { ...s.kpis };
     const newEvents: FloorEvent[] = [];
     let name = tableId;
+    const turns: TableTurnEvent[] = [];
     const tables = s.tables.map((t) => {
       if (t.id !== tableId) return t;
       name = t.name;
+      if (s.source !== "sim" && t.cv) {
+        const r = applyCvManual(t.cv, event, s.clock);
+        return this.applyCv({ ...t, overrideUntil: s.clock + 4000 }, r.state, r.events, s.clock, kpis, newEvents, turns);
+      }
       const r = applyManualEvent(t, event, s.clock, cfg);
       let nextTable = r.table;
       // Simulator: the party on screen is the one the world actually seated.
@@ -614,6 +890,7 @@ class FloorEngine {
       tables,
       kpis,
       events: [...newEvents.reverse(), ...s.events].slice(0, 120),
+      ...(turns.length ? { turns: [...turns, ...s.turns].slice(0, 200) } : {}),
       // Seating takes a party from the door: show it even while the rush is paused.
       ...(world ? { sim: { ...s.sim, queueDepth: world.queue.length, stages: world.stages(), scene: world.scene() } } : {}),
     });

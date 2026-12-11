@@ -248,6 +248,15 @@ export default function DioramaClientWrapper() {
     floorEngine.attachPassive();
   }, []);
 
+  // While the 3D floor is mounted, the live CV engine uses a smaller share of the machine.
+  useEffect(() => {
+    const w = window as Window & { __mejavision3d?: number };
+    w.__mejavision3d = (w.__mejavision3d ?? 0) + 1;
+    return () => {
+      w.__mejavision3d = Math.max(0, (w.__mejavision3d ?? 1) - 1);
+    };
+  }, []);
+
   // Auto-tour: each station gets a full AUTO_TOUR_MS (shown by the progress
   // bar), counted from when it appeared, including right after pressing play.
   useEffect(() => {
@@ -319,6 +328,8 @@ export default function DioramaClientWrapper() {
         staffTasks: [],
         activeDispatches: [],
         station5Approved,
+        turns: [],
+        alerts: [],
       }),
     [clock, tables, settings, ledger, audit, kpis, sim, station5Approved],
   );

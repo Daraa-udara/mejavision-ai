@@ -1,3 +1,5 @@
+import type { Quad } from "./cv/geometry";
+import type { CvPhase, CvTableState } from "./cv/cvStateMachine";
 // Shared domain types for MejaVision AI.
 
 export type TableStatus = "AVAILABLE" | "WAITING" | "URGENT" | "DINING" | "DIRTY";
@@ -22,6 +24,8 @@ export interface TableObservation {
   tablewarePresent: boolean;
   tablewareLabels: string[];
   plateScore: number;
+  /** Live camera: what is on and around the table (smoothed). */
+  counts?: { utensils: number; food: number; chairs: number };
 }
 
 export interface PosItem {
@@ -93,6 +97,95 @@ export interface TableState {
   vipExempt: boolean;
   softUpsell: SoftUpsellState | null;
   courtesyReminderSent: boolean;
+  /** When the current party sat down (null when nobody is seated). Optional: older saves lack it. */
+  seatedAt?: number | null;
+  /** How long the last party stayed, frozen when they left (shown while the table needs cleaning). */
+  lastDwellMs?: number | null;
+  /** Who drives this table: the live camera or the simulator. Camera readings only change "live" tables. */
+  visionSource?: "live" | "simulation";
+  /** Live camera summary for this table, refreshed every tick (3D view, KPI bar, table cards). */
+  live?: LiveTableInfo;
+  /** Camera tables: the table top's 4 corners (normalised); roi is its bounding box. */
+  quad?: Quad;
+  /** Camera tables: the live state machine (cv/cvStateMachine.ts). */
+  cv?: CvTableState;
+}
+
+export interface LiveTableInfo {
+  phase: CvPhase;
+  occupantCount: number;
+  /** The party's stay so far (frozen at departure). */
+  dwellSeconds: number;
+  /** NEEDS_CLEANING: its own timer from 00:00, against the reset SLA. */
+  cleaningSeconds: number;
+  /** The last party's stay, frozen when they left ("Stay 18:40"). */
+  finalStaySeconds: number | null;
+  seatedAt: number | null;
+  hasFood: boolean;
+  hasUtensils: boolean;
+  utensilCount: number;
+  personalCount: number;
+  /** An unclassed dish (surface check) is on the table. */
+  plated: boolean;
+  /** Surface-change score of the table top (0..1), for tuning. */
+  surfaceScore: number;
+  /** Short note from the AI dish check, when enabled. */
+  aiNote?: string;
+  severity: "ok" | "warn" | "alert";
+}
+
+/** What the camera saw at one table (engine → floor engine). */
+export interface CvObservation {
+  seated: number;
+  /** A guest who sat here was just seen walking away from the table (not hidden in place). */
+  leaving?: boolean;
+  /** Every seated guest was already here when the camera started, and has sat still a moment. */
+  bootSettled?: boolean;
+  /** The earliest seated guest arrived this long ago (seating is back-dated to it). */
+  arrivedAgoMs: number | null;
+  dish: boolean;
+  utensils: number;
+  utensilsAll: number;
+  food: number;
+  personal: number;
+  plated: boolean;
+  surfaceDirty: boolean;
+  surfaceScore: number;
+  labels: string[];
+  aiNote?: string;
+}
+
+/** One completed table turn, measured by the camera. */
+export interface TableTurnEvent {
+  id: string;
+  tableId: string;
+  tableName: string;
+  waitSec: number;
+  diningSec: number;
+  cleaningSec: number;
+  peakGuests: number;
+  served: boolean;
+  slaBreached: boolean;
+  /** Wall-clock time (ms since epoch). */
+  completedAt: number;
+  source: SourceMode;
+}
+
+/** A camera table past its red SLA, waiting for a person to act. */
+export interface SlaAlert {
+  id: string;
+  /** Dedupe key: table + kind + session. */
+  key: string;
+  tableId: string;
+  tableName: string;
+  kind: "WAIT_SLA" | "CLEANING_SLA";
+  /** Engine clock when the SLA was breached (for the live timer). */
+  since: number;
+  /** Wall clock (ms since epoch). */
+  createdAt: number;
+  status: "open" | "dispatched" | "cleared" | "dismissed" | "resolved";
+  /** Small JPEG of the table (data URL), attached by the camera view. */
+  thumb?: string;
 }
 
 export type FloorEventKind =
@@ -274,7 +367,7 @@ export interface Detection {
   y: number;
   w: number;
   h: number;
-  source: "coco" | "zoom" | "sim" | "rtdetr";
+  source: "coco" | "zoom" | "sim" | "rtdetr" | "stage1" | "stage2" | "surface";
   tableId?: string;
 }
 

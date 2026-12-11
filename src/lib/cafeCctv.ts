@@ -22,7 +22,7 @@ const CALIBRATED: { key: string; px: [number, number, number, number] }[] = [
   { key: "bar-two-top", px: [605, 178, 685, 226] }, // two-top by the bar
   { key: "bench-right", px: [335, 190, 440, 252] }, // bench table, right half
   { key: "centre", px: [535, 200, 628, 252] }, // centre table
-  { key: "lamp", px: [440, 228, 500, 268] }, // small table under the lamp
+  { key: "lamp", px: [440, 228, 522, 268] }, // small table under the lamp
   { key: "front-left", px: [10, 340, 85, 415] }, // front-left round table
   { key: "front-right", px: [688, 400, 776, 480] }, // front-right round table
 ];

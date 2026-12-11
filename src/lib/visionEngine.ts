@@ -17,6 +17,10 @@ import type { Detection, ROI, TableObservation, TableState } from "./types";
 import { analyzePlate, isPlatePositive, sameCircle, type PlateResult } from "./plateAnalyzer";
 
 import type { TableClassifier } from "./tableClassifier";
+import { FOOD, UTENSILS, groupOf, isSmall, type LiveVisionOptions as AllLiveOptions } from "./visionClasses";
+
+/** The options this (pre-worker) pipeline uses. */
+type LiveVisionOptions = Pick<AllLiveOptions, "large" | "small" | "cutlery">;
 import type { PersonDetector } from "./personDetector";
 type CocoModel = import("@tensorflow-models/coco-ssd").ObjectDetection;
 
@@ -252,8 +256,8 @@ export function plausibleShape(label: string, wPx: number, hPx: number): boolean
 }
 
 /** Tableware must sit on the table and be table-sized or smaller. */
-export function isPlausibleTableware(d: Detection, roi: ROI): boolean {
-  if (!TABLEWARE.has(d.label) || CUTLERY.has(d.label)) return false;
+export function isPlausibleTableware(d: Detection, roi: ROI, cutlery = false): boolean {
+  if (!TABLEWARE.has(d.label) || (!cutlery && CUTLERY.has(d.label))) return false;
   const c = center(d);
   return inside(c.cx, c.cy, roi) && area(d) <= area(roi) * MAX_WARE_TABLE_SHARE;
 }
@@ -496,7 +500,7 @@ export interface SceneResult {
   counted?: boolean;
 }
 
-export async function zoomInspect(model: CocoModel | null, frame: Frame, roi: ROI): Promise<ZoomResult> {
+export async function zoomInspect(model: CocoModel | null, frame: Frame, roi: ROI, wareMinScore = ZOOM_WARE_MIN_SCORE): Promise<ZoomResult> {
   const { w: FW, h: FH } = frameSize(frame);
   const region = clampRoi(expand(roi, 0.06));
   const longPx = Math.max(region.w * FW, region.h * FH);
@@ -506,8 +510,8 @@ export async function zoomInspect(model: CocoModel | null, frame: Frame, roi: RO
   if (model) {
     // Two scales: SSD anchors suit different object sizes, and on real CCTV a
     // cup found at 300 px can vanish at 1024 px (and the other way round).
-    const near = (await detectRegion(model, frame, region, longPx * zoom, "zoom", 30, ZOOM_WARE_MIN_SCORE)).dets;
-    const far = (await detectRegion(model, frame, region, Math.max(longPx * 2, 300), "zoom", 30, ZOOM_WARE_MIN_SCORE)).dets;
+    const near = (await detectRegion(model, frame, region, longPx * zoom, "zoom", 30, wareMinScore)).dets;
+    const far = (await detectRegion(model, frame, region, Math.max(longPx * 2, 300), "zoom", 30, wareMinScore)).dets;
     dets = dedupeDetections(near.concat(far).filter((d) => TABLEWARE.has(d.label)));
   }
   // Surface analyzer on the centre 60% of the table ROI, at 96x96.
@@ -543,11 +547,19 @@ export function observeTables(
   stillPersons?: Set<Detection>,
   scenes?: Map<string, SceneResult>,
   sceneFreshMs = 8000,
+  live?: LiveVisionOptions | null,
 ): Record<string, TableObservation> {
+  const personMin = live?.large ?? PERSON_MIN_SCORE;
+  const chairs = live ? frameDets.filter((d) => groupOf(d.label) === "chair" && d.score >= personMin) : [];
   const persons = frameDets.filter(
-    (d) => d.label === "person" && d.score >= PERSON_MIN_SCORE && (!stillPersons || stillPersons.has(d)),
+    (d) =>
+      d.label === "person" &&
+      d.score >= personMin &&
+      // Seated: still, or (live camera) sitting on a chair even while moving about.
+      (!stillPersons || stillPersons.has(d) || onChair(d, chairs)),
   );
   const seated = assignPersons(tables, persons);
+  const cutlery = live?.cutlery ?? false;
   const out: Record<string, TableObservation> = {};
   for (const t of tables) {
     const personCount = seated.get(t.id)?.length ?? 0;
@@ -557,8 +569,19 @@ export function observeTables(
     const z = z0 && (z0.key === undefined || z0.key === key) ? z0 : undefined;
     const fresh = z && now - z.t < freshMs;
     const labels = new Set<string>();
-    if (fresh) for (const d of z!.dets) if (isPlausibleTableware(d, expand(t.roi, 0.06))) labels.add(d.label);
-    for (const d of frameDets) if (isPlausibleTableware(d, t.roi)) labels.add(d.label);
+    // Every utensil and dish on this table (cutlery included: it is counted
+    // even when it does not count as "used"), for the live camera's counts.
+    const items: Detection[] = [];
+    if (fresh)
+      for (const d of z!.dets) {
+        if (isPlausibleTableware(d, expand(t.roi, 0.06), cutlery)) labels.add(d.label);
+        if (live && d.score >= live.small && isPlausibleTableware(d, expand(t.roi, 0.06), true)) items.push(d);
+      }
+    for (const d of frameDets) {
+      if (live && d.score < (isSmall(d.label) ? live.small : live.large)) continue;
+      if (isPlausibleTableware(d, t.roi, cutlery)) labels.add(d.label);
+      if (live && isPlausibleTableware(d, t.roi, true)) items.push(d);
+    }
     const plateScore = fresh ? z!.plate.score : t.lastObs?.plateScore ?? 0;
     const base = baselines.get(key) ?? null;
     const platePos = fresh ? z!.plateStable !== false && isPlatePositive(plateScore, base, z!.plate.circleScore) : false;
@@ -577,8 +600,25 @@ export function observeTables(
       tablewareLabels: [...labels],
       plateScore,
     };
+    if (live) {
+      const unique = dedupeDetections(items, 0.4, 0.8);
+      const perimeter = expand(t.roi, 0.35);
+      out[t.id].counts = {
+        utensils: unique.filter((d) => UTENSILS.has(d.label)).length,
+        // A plate or a "food or drink" verdict has no box of its own: one dish.
+        food: unique.filter((d) => FOOD.has(d.label)).length || (labels.has("plate") || labels.has(SCENE_LABEL) ? 1 : 0),
+        chairs: chairs.filter((c) => inside(center(c).cx, center(c).cy, perimeter)).length,
+      };
+    }
   }
   return out;
+}
+
+/** The person's lower body is on a chair (they sit, even if they lean or gesture). */
+export function onChair(p: Detection, chairs: Detection[]): boolean {
+  if (!chairs.length) return false;
+  const lower: ROI = { x: p.x, y: p.y + p.h * 0.4, w: p.w, h: p.h * 0.6 };
+  return chairs.some((c) => interArea(lower, c) / Math.max(1e-9, area(c)) >= 0.3);
 }
 
 // ---------------------------------------------------------------------------
@@ -602,6 +642,12 @@ export interface PipelineDeps {
   getFrameGain?: () => number;
   /** The loop runs at most once per this many ms (Lite mode on phones). */
   getMinLoopMs?: () => number;
+  /**
+   * Live camera settings: per-group confidence, cutlery as evidence, chair
+   * seating, RT-DETR's tables/chairs/utensils/food. null or absent: the
+   * Demo CCTV's tuned behaviour, unchanged.
+   */
+  getLive?: () => LiveVisionOptions | null;
 }
 
 export class VisionPipeline {
@@ -638,8 +684,12 @@ export class VisionPipeline {
   private sceneMs: number | null = null;
   /** Scorecard only: start an RT-DETR person pass every this many ms of clip time, and wait for it. */
   preciseEveryMs: number | null = null;
-  /** Latest RT-DETR pass: its people, which of them are still, when the frame was taken. */
-  private precise: { dets: Detection[]; still: Set<Detection>; t: number } | null = null;
+  /** Latest RT-DETR pass: its people, which of them are still, its other objects (live camera), when the frame was taken. */
+  private precise: { dets: Detection[]; still: Set<Detection>; objects: Detection[]; counted: boolean; t: number } | null = null;
+  /** Per table: recent utensil / food counts, so one missed frame does not drop them. */
+  private countHist = new Map<string, { t: number; utensils: number; food: number; chairs: number }[]>();
+  /** Live camera overlay: every detection worth drawing, grouped, with the table it belongs to. */
+  liveDetections: Detection[] = [];
   private preciseTracker = new MotionTracker();
   private lastPreciseAt = -Infinity;
   private preciseMs: number | null = null;
@@ -665,8 +715,10 @@ export class VisionPipeline {
     this.preciseTracker.clear();
     this.personHist.clear();
     this.wareHits.clear();
+    this.countHist.clear();
     this.tracker.clear();
     this.detections = [];
+    this.liveDetections = [];
     this.epoch++;
   }
 
@@ -751,8 +803,23 @@ export class VisionPipeline {
         if (inWindow >= 2 && now - recent[recent.length - 1] <= holdMs) confirmed.push(label);
       }
       this.wareHits.set(id, hits);
+      let itemCounts = o.counts;
+      if (itemCounts) {
+        // Highest count over the hold window: a cup the detector misses for a
+        // frame is still on the table.
+        const holdMs = Math.max(WARE_HOLD_MS, zoomCycleMs * 1.5);
+        const ch = (this.countHist.get(id) ?? []).filter((h) => now - h.t <= holdMs);
+        ch.push({ t: now, ...itemCounts });
+        this.countHist.set(id, ch);
+        itemCounts = {
+          utensils: Math.max(...ch.map((h) => h.utensils)),
+          food: Math.max(...ch.map((h) => h.food)),
+          chairs: Math.max(...ch.map((h) => h.chairs)),
+        };
+      }
       out[id] = {
         ...o,
+        counts: itemCounts,
         personCount,
         personPresent: personCount > 0,
         tablewareLabels: confirmed,
@@ -782,22 +849,30 @@ export class VisionPipeline {
     zoomFactor: number;
   }> {
     const model = this.deps.getModel();
+    const live = this.deps.getLive?.() ?? null;
+    const personMin = live?.large ?? PERSON_MIN_SCORE;
+    // Live camera: small things (utensils, food) may be found at a lower
+    // confidence than people and furniture.
+    const passMin = live ? Math.min(live.large, live.small) : PERSON_MIN_SCORE;
+    const keep = (d: Detection) => !live || d.score >= (isSmall(d.label) ? live.small : live.large);
     let fullDets: Detection[] = [];
     let tileDetsNow: Detection[] = [];
     let ti = -1;
     if (model) {
-      fullDets = (await detectRegion(model, frame, { x: 0, y: 0, w: 1, h: 1 }, 800, "coco", 30, PERSON_MIN_SCORE)).dets;
+      fullDets = (await detectRegion(model, frame, { x: 0, y: 0, w: 1, h: 1 }, 800, "coco", 30, passMin)).dets.filter(keep);
       // One 2x2 HD tile per loop: small, distant guests that the
       // downscaled full frame misses are found here.
       ti = this.tileRr++ % TILES.length;
-      tileDetsNow = (await detectRegion(model, frame, TILES[ti], 1280, "coco", 40, PERSON_MIN_SCORE)).dets;
+      tileDetsNow = (await detectRegion(model, frame, TILES[ti], 1280, "coco", 40, passMin)).dets.filter(keep);
     }
     let zoomTable: TableState | null = null;
     let zoomFactor = 0;
     let zoomNow: ZoomResult | null = null;
     if (tables.length) {
       zoomTable = tables[this.rr++ % tables.length];
-      const z = await zoomInspect(model, frame, zoomTable.roi);
+      // The zoom pass looks inside a known table, where cups are expected: a
+      // little below the small-object threshold (0.15 at the default 0.25).
+      const z = await zoomInspect(model, frame, zoomTable.roi, live ? Math.max(0.1, live.small - 0.1) : ZOOM_WARE_MIN_SCORE);
       if (at !== undefined) z.t = at;
       z.key = zoneKey(zoomTable);
       const prev = this.zooms.get(zoomTable.id);
@@ -850,14 +925,17 @@ export class VisionPipeline {
         const epoch = this.epoch;
         const startedAt = performance.now();
         this.lastPreciseAt = now;
-        const job = detector
-          .detect(frame)
-          .then((dets) => {
+        // Live camera: one RT-DETR pass gives people AND tables, chairs,
+        // utensils and food (same cost); the demo keeps its people-only pass.
+        const job = (live ? detector.detectAll(frame) : detector.detect(frame))
+          .then((all) => {
             if (epoch !== this.epoch) return;
             const took = performance.now() - startedAt;
             this.preciseMs = this.preciseMs ? this.preciseMs * 0.8 + took * 0.2 : took;
             this.preciseTracker.setCadence(this.preciseEveryMs ?? this.preciseMs);
-            this.precise = { dets: dedupeDetections(dets), still: new Set(), t: now };
+            const people = all.filter((d) => d.label === "person" && d.score >= (live ? live.large : 0));
+            const objects = live ? dedupeDetections(all.filter((d) => d.label !== "person" && keep(d))) : [];
+            this.precise = { dets: dedupeDetections(people), still: new Set(), objects, counted: false, t: now };
             this.precise.still = this.preciseTracker.update(this.precise.dets, now);
           })
           .catch(() => {});
@@ -869,7 +947,7 @@ export class VisionPipeline {
 
     // People: only what was seen in THIS loop feeds the motion tracker.
     const freshDets = dedupeDetections(fullDets.concat(tileDetsNow));
-    const freshPersons = freshDets.filter((d) => d.label === "person" && d.score >= PERSON_MIN_SCORE);
+    const freshPersons = freshDets.filter((d) => d.label === "person" && d.score >= personMin);
     // A guest found only in one HD tile is seen once per tile cycle: the
     // tracker must remember them at least that long.
     this.tracker.setCadence(TILES.length * loopMs);
@@ -903,17 +981,27 @@ export class VisionPipeline {
         cached.push(d);
         if (this.precise.still.has(d)) still.add(d);
       }
+      // Its tables, chairs, cups and dishes fill in what COCO-SSD missed.
+      for (const d of this.precise.objects) {
+        if (freshDets.concat(cached).some((f) => f.label === d.label && iou(f, d) > 0.3)) continue;
+        cached.push(d);
+      }
     }
+    const preciseNew = !!this.precise && !this.precise.counted;
+    if (this.precise) this.precise.counted = true;
     const frameDets = dedupeDetections(freshDets.concat(cached));
-    const raw = observeTables(tables, frameDets, this.zooms, this.baselines, now, freshMs, still, this.scenes, sceneFreshMs);
+    const raw = observeTables(tables, frameDets, this.zooms, this.baselines, now, freshMs, still, this.scenes, sceneFreshMs, live);
     // Tableware sightings that are NEW in this loop (cached tiles and zooms
     // are not re-counted), so confirmation needs two separate passes.
     const fresh = new Map<string, Set<string>>();
     for (const t of tables) {
       const set = new Set<string>();
-      for (const d of freshDets) if (isPlausibleTableware(d, t.roi)) set.add(d.label);
+      const cutlery = live?.cutlery ?? false;
+      for (const d of freshDets) if (isPlausibleTableware(d, t.roi, cutlery)) set.add(d.label);
+      // A new RT-DETR result is a sighting once, when it arrives.
+      if (preciseNew) for (const d of this.precise!.objects) if (isPlausibleTableware(d, t.roi, cutlery)) set.add(d.label);
       if (zoomNow && zoomTable?.id === t.id) {
-        for (const d of zoomNow.dets) if (isPlausibleTableware(d, expand(t.roi, 0.06))) set.add(d.label);
+        for (const d of zoomNow.dets) if (isPlausibleTableware(d, expand(t.roi, 0.06), cutlery)) set.add(d.label);
         if (raw[t.id]?.tablewareLabels.includes("plate")) set.add("plate");
       }
       // A classifier verdict counts as a sighting once, when it arrives.
@@ -956,6 +1044,8 @@ export class VisionPipeline {
             this.still = r.still;
             this.deps.onObservations(r.obs);
             this.detections = this.overlayDetections(tables, r.frameDets, r.now, r.freshMs, r.obs);
+            const live = this.deps.getLive?.() ?? null;
+            this.liveDetections = live ? this.liveOverlay(tables, r.frameDets, r.now, r.freshMs, live) : [];
           }
           const dt = r.now - last;
           last = r.now;
@@ -978,6 +1068,31 @@ export class VisionPipeline {
       const spent = performance.now() - loopStart;
       await new Promise((r) => setTimeout(r, Math.max(this.deps.getModel() ? 10 : 120, minMs - spent)));
     }
+  }
+
+  /**
+   * Live camera overlay: people (with the table they are seated at), tables,
+   * chairs, and every utensil and dish found on or near a table zone.
+   */
+  private liveOverlay(tables: TableState[], frameDets: Detection[], now: number, freshMs: number, live: LiveVisionOptions): Detection[] {
+    const chairs = frameDets.filter((d) => groupOf(d.label) === "chair" && d.score >= live.large);
+    const persons = frameDets.filter((d) => d.label === "person" && d.score >= live.large);
+    const seated = assignPersons(tables, persons.filter((d) => this.still.has(d) || onChair(d, chairs)));
+    const owner = new Map<Detection, string>();
+    for (const [id, ps] of seated) for (const p of ps) owner.set(p, id);
+    const out: Detection[] = persons.map((p) => ({ ...p, tableId: owner.get(p) }));
+    for (const d of frameDets) {
+      const g = groupOf(d.label);
+      if (!g || g === "person" || d.score < (isSmall(d.label) ? live.small : live.large)) continue;
+      const t = tables.find((tb) => inside(center(d).cx, center(d).cy, expand(tb.roi, 0.06)));
+      out.push({ ...d, tableId: t?.id });
+    }
+    for (const t of tables) {
+      const z = this.zooms.get(t.id);
+      if (z && (z.key === undefined || z.key === zoneKey(t)) && now - z.t < freshMs)
+        for (const d of z.dets) if (d.score >= live.small && isPlausibleTableware(d, expand(t.roi, 0.06), true)) out.push({ ...d, tableId: t.id });
+    }
+    return dedupeDetections(out);
   }
 
   /** Only the evidence the state machine actually used, so the overlay never shows a box that was ignored. */

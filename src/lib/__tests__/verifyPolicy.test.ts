@@ -1,0 +1,68 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { LOW_RES_TABLE_PX, MAX_WAIT_CHECKS, RETRY_AFTER_MS, WAIT_VERIFY_MS, freshChecks, isLowResTable, waitingTrigger } from "../cv/verifyPolicy";
+
+test("low-resolution table: shorter side under 32 camera pixels", () => {
+  assert.equal(LOW_RES_TABLE_PX, 32);
+  // 50 × 28 px on an 848 × 480 picture: too small for its dishes to be found.
+  assert.equal(isLowResTable({ w: 50 / 848, h: 28 / 480 }, 848, 480), true);
+  // 55 × 40 px: fine.
+  assert.equal(isLowResTable({ w: 55 / 848, h: 40 / 480 }, 848, 480), false);
+  // The same 50 × 28 share of a 1080p camera is 113 × 63 px: fine.
+  assert.equal(isLowResTable({ w: 50 / 848, h: 28 / 480 }, 1920, 1080), false);
+  // No video size yet: never.
+  assert.equal(isLowResTable({ w: 0.01, h: 0.01 }, 0, 0), false);
+});
+
+const base = { waiting: true, dish: false, waitingMs: 0, lowRes: false, boot: false, checks: freshChecks(), now: 0 };
+
+test("trigger: low-res and mid-service parties at once; a walk-in after 10 s", () => {
+  assert.equal(waitingTrigger({ ...base, lowRes: true }), "lowres");
+  assert.equal(waitingTrigger({ ...base, boot: true }), "boot");
+  assert.equal(waitingTrigger({ ...base, waitingMs: WAIT_VERIFY_MS - 1 }), null);
+  assert.equal(waitingTrigger({ ...base, waitingMs: WAIT_VERIFY_MS }), "waiting");
+  // Not while a dish is seen, not when not waiting.
+  assert.equal(waitingTrigger({ ...base, lowRes: true, dish: true }), null);
+  assert.equal(waitingTrigger({ ...base, lowRes: true, waiting: false }), null);
+});
+
+test("trigger: one follow-up after 9 s when unsettled, none in flight, at most 2 per seating", () => {
+  const asked = { count: 1, lastAt: 1000, settled: false, inFlight: false, foodVotes: 0 };
+  assert.equal(waitingTrigger({ ...base, lowRes: true, checks: { ...asked, inFlight: true }, now: 20_000 }), null, "in flight");
+  assert.equal(waitingTrigger({ ...base, lowRes: true, checks: asked, now: 1000 + RETRY_AFTER_MS - 1 }), null, "cooldown");
+  assert.equal(waitingTrigger({ ...base, lowRes: true, checks: asked, now: 1000 + RETRY_AFTER_MS }), "retry");
+  assert.equal(waitingTrigger({ ...base, lowRes: true, checks: { ...asked, settled: true }, now: 60_000 }), null, "settled");
+  assert.equal(waitingTrigger({ ...base, lowRes: true, checks: { ...asked, count: MAX_WAIT_CHECKS }, now: 60_000 }), null, "spent");
+});
+
+test("AI food alone: one sure answer on a far table, two agreeing ones on a well-seen table", async () => {
+  const { aiFoodCounts, AI_DISH_CONFIDENCE } = await import("../cv/verifyPolicy");
+  assert.equal(AI_DISH_CONFIDENCE, 0.65);
+  assert.equal(aiFoodCounts({ verdict: "food_or_drinks", confidence: 0.85, far: true, priorVotes: 0 }), true);
+  assert.equal(aiFoodCounts({ verdict: "food_or_drinks", confidence: 0.85, far: false, priorVotes: 0 }), false, "contradicts a working detector: wait for a second");
+  assert.equal(aiFoodCounts({ verdict: "food_or_drinks", confidence: 0.85, far: false, priorVotes: 1 }), true);
+  assert.equal(aiFoodCounts({ verdict: "food_or_drinks", confidence: 0.6, far: true, priorVotes: 0 }), false, "unsure");
+  assert.equal(aiFoodCounts({ verdict: "unclear", confidence: 0.99, far: true, priorVotes: 3 }), false);
+});
+
+test("needs-cleaning AI check only on weak local evidence", async () => {
+  const { cleaningCheckNeeded } = await import("../cv/verifyPolicy");
+  assert.equal(cleaningCheckNeeded({ far: false, directLeftovers: true }), false, "cups the detector names: no call");
+  assert.equal(cleaningCheckNeeded({ far: false, directLeftovers: false }), true, "only the table-top change: ask");
+  assert.equal(cleaningCheckNeeded({ far: true, directLeftovers: true }), true, "far table: the detector is unreliable there");
+});
+
+test("startup scan: every table looked at 4 times in 2 s, spread over the frames (2 crops a frame live at 10 fps)", async () => {
+  const { startupCropsPerFrame, STARTUP_LOOKS, STARTUP_SCAN_MS } = await import("../cv/verifyPolicy");
+  for (const [fps, perFrame] of [
+    [4, 5],
+    [8, 3],
+    [10, 2],
+  ] as const) {
+    const n = startupCropsPerFrame({ tables: 10, frameMs: 1000 / fps, usual: 1 });
+    assert.equal(n, perFrame, `${fps} fps`);
+    assert.ok(n * Math.floor(STARTUP_SCAN_MS / (1000 / fps)) >= STARTUP_LOOKS * 10, `${fps} fps covers every table`);
+  }
+  assert.equal(startupCropsPerFrame({ tables: 2, frameMs: 250, usual: 1 }), 1, "few tables: the usual rotation is enough");
+  assert.equal(startupCropsPerFrame({ tables: 10, frameMs: 2000, usual: 1 }), 10, "never more than every table");
+});

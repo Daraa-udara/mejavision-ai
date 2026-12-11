@@ -125,6 +125,71 @@ export function rezone(old: TableState[], rois: ROI[], now: number): TableState[
   });
 }
 
+/**
+ * Timings for the live camera. A webcam watches one or two tables up close,
+ * with far fewer people walking through than the café CCTV clip: seating
+ * is confirmed after 2.5 s, and a guest out of view for 8 s has left. (Demo
+ * CCTV keeps cameraConfig, tuned on its clip.)
+ */
+export function liveCameraConfig(base: SMConfig): SMConfig {
+  const cam = cameraConfig(base);
+  return { ...cam, dwellMs: Math.max(base.dwellMs, 2_500), graceMs: Math.max(base.graceMs, 8_000) };
+}
+
+/**
+ * A table's phase as the live camera explains it:
+ * EMPTY → SEATING_PENDING (someone sat down, not yet 2.5 s) → WAITING (no
+ * food or drink yet) → DINING → VACATING_GRACE (out of view, timer keeps
+ * running, up to the grace period) → NEEDS_CLEANING (left, things on the
+ * table, timer frozen) or EMPTY.
+ */
+export type VisionPhase = "EMPTY" | "SEATING_PENDING" | "WAITING" | "DINING" | "VACATING_GRACE" | "NEEDS_CLEANING";
+
+export function visionPhase(t: TableState, now: number, cfg: SMConfig): VisionPhase {
+  const seenNow = t.personLastSeen !== null && now - t.personLastSeen <= cfg.flickerMs;
+  switch (t.status) {
+    case "DIRTY":
+      return "NEEDS_CLEANING";
+    case "WAITING":
+    case "URGENT":
+    case "DINING":
+      if (!seenNow) return "VACATING_GRACE";
+      return t.status === "DINING" ? "DINING" : "WAITING";
+    default:
+      return seenNow && t.personSince !== null ? "SEATING_PENDING" : "EMPTY";
+  }
+}
+
+/** How long the party has been seated; frozen at departure while the table waits to be cleaned. */
+export function dwellMs(t: TableState, now: number): number {
+  if (t.status === "DIRTY") return t.lastDwellMs ?? 0;
+  if ((t.status === "WAITING" || t.status === "URGENT" || t.status === "DINING") && t.seatedAt != null) return Math.max(0, now - t.seatedAt);
+  return 0;
+}
+
+export type Severity = "ok" | "warn" | "alert";
+
+/**
+ * Colour of a table's timer: waiting against the service SLA, dining
+ * against the maximum stay, a dirty table against the reset target.
+ * Amber from 75% of the limit, red past it.
+ */
+export function timerSeverity(t: TableState, now: number, limits: { slaMs: number; maxDwellMs: number; resetMs: number }): Severity {
+  const grade = (ms: number, limit: number): Severity => (ms >= limit ? "alert" : ms >= limit * 0.75 ? "warn" : "ok");
+  switch (t.status) {
+    case "URGENT":
+      return "alert";
+    case "WAITING":
+      return grade(t.waitStart !== null ? now - t.waitStart : 0, limits.slaMs);
+    case "DINING":
+      return grade(dwellMs(t, now), limits.maxDwellMs);
+    case "DIRTY":
+      return grade(t.dirtySince !== null ? now - t.dirtySince : 0, limits.resetMs);
+    default:
+      return "ok";
+  }
+}
+
 export function createTable(
   id: string,
   name: string,
@@ -160,6 +225,8 @@ export function createTable(
     vipExempt: false,
     softUpsell: null,
     courtesyReminderSent: false,
+    seatedAt: null,
+    lastDwellMs: null,
   };
 }
 
@@ -226,10 +293,11 @@ export function stepTable(
         if (tablewareOn) {
           // Already eating when first observed (e.g. zones locked mid-service).
           // The wait was never seen, so it is not credited to SLA compliance.
-          t = { ...enter(t, "DINING", now), waitStart: null, diningStart: now, guests };
+          t = { ...enter(t, "DINING", now), waitStart: null, diningStart: now, guests, seatedAt: t.personSince ?? now, lastDwellMs: null };
           events.push({ kind: "SEATED", guests });
         } else {
-          t = { ...enter(t, "WAITING", now), waitStart: now, diningStart: null, guests };
+          // Seated since the guest first sat down, not since the 2.5 s check passed.
+          t = { ...enter(t, "WAITING", now), waitStart: now, diningStart: null, guests, seatedAt: t.personSince ?? now, lastDwellMs: null };
           events.push({ kind: "SEATED", guests });
         }
       } else if (!personNow && strayTableware) {
@@ -260,7 +328,9 @@ export function stepTable(
         const leftovers =
           tablewareOn || (t.tablewareLastSeen !== null && t.tablewareLastSeen >= (t.personLastSeen ?? 0));
         if (leftovers) {
-          t = { ...enter(t, "DIRTY", now), dirtySince: now, personSince: null };
+          // The stay ended when the guests were last seen (the grace period is not part of it).
+          const lastDwellMs = t.seatedAt != null ? Math.max(0, (t.personLastSeen ?? now) - t.seatedAt) : null;
+          t = { ...enter(t, "DIRTY", now), dirtySince: now, personSince: null, lastDwellMs };
         } else {
           // The table was cleared while the guests were still here. It was
           // never dirty, so no CLEANED event: a 0-second "clean" would pull
@@ -303,6 +373,8 @@ function resetToAvailable(t: TableState, now: number): TableState {
     vipExempt: false,
     softUpsell: null,
     courtesyReminderSent: false,
+    seatedAt: null,
+    lastDwellMs: null,
   };
 }
 
@@ -327,6 +399,8 @@ export function applyManualEvent(
         ...enter(t, "WAITING", now),
         waitStart: now,
         guests,
+        seatedAt: now,
+        lastDwellMs: null,
         personSince: now - cfg.dwellMs,
         personLastSeen: now,
         tablewareSince: null,
@@ -354,6 +428,7 @@ export function applyManualEvent(
       t = {
         ...enter(t, "DIRTY", now),
         dirtySince: now,
+        lastDwellMs: t.seatedAt != null ? now - t.seatedAt : null,
         personSince: null,
         personLastSeen: null,
         tablewareSince: now,

@@ -7,6 +7,7 @@ import { floorEngine } from "@/lib/floorEngine";
 import { useFloorStore } from "@/store/useFloorStore";
 import type { SourceMode } from "@/lib/types";
 import KpiStrip from "@/components/KpiStrip";
+import SlaAlerts from "@/components/SlaAlerts";
 import FloorTelemetry from "@/components/FloorTelemetry";
 import CashflowSupervisorPanel from "@/components/CashflowSupervisorPanel";
 import AgentCopilotPanel from "@/components/AgentCopilotPanel";
@@ -57,6 +58,7 @@ export default function DashboardPage() {
       </div>
 
       <KpiStrip />
+      <SlaAlerts compact />
 
       {/* Primary Operations Row: 2D Simulation / Edge Vision side-by-side with Live Floor Telemetry */}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_390px] xl:grid-cols-[minmax(0,1fr)_470px] 2xl:grid-cols-[minmax(0,1fr)_520px]">

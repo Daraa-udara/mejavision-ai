@@ -20,6 +20,24 @@ const nextConfig: NextConfig = {
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
         ],
       },
+      // Cross-origin isolation where the live camera runs: the vision worker
+      // can then use several CPU threads when the GPU path is not available.
+      // "credentialless" keeps cross-origin models, scripts and camera
+      // streams loading (without cookies). Sign-in (a popup) lives on other
+      // pages, which keep the default policy.
+      // A dedicated worker started by an isolated page must carry the same
+      // embedder policy, or the browser refuses its script (and its chunks).
+      {
+        source: "/_next/static/:path*",
+        headers: [{ key: "Cross-Origin-Embedder-Policy", value: "credentialless" }],
+      },
+      ...["/dashboard", "/dashboard/:path*", "/dev/eval"].map((source) => ({
+        source,
+        headers: [
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+          { key: "Cross-Origin-Embedder-Policy", value: "credentialless" },
+        ],
+      })),
     ];
   },
 };

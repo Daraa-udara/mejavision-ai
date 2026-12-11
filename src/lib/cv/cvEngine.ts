@@ -1,0 +1,926 @@
+// Live CV engine (main thread). Captures frames from the <video>, sends them
+// to the CV worker (cvWorker.ts), and turns the boxes it gets back into what
+// each table needs:
+//
+//   worker boxes ─▶ confidence filter ─▶ PersonTracker (ids, EMA, coasting)
+//                                      ─▶ ChairMemory (120 s)
+//                                      ─▶ associate(): seated guest at ONE table, or passer-by / staff
+//   table patch ─▶ SurfaceMonitor (masked ZNCC, lighting rejection) ─▶ unclassed dish
+//   items on the table top ─▶ tableEvidence() ─▶ CvObservation per table ─▶ floor engine
+//
+// An adaptive governor keeps inference between 2 and 10 passes a second:
+// it measures the worker's time per pass (stage 1 + stage 2) and how smooth
+// the page itself is, and backs off when the page stutters or the 3D floor
+// is on screen. Live webcam, a local test video and the Demo CCTV clip all
+// go through this same engine, worker, tracker, zones and state machine.
+
+import type { CvObservation, ROI } from "../types";
+import { GROUP_META, PLATED_ITEM, groupOf, isSmall, type VisionGroup } from "../visionClasses";
+import { CvClient } from "./cvClient";
+import type { CropModel, CropRequest, ModelTier, WorkerDet } from "./cvProtocol";
+import type { CvPhase } from "./cvStateMachine";
+import { STARTUP_SCAN_MS, cleaningCheckNeeded, isLowResTable, startupCropsPerFrame, waitingTrigger } from "./verifyPolicy";
+import { AiVerifyLedger, type VerifyReason, type VerifyRequest, type VerifyResult } from "./aiVerifyLedger";
+import { ChairMemory, PersonTracker, associate, leavingTables, type Association, type SeatTable, type Track } from "./cvTracker";
+import { itemsOn, tableEvidence } from "./evidence";
+import { apronOf, boxInPoly, iou, mapPoint, nms, polyBounds, quadGrid, squareCrop, squareToQuad, type Pt, type Quad } from "./geometry";
+import { analyzePlate, isPlatePositive, sameCircle, type PlateResult } from "../plateAnalyzer";
+import { loadTableClassifier, type TableClassifier } from "../tableClassifier";
+import { PATCH, SurfaceMonitor, surfaceMask, type SurfaceVerdict } from "./surfaceDiff";
+
+export interface EngineTable {
+  id: string;
+  name: string;
+  quad: Quad;
+}
+
+export interface EngineSettings {
+  /** People, tables, chairs. */
+  large: number;
+  /** Utensils, food, personal items. */
+  small: number;
+  cutlery: boolean;
+  loneBottle: boolean;
+  surface: boolean;
+  /** Surface check sensitivity 0..1. */
+  sensitivity: number;
+  aiVerify: boolean;
+}
+
+export interface OverlayDet {
+  label: string;
+  score: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  group: VisionGroup;
+  tableId?: string;
+  /** People: a seated guest (solid) or passer-by / staff (dashed). */
+  seated?: boolean;
+  trackId?: string;
+  coasting?: boolean;
+  stage: 1 | 2 | 0;
+}
+
+export interface SurfaceView {
+  score: number;
+  dirty: boolean;
+  hasReference: boolean;
+  blobSeconds: number;
+  lighting: boolean;
+}
+
+export interface EngineDiagnostics {
+  status: "loading" | "ready" | "error";
+  progress?: string;
+  error?: string;
+  model: string;
+  backend: string;
+  fallback: boolean;
+  stage1Ms: number;
+  stage2Ms: number;
+  /** Passes per second actually achieved. */
+  fps: number;
+  /** Target interval between passes (governor). */
+  intervalMs: number;
+  tracks: number;
+  cropsPerPass: number;
+  /** Table-top classifier (SigLIP2, full tier only). */
+  tableCheck?: "off" | "loading" | "ready" | "failed";
+  /** One table-top classification (ms). */
+  tableCheckMs?: number;
+}
+
+export type { VerifyReason, VerifyRequest, VerifyResult } from "./aiVerifyLedger";
+/** People already at a table this soon after the camera started were there before it (it joined mid-service). */
+const BOOT_WINDOW_MS = 500;
+/** ...and once all of a table's guests have sat still this long, the party is confirmed without the full wait. */
+const BOOT_STILL_MS = 2_000;
+/** Padding around the table top in the AI's picture (hands, cups at the edge), and its size range in pixels. */
+const VERIFY_PAD = 0.3;
+const VERIFY_MIN_PX = 224;
+const VERIFY_MAX_PX = 512;
+
+export interface EngineDeps {
+  video: HTMLVideoElement;
+  tier: () => ModelTier;
+  /** A larger model for the zoomed table crops (full tier, WebGPU only). */
+  cropModel?: () => CropModel | null;
+  getTables: () => EngineTable[];
+  getPhase: (id: string) => CvPhase | undefined;
+  getSettings: () => EngineSettings;
+  /** The picture is usable (not covered, frozen or paused by the device). */
+  isUsable: () => boolean;
+  /** Brightness gain for a dark picture (camera health). */
+  getGain: () => number;
+  onObservations: (obs: Record<string, CvObservation>) => void;
+  onDiagnostics?: (d: EngineDiagnostics) => void;
+  /** A recording looped back to its start. */
+  onLoop?: () => void;
+  /** Optional AI dish check (rate-limited here, silent on failure). */
+  verify?: (req: VerifyRequest) => Promise<VerifyResult | null>;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const MIN_INTERVAL = { full: 100, lite: 200 } as const; // 10 / 5 passes a second at most
+/** Live: the startup scan's zoomed crops never take more than this per frame (the picture keeps its frame rate). */
+const STARTUP_ZOOM_BUDGET_MS = 55;
+const MAX_INTERVAL = 500; // aim for at least 2 passes a second
+const VERIFY_EVERY_MS = 45_000;
+const PHASE_WEIGHT: Record<CvPhase, number> = { SEATING_PENDING: 3, WAITING: 3, NEEDS_CLEANING: 2.5, AWAY_GRACE: 2, DINING: 1.5, EMPTY: 1 };
+
+interface TableGeo {
+  key: string;
+  quad: Quad;
+  apron: Pt[];
+  grid: Float32Array;
+}
+
+/** A crop's items are held this long (until the table's next crop). */
+const CROP_HOLD_MS = 8_000;
+const VESSELS = new Set(["bowl", "cup", "wine glass"]);
+/** What the table-top classifier's "food or drinks" verdict is counted as (one dish). */
+const TABLE_TOP_LABEL = "food or drink";
+const LOOSE_FOOD = new Set(["pizza", "cake", "sandwich", "donut", "hot dog", "apple", "banana", "orange", "broccoli", "carrot"]);
+
+export class CvEngine {
+  diag: EngineDiagnostics = { status: "loading", model: "", backend: "", fallback: false, stage1Ms: 0, stage2Ms: 0, fps: 0, intervalMs: MIN_INTERVAL.full, tracks: 0, cropsPerPass: 1 };
+  /** What the overlay draws (replaced every pass). */
+  overlay: OverlayDet[] = [];
+  surfaces = new Map<string, SurfaceView>();
+  /** Last pass's person → table decisions (diagnostics, scorecard). */
+  lastAssoc: Association[] = [];
+  readonly tracker = new PersonTracker();
+  readonly chairs = new ChairMemory();
+
+  private client: CvClient | null = null;
+  private clientTier: ModelTier | null = null;
+  private running = false;
+  private epoch = 0;
+  private geo = new Map<string, TableGeo>();
+  private monitors = new Map<string, SurfaceMonitor>();
+  private lastPatch = new Map<string, Float32Array>();
+  private lastCropAt = new Map<string, number>();
+  /** Tables zoomed this pass. */
+  private cropKeys: string[] = [];
+  /** Small items each table's last zoomed crops found (down to a faint floor), newest last. */
+  private cropHist = new Map<string, { t: number; dets: WorkerDet[] }[]>();
+  private seenTables: { box: ROI; score: number; t: number }[] = [];
+  private lastVideoTime = 0;
+  private busyEma = 0;
+  private cropsPerPass = 1;
+  private passTimes: number[] = [];
+  private frameMs = 16.7;
+  private jankRaf = 0;
+
+  /** AI Dish Verify answers per table, and the requests in flight (aiVerifyLedger.ts). */
+  private ai = new AiVerifyLedger(
+    (q) => this.deps.verify?.(q) ?? Promise.resolve(null),
+    (id) => {
+      this.monitor(id).suppressed = true;
+    },
+  );
+  /** Each zone's look when its empty reference was taken (sent beside the current look). */
+  private refJpeg = new Map<string, string>();
+  /** When each table entered its current phase (engine clock). */
+  private phaseAt = new Map<string, number>();
+  /** The AI check in flight (the stepped scorecard waits for it). */
+  private pendingVerify: Promise<void> | null = null;
+  /** Tables whose current party was already seated when the camera started. */
+  private bootParty = new Set<string>();
+  /** First frame since start (or since evidence was reset). */
+  private bootAt: number | null = null;
+  /** When crops were last picked (the stepped frame interval). */
+  private lastPickAt: number | null = null;
+  /** Measured cost of one zoomed crop (ms), for the startup zoom budget. */
+  private perCropMs = 20;
+  /** Driven frame by frame (the scorecard), which waits for AI answers; live never does. */
+  private stepped = false;
+  private lastVerify = new Map<string, number>();
+  private blobAsked = new Set<string>();
+  private prevPhase = new Map<string, CvPhase | undefined>();
+  private verifyCanvas: HTMLCanvasElement | null = null;
+  /**
+   * Table-top classifier (SigLIP2 image encoder, zero-shot, in its own
+   * worker): "does this table look like it has food or drinks on it?" A
+   * far table's cups are a few blurry pixels no box detector names; the
+   * whole-crop look still tells. One table at a time, round robin.
+   */
+  private classifier: TableClassifier | null = null;
+  private classifierState: "off" | "loading" | "ready" | "failed" = "off";
+  readonly scenes = new Map<string, { score: number; t: number; key: string }>();
+  /**
+   * Plate / glass rim check (plateAnalyzer: white ceramic, edges, round rims)
+   * on each zoomed table's centre, against the table's learned empty level.
+   */
+  readonly plates = new Map<string, { res: PlateResult; t: number; key: string; stable: boolean; used: boolean }>();
+  private plateBase = new Map<string, number>();
+  private plateCanvas: HTMLCanvasElement | null = null;
+  private sceneRr = 0;
+  private sceneMs = 1_000;
+  private lastSceneAt = -Infinity;
+
+  constructor(private deps: EngineDeps) {}
+
+  // ---- lifecycle ----------------------------------------------------------
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    // A (re)started camera is a fresh session: startup scan, mid-service seating and AI checks begin again.
+    this.resetEvidence();
+    const epoch = ++this.epoch;
+    this.watchJank();
+    void this.ensureClient().then(() => this.loop(epoch));
+  }
+
+  stop() {
+    this.running = false;
+    this.epoch++;
+    this.cancelVerify();
+    cancelAnimationFrame(this.jankRaf);
+  }
+
+  /** Ends the worker too (component unmount). */
+  dispose() {
+    this.stop();
+    this.client?.terminate();
+    this.client = null;
+    this.clientTier = null;
+  }
+
+  /** Forget people and per-table evidence (zones changed, the clip looped, a timer was reset). Table-top references are kept. */
+  resetEvidence() {
+    this.cancelVerify();
+    this.tracker.clear();
+    this.overlay = [];
+    this.blobAsked.clear();
+    this.cropHist.clear();
+    this.scenes.clear();
+    this.plates.clear();
+    this.ai.clear();
+    this.phaseAt.clear();
+    this.bootParty.clear();
+    this.bootAt = null;
+    this.lastPickAt = null;
+    // Table-top references stay: the tables did not change, only who is at them.
+  }
+
+  /** Cancels the AI checks in flight, and drops any answer still on its way. */
+  private cancelVerify() {
+    this.ai.cancel();
+    this.pendingVerify = null;
+  }
+
+  /** "Calibrate empty table": the current look of these table tops is their empty reference. */
+  calibrateEmpty(ids: string[]): string[] {
+    const done: string[] = [];
+    const now = performance.now();
+    for (const id of ids) {
+      const p = this.lastPatch.get(id);
+      if (!p) continue;
+      this.monitor(id).capture(p, now);
+      // Marked empty: an earlier AI "food here" no longer holds, and the next party starts its checks afresh.
+      this.ai.markEmpty(id);
+      const t = this.deps.getTables().find((x) => x.id === id);
+      const jpeg = t ? this.verifyCrop(t.quad) : null;
+      const key = this.geo.get(id)?.key;
+      if (jpeg && key) this.refJpeg.set(key, jpeg);
+      done.push(id);
+    }
+    return done;
+  }
+
+  /** Dining tables the detector saw in the last few seconds (for Auto-Snap). */
+  recentTables(): { box: ROI; score: number }[] {
+    const now = performance.now();
+    this.seenTables = this.seenTables.filter((s) => now - s.t < 10_000);
+    return nms(this.seenTables.map((s) => ({ ...s.box, score: s.score, label: "dining table" })), 0.4).map((b) => ({ box: { x: b.x, y: b.y, w: b.w, h: b.h }, score: b.score }));
+  }
+
+  surfaceOf(id: string): SurfaceView | undefined {
+    return this.surfaces.get(id);
+  }
+
+  /** A small JPEG of a table (alerts, AI check). */
+  snapshot(quad: Quad, size: number): string | null {
+    const v = this.deps.video;
+    if (!v.videoWidth) return null;
+    const r = squareCrop(polyBounds(quad), 0.15, v.videoWidth / v.videoHeight);
+    const c = (this.verifyCanvas ??= document.createElement("canvas"));
+    c.width = c.height = size;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    try {
+      ctx.drawImage(v, r.x * v.videoWidth, r.y * v.videoHeight, r.w * v.videoWidth, r.h * v.videoHeight, 0, 0, size, size);
+      return c.toDataURL("image/jpeg", 0.72);
+    } catch {
+      return null; // a cross-origin picture cannot be read back
+    }
+  }
+
+  /**
+   * The AI's picture of one table: from the full-resolution video frame, the
+   * table top plus 30% around it (cups at the edge, guests' hands), square,
+   * and never smaller than 224 px (a far table is scaled up smoothly) nor
+   * larger than 512 px.
+   */
+  verifyCrop(quad: Quad): string | null {
+    const v = this.deps.video;
+    if (!v.videoWidth) return null;
+    const r = squareCrop(polyBounds(quad), VERIFY_PAD, v.videoWidth / v.videoHeight);
+    const native = Math.round(r.h * v.videoHeight);
+    const size = Math.max(VERIFY_MIN_PX, Math.min(VERIFY_MAX_PX, native));
+    const c = (this.verifyCanvas ??= document.createElement("canvas"));
+    c.width = c.height = size;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    try {
+      ctx.drawImage(v, r.x * v.videoWidth, r.y * v.videoHeight, r.w * v.videoWidth, r.h * v.videoHeight, 0, 0, size, size);
+      return c.toDataURL("image/jpeg", 0.85);
+    } catch {
+      return null;
+    }
+  }
+
+  private async ensureClient() {
+    const tier = this.deps.tier();
+    if (this.client && this.clientTier === tier) return;
+    this.client?.terminate();
+    this.client = null;
+    this.diag = { ...this.diag, status: "loading", progress: "Starting the vision worker…", error: undefined };
+    this.emit();
+    try {
+      const c = await CvClient.start(
+        tier,
+        (text) => {
+          this.diag = { ...this.diag, progress: text };
+          this.emit();
+        },
+        tier === "full" ? (this.deps.cropModel?.() ?? null) : null,
+      );
+      if (!this.running) {
+        c.terminate();
+        return;
+      }
+      this.client = c;
+      this.clientTier = tier;
+      this.geo.clear(); // re-send the table grids to the new worker
+      this.diag = { ...this.diag, status: "ready", progress: undefined, model: c.info.model, backend: c.info.backend, fallback: c.info.fallback };
+      void this.loadClassifier();
+    } catch (e) {
+      this.diag = { ...this.diag, status: "error", error: e instanceof Error ? e.message : String(e) };
+    }
+    this.emit();
+  }
+
+  /** The table-top classifier, full tier only (63 MB, loaded once; a failure only turns it off). */
+  private async loadClassifier(): Promise<void> {
+    if (this.deps.tier() !== "full" || this.classifierState === "loading" || this.classifierState === "ready" || this.classifierState === "failed") return;
+    this.classifierState = "loading";
+    this.diag = { ...this.diag, tableCheck: "loading" };
+    this.emit();
+    try {
+      this.classifier = await loadTableClassifier();
+      this.classifierState = "ready";
+    } catch (e) {
+      console.warn("[cv] table-top classifier unavailable:", e);
+      this.classifierState = "failed";
+    }
+    this.diag = { ...this.diag, tableCheck: this.classifierState };
+    this.emit();
+  }
+
+  /** Classify the next table (round robin). Returns the job, or null when nothing was started. */
+  private classifyNext(frame: HTMLCanvasElement | HTMLVideoElement, tables: EngineTable[], now: number): Promise<void> | null {
+    const c = this.classifier;
+    if (!c || this.deps.tier() !== "full" || !tables.length || c.busy) return null;
+    const t = tables[this.sceneRr++ % tables.length];
+    const key = this.geo.get(t.id)?.key ?? "";
+    const started = performance.now();
+    this.lastSceneAt = now;
+    return c
+      .classify(frame, polyBounds(t.quad))
+      .then((score) => {
+        this.scenes.set(t.id, { score, t: now, key });
+        this.sceneMs = this.sceneMs * 0.8 + (performance.now() - started) * 0.2;
+        this.diag = { ...this.diag, tableCheckMs: Math.round(this.sceneMs) };
+      })
+      .catch(() => {});
+  }
+
+  /** Rim check on the tables zoomed this pass (main thread, 96x96 px each: well under a millisecond). */
+  private checkPlates(frame: HTMLCanvasElement | HTMLVideoElement, tables: EngineTable[], now: number) {
+    const FW = (frame as HTMLVideoElement).videoWidth || frame.width;
+    const FH = (frame as HTMLVideoElement).videoHeight || frame.height;
+    if (!FW || !FH) return;
+    const c = (this.plateCanvas ??= document.createElement("canvas"));
+    c.width = c.height = 96;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.imageSmoothingQuality = "high";
+    for (const id of this.cropKeys) {
+      const t = tables.find((x) => x.id === id);
+      if (!t) continue;
+      const r = polyBounds(t.quad);
+      try {
+        ctx.drawImage(frame, (r.x + r.w * 0.2) * FW, (r.y + r.h * 0.2) * FH, r.w * 0.6 * FW, r.h * 0.6 * FH, 0, 0, 96, 96);
+        const res = analyzePlate(ctx.getImageData(0, 0, 96, 96));
+        const key = this.geo.get(id)?.key ?? "";
+        const prev = this.plates.get(id);
+        // A plate does not move between two looks; a passer-by's "circles" do.
+        this.plates.set(id, { res, t: now, key, stable: prev?.key === key && sameCircle(prev.res.circle, res.circle), used: false });
+      } catch {
+        return; // a cross-origin picture cannot be read back
+      }
+    }
+  }
+
+  /**
+   * A plate or glass on the table by the rim check. The empty level of each
+   * table is learned (and the rim checked) only while the table is empty,
+   * nobody sits at it and nothing is detected on it.
+   */
+  private plateSaysDish(t: EngineTable, now: number, empty: boolean): boolean {
+    const p = this.plates.get(t.id);
+    const key = this.geo.get(t.id)?.key ?? "";
+    if (!p || p.key !== key || p.t > now || now - p.t > CROP_HOLD_MS) return false;
+    const base = this.plateBase.get(key) ?? null;
+    if (empty && !p.used && p.res.score < 0.5) {
+      this.plateBase.set(key, base === null ? p.res.score : base * 0.85 + p.res.score * 0.15);
+      p.used = true;
+    }
+    return p.stable && isPlatePositive(p.res.score, base, p.res.circleScore);
+  }
+
+  /** The classifier's latest verdict on a table, while fresh and for the zone as it is now. */
+  private sceneSaysDish(t: EngineTable, now: number, tables: number): boolean {
+    const sc = this.scenes.get(t.id);
+    if (!sc || sc.t > now || sc.key !== (this.geo.get(t.id)?.key ?? "")) return false;
+    const freshMs = Math.min(30_000, Math.max(1, tables) * Math.max(this.sceneMs, 800) * 2.5);
+    return now - sc.t <= freshMs && sc.score > 0;
+  }
+
+  private emit() {
+    this.deps.onDiagnostics?.({ ...this.diag });
+  }
+
+  /** Main-thread smoothness: the governor backs off when frames take long. */
+  private watchJank() {
+    let last = performance.now();
+    const tick = (t: number) => {
+      this.frameMs = this.frameMs * 0.9 + Math.min(200, t - last) * 0.1;
+      last = t;
+      if (this.running) this.jankRaf = requestAnimationFrame(tick);
+    };
+    this.jankRaf = requestAnimationFrame(tick);
+  }
+
+  /**
+   * One pass on a still frame, on the caller's clock (the accuracy scorecard
+   * steps the demo clip frame by frame with this). Same detector, crops,
+   * tracker and surface check as the live loop.
+   */
+  async stepFrame(frame: HTMLCanvasElement, now: number, cropsPerPass = 2, sceneEveryMs: number | null = null): Promise<WorkerDet[]> {
+    this.running = true;
+    this.stepped = true;
+    await this.ensureClient();
+    if (sceneEveryMs !== null) {
+      await this.loadClassifier();
+      this.sceneMs = sceneEveryMs; // the clip is stepped: pace the classifier as it runs live
+    }
+    const client = this.client;
+    if (!client) throw new Error(this.diag.error ?? "vision worker unavailable");
+    const tables = this.deps.getTables();
+    this.syncTables(client, tables);
+    this.cropsPerPass = cropsPerPass;
+    // Stepped (scorecard): the interval between the frames it is given.
+    const stepMs = this.lastPickAt !== null ? Math.min(1000, Math.max(30, now - this.lastPickAt)) : 250;
+    const crops = this.pickCrops(tables, now, frame.width / frame.height, stepMs);
+    this.checkPlates(frame, tables, now);
+    const r = await client.infer(await createImageBitmap(frame), crops, 1, this.deps.getSettings().surface && tables.length > 0);
+    this.tracker.frameAspect = frame.width / frame.height;
+    if (sceneEveryMs !== null && now - this.lastSceneAt >= sceneEveryMs) {
+      await this.classifyNext(frame, tables, now);
+      this.sceneMs = sceneEveryMs;
+    }
+    this.process(r.dets, r.patches, tables, now);
+    // Stepped: an AI check started this frame answers before the next one (as it would live, within ~1 s).
+    if (this.pendingVerify) {
+      await this.pendingVerify;
+      this.pendingVerify = null;
+    }
+    this.diag = { ...this.diag, stage1Ms: Math.round(r.stage1Ms), stage2Ms: Math.round(r.stage2Ms) };
+    return r.dets;
+  }
+
+  // ---- loop ----------------------------------------------------------------
+
+  private async loop(epoch: number) {
+    while (this.running && epoch === this.epoch) {
+      if (this.clientTier !== this.deps.tier()) await this.ensureClient();
+      const client = this.client;
+      const v = this.deps.video;
+      if (!client || v.readyState < 2 || !v.videoWidth || v.paused || document.hidden || !this.deps.isUsable()) {
+        await sleep(200);
+        continue;
+      }
+      // A recording that jumped back to its start (loop): its tables start fresh.
+      const ct = v.currentTime;
+      if (ct + 0.5 < this.lastVideoTime) {
+        this.resetEvidence();
+        this.deps.onLoop?.();
+      }
+      this.lastVideoTime = ct;
+
+      const t0 = performance.now();
+      const tables = this.deps.getTables();
+      this.syncTables(client, tables);
+      // Live: sized for the frame rate aimed at, not the one measured (a slow frame must not ask for more crops),
+      // and within the zoom budget per frame at the measured cost of a crop.
+      const crops = this.pickCrops(tables, t0, v.videoWidth / v.videoHeight, MIN_INTERVAL[this.deps.tier()], Math.floor(STARTUP_ZOOM_BUDGET_MS / Math.max(1, this.perCropMs)));
+      if (this.deps.getGain() <= 1.05) this.checkPlates(v, tables, t0);
+      // Not awaited: the classifier runs in its own worker beside the
+      // detector, one table every 0.8 s (1.5 s when the detector itself is on
+      // the CPU), and not on a brightened dark picture it was not made for.
+      const sceneGap = /webgpu/i.test(this.diag.backend) ? 800 : 1_500;
+      if (this.deps.getGain() <= 1.05 && t0 - this.lastSceneAt >= sceneGap) void this.classifyNext(v, tables, t0);
+      let bitmap: ImageBitmap;
+      try {
+        bitmap = await createImageBitmap(v);
+      } catch {
+        await sleep(200);
+        continue;
+      }
+      let r;
+      try {
+        r = await client.infer(bitmap, crops, this.deps.getGain(), this.deps.getSettings().surface && tables.length > 0);
+      } catch (e) {
+        if (!this.running || epoch !== this.epoch) break;
+        console.warn("[cv] inference failed:", e);
+        await sleep(500);
+        continue;
+      }
+      if (!this.running || epoch !== this.epoch) break;
+      this.tracker.frameAspect = v.videoWidth / v.videoHeight;
+      this.process(r.dets, r.patches, tables, t0);
+      this.govern(r.stage1Ms, r.stage2Ms, r.crops, t0);
+      const wait = this.diag.intervalMs - (performance.now() - t0);
+      if (wait > 0) await sleep(wait);
+    }
+  }
+
+  /** Adaptive FPS governor: 2–10 passes a second, within a share of the machine. */
+  private govern(stage1Ms: number, stage2Ms: number, crops: number, t0: number) {
+    const three = typeof window !== "undefined" && (window as Window & { __mejavision3d?: number }).__mejavision3d ? 1 : 0;
+    // Share of the time the detector may use: less with the 3D floor on screen or a stuttering page.
+    let duty = three ? 0.35 : 0.6;
+    if (this.frameMs > 24) duty *= 0.6;
+    const tier = this.deps.tier();
+    const perCrop = crops ? stage2Ms / crops : stage1Ms;
+    if (crops) this.perCropMs = this.perCropMs ? this.perCropMs * 0.7 + perCrop * 0.3 : perCrop;
+    // The startup scan's extra crops are a one-off: they do not slow the frame rate that follows.
+    const counted = this.inStartup(t0) ? Math.min(crops, this.cropsPerPass) : crops;
+    // One slow pass (the GPU compiling for a new batch size) is not the machine's speed: at most double the average.
+    const busy = Math.min(stage1Ms + perCrop * counted, this.busyEma ? this.busyEma * 2 : MIN_INTERVAL[tier] * duty);
+    this.busyEma = this.busyEma ? this.busyEma * 0.8 + busy * 0.2 : busy;
+    const interval = Math.min(MAX_INTERVAL, Math.max(MIN_INTERVAL[tier], this.busyEma / duty));
+    // Zoomed table crops per pass: as many as fit in the budget (1–3).
+    this.cropsPerPass = Math.max(1, Math.min(3, Math.floor((interval * duty - stage1Ms) / Math.max(1, perCrop))));
+    const now = performance.now();
+    this.passTimes = [...this.passTimes.filter((t) => now - t < 3000), now];
+    this.diag = {
+      ...this.diag,
+      stage1Ms: Math.round(stage1Ms),
+      stage2Ms: Math.round(stage2Ms),
+      intervalMs: Math.round(interval),
+      fps: this.passTimes.length > 1 ? (this.passTimes.length - 1) / ((now - this.passTimes[0]) / 1000) : 1000 / Math.max(1, now - t0),
+      tracks: this.tracker.tracks.length,
+      cropsPerPass: this.cropsPerPass,
+    };
+    this.emit();
+  }
+
+  private inStartup(now: number) {
+    return this.bootAt !== null && now - this.bootAt < STARTUP_SCAN_MS;
+  }
+
+  /** Stage 2 is staggered: the tables that need a close look most, least recently looked at. */
+  private pickCrops(tables: EngineTable[], now: number, aspect: number, frameMs: number, budget = Infinity): CropRequest[] {
+    if (!tables.length) return [];
+    this.bootAt ??= now;
+    this.lastPickAt = now;
+    // Startup: every table looked at a few times in the first seconds, spread over the frames; then the usual rotation.
+    const count = this.inStartup(now)
+      ? Math.max(this.cropsPerPass, Math.min(budget, startupCropsPerFrame({ tables: tables.length, frameMs, usual: this.cropsPerPass })))
+      : this.cropsPerPass;
+    const ranked = tables
+      .map((t) => {
+        const phase = this.deps.getPhase(t.id) ?? "EMPTY";
+        const since = now - (this.lastCropAt.get(t.id) ?? 0);
+        return { t, rank: Math.min(since, 60_000) * PHASE_WEIGHT[phase] };
+      })
+      .sort((a, b) => b.rank - a.rank)
+      .slice(0, count);
+    this.cropKeys = ranked.map(({ t }) => t.id);
+    return ranked.map(({ t }) => {
+      this.lastCropAt.set(t.id, now);
+      return { key: t.id, roi: squareCrop(polyBounds(t.quad), 0.15, aspect) };
+    });
+  }
+
+  private syncTables(client: CvClient, tables: EngineTable[]) {
+    let changed = tables.length !== this.geo.size;
+    const ids = new Set(tables.map((t) => t.id));
+    for (const t of tables) {
+      const key = JSON.stringify(t.quad);
+      const g = this.geo.get(t.id);
+      if (g?.key === key) continue;
+      changed = true;
+      this.geo.set(t.id, { key, quad: t.quad, apron: apronOf(t.quad), grid: quadGrid(t.quad, PATCH) });
+      // A moved zone sees a different table top: its empty reference starts over.
+      if (g) this.monitor(t.id).reset();
+    }
+    for (const id of [...this.geo.keys()])
+      if (!ids.has(id)) {
+        this.geo.delete(id);
+        this.monitors.delete(id);
+        this.lastPatch.delete(id);
+        this.surfaces.delete(id);
+      }
+    if (changed) client.setTables([...this.geo.entries()].map(([key, g]) => ({ key, grid: g.grid })));
+  }
+
+  private monitor(id: string): SurfaceMonitor {
+    let m = this.monitors.get(id);
+    if (!m) this.monitors.set(id, (m = new SurfaceMonitor()));
+    return m;
+  }
+
+  // ---- one pass ------------------------------------------------------------
+
+  private process(raw: WorkerDet[], patches: Map<string, Float32Array>, tables: EngineTable[], now: number) {
+    const st = this.deps.getSettings();
+    const dets = raw.filter((d) => d.score >= (isSmall(d.label) ? st.small : st.large));
+    const persons = dets.filter((d) => d.label === "person");
+    const liveChairs = dets.filter((d) => groupOf(d.label) === "chair");
+    const personal = dets.filter((d) => groupOf(d.label) === "personal");
+    this.seenTables = this.seenTables.filter((x) => now - x.t < 10_000 && x.t <= now);
+    for (const d of dets) if (d.label === "dining table") this.seenTables.push({ box: { x: d.x, y: d.y, w: d.w, h: d.h }, score: d.score, t: now });
+
+    const tracks = this.tracker.update(persons, now);
+    this.chairs.update(liveChairs, now);
+    const seatTables: SeatTable[] = tables.map((t) => ({ id: t.id, quad: t.quad, apron: this.geo.get(t.id)?.apron ?? apronOf(t.quad) }));
+    // Tables the detector sees that are not zones (seen in the last 3 s):
+    // people sitting at those are not counted at a zone next to them.
+    const zoneRois = tables.map((t) => polyBounds(t.quad));
+    const others = nms(
+      this.seenTables.filter((x) => now - x.t < 3_000 && x.score >= st.large).map((x) => ({ ...x.box, score: x.score, label: "t" })),
+      0.4,
+    )
+      .filter((b) => !zoneRois.some((z) => iou(z, b) > 0.1 || (b.x + b.w / 2 > z.x && b.x + b.w / 2 < z.x + z.w && b.y + b.h / 2 > z.y && b.y + b.h / 2 < z.y + z.h)))
+      .map((b) => ({ x: b.x, y: b.y, w: b.w, h: b.h }));
+    const assoc = associate(tracks, seatTables, this.chairs.boxes(), now, undefined, { aspect: this.tracker.frameAspect, others });
+    this.lastAssoc = assoc;
+    const byTrack = new Map<string, Association>(assoc.map((a) => [a.trackId, a]));
+    const held = this.tracker.heldSeats(now);
+    const trackById = new Map([...tracks, ...this.tracker.lostTracks()].map((tr) => [tr.id, tr]));
+    const leaving = leavingTables(tracks, assoc, now);
+    const small = dets.filter((d) => isSmall(d.label));
+    const crop2 = small.filter((d) => d.stage === 2);
+
+    const obs: Record<string, CvObservation> = {};
+    const plated: OverlayDet[] = [];
+    const itemTable = new Map<WorkerDet, string>();
+    for (const t of tables) {
+      const g = this.geo.get(t.id);
+      const seated = [...assoc.filter((a) => a.tableId === t.id && a.seated), ...held.filter((h) => h.tableId === t.id)];
+      const arrived = seated.map((a) => a.arrivedAt ?? now);
+      // Already seated when the camera started (joined mid-service), and settled.
+      const boot = this.bootAt ?? now;
+      // At this table from the first frames (arrived at it, not merely seen somewhere, by then).
+      const fromBoot = seated.length > 0 && seated.every((a) => (a.arrivedAt ?? now) - boot <= BOOT_WINDOW_MS);
+      const bootSettled =
+        fromBoot &&
+        seated.every((a) => {
+          const tr = trackById.get(a.trackId);
+          return !!tr && tr.stillSince !== null && now - tr.stillSince >= BOOT_STILL_MS;
+        });
+      const phaseNow = this.deps.getPhase(t.id) ?? "EMPTY";
+      if (phaseNow === "EMPTY" || phaseNow === "SEATING_PENDING") {
+        if (fromBoot) this.bootParty.add(t.id);
+        else this.bootParty.delete(t.id);
+      }
+      const items = this.tableItems(t, small, crop2, now, st.small);
+      // What the detector itself names on this table (before the rim, scene and AI checks add theirs).
+      const direct = tableEvidence(items, { cutlery: st.cutlery, loneBottle: st.loneBottle });
+      const directLeftovers = direct.food + direct.drinks + direct.utensils > 0;
+      const quiet = (this.deps.getPhase(t.id) ?? "EMPTY") === "EMPTY" && seated.length === 0 && items.every((i) => groupOf(i.label) === "personal");
+      // The rim check looks at the centre of the table top; a head or a
+      // shoulder over it is round and stays put like a plate, so it does not
+      // count while a person covers that part.
+      const b0 = polyBounds(t.quad);
+      const centre = { x: b0.x + b0.w * 0.2, y: b0.y + b0.h * 0.2, w: b0.w * 0.6, h: b0.h * 0.6 };
+      const covered = tracks.some((tr) => {
+        const w = Math.max(0, Math.min(tr.box.x + tr.box.w, centre.x + centre.w) - Math.max(tr.box.x, centre.x));
+        const h = Math.max(0, Math.min(tr.box.y + tr.box.h, centre.y + centre.h) - Math.max(tr.box.y, centre.y));
+        return (w * h) / (centre.w * centre.h) > 0.15;
+      });
+      if (!covered && this.plateSaysDish(t, now, quiet)) {
+        const b = polyBounds(t.quad);
+        items.push({ label: "plate", score: 0.5, x: b.x + b.w * 0.2, y: b.y + b.h * 0.2, w: b.w * 0.6, h: b.h * 0.6, stage: 2 });
+      }
+      // The AI saw food or drinks: a dish for this party (forgotten when they leave).
+      const ph = this.deps.getPhase(t.id) ?? "EMPTY";
+      this.ai.syncPhase(t.id, ph);
+      if (this.ai.hasDish(t.id)) items.push({ label: TABLE_TOP_LABEL, score: 0.5, ...polyBounds(t.quad), stage: 2 });
+      if (this.sceneSaysDish(t, now, tables.length)) {
+        const b = polyBounds(t.quad);
+        items.push({ label: TABLE_TOP_LABEL, score: 0.5, x: b.x, y: b.y, w: b.w, h: b.h, stage: 2 });
+      }
+      for (const it of items) itemTable.set(it, t.id);
+
+      // Table-top surface check.
+      let verdict: SurfaceVerdict | null = null;
+      const patch = patches.get(t.id);
+      if (patch) this.lastPatch.set(t.id, patch);
+      if (st.surface && patch && g) {
+        const phase = this.deps.getPhase(t.id);
+        const motion = tracks.some((tr) => boxInPoly(tr.box, g.apron, 0, 4) > 0.05);
+        const mask = surfaceMask(g.grid, tracks.map((tr) => tr.box), personal);
+        verdict = this.monitor(t.id).update(patch, mask, now, {
+          // Auto-reference only on an empty, quiet table with nothing detected on it.
+          empty: (phase === undefined || phase === "EMPTY") && seated.length === 0 && items.every((i) => groupOf(i.label) === "personal"),
+          motion,
+          sensitivity: st.sensitivity,
+        });
+        const b = verdict.result?.blob;
+        if (verdict.dirty && b) {
+          const H = squareToQuad(t.quad);
+          const box = polyBounds([mapPoint(H, b.u0, b.v0), mapPoint(H, b.u1, b.v0), mapPoint(H, b.u1, b.v1), mapPoint(H, b.u0, b.v1)]);
+          plated.push({ label: PLATED_ITEM, score: b.share, ...box, group: "food", tableId: t.id, stage: 0 });
+        }
+        // Keep a picture of the table as it looked when its empty reference was taken.
+        const key = this.geo.get(t.id)?.key;
+        if (verdict.hasReference && key && !this.refJpeg.has(key)) {
+          const jpeg = this.verifyCrop(t.quad);
+          if (jpeg) this.refJpeg.set(key, jpeg);
+        }
+        this.surfaces.set(t.id, {
+          score: verdict.result?.score ?? 0,
+          dirty: verdict.dirty,
+          hasReference: verdict.hasReference,
+          blobSeconds: verdict.blobSeconds,
+          lighting: !!verdict.result?.lighting,
+        });
+      }
+      const platedHere = plated.filter((p) => p.tableId === t.id);
+      const ev = tableEvidence([...items, ...platedHere], { cutlery: st.cutlery, loneBottle: st.loneBottle });
+      obs[t.id] = {
+        seated: seated.length,
+        leaving: leaving.has(t.id),
+        bootSettled,
+        arrivedAgoMs: arrived.length ? now - Math.min(...arrived) : null,
+        dish: ev.dish,
+        utensils: ev.utensils,
+        utensilsAll: ev.utensilsAll,
+        food: ev.food,
+        personal: ev.personal,
+        plated: ev.plated,
+        surfaceDirty: verdict?.dirty ?? false,
+        surfaceScore: verdict?.result?.score ?? 0,
+        labels: ev.labels,
+        aiNote: this.ai.note(t.id),
+      };
+      this.maybeVerify(t, verdict, ev.dish, directLeftovers, st, now);
+    }
+    this.deps.onObservations(obs);
+
+    // Overlay: smoothed tracks for people, live boxes for the rest.
+    const out: OverlayDet[] = [];
+    for (const tr of tracks) {
+      const a = byTrack.get(tr.id);
+      out.push({
+        label: "person",
+        score: tr.score,
+        ...tr.box,
+        group: "person",
+        trackId: tr.id,
+        seated: !!a?.seated,
+        tableId: a?.seated ? (a.tableId ?? undefined) : undefined,
+        coasting: tr.coasting,
+        stage: 1,
+      });
+    }
+    for (const d of dets) {
+      const grp = groupOf(d.label);
+      if (!grp || grp === "person") continue;
+      out.push({ ...d, group: grp, tableId: itemTable.get(d) });
+    }
+    this.overlay = [...out, ...plated];
+  }
+
+  /**
+   * Small items on a table. The whole-frame pass as it is. A zoomed crop
+   * comes round to each table only every few passes, so what the last crop
+   * of this table found is held until the next one (at most CROP_HOLD_MS);
+   * a crop item counts only when 2 of the table's last 3 crops saw it at
+   * that spot (one crop's hallucinated donut is not a meal).
+   */
+  private tableItems(t: EngineTable, small: WorkerDet[], crop2: WorkerDet[], now: number, sure: number): WorkerDet[] {
+    const items = this.heldItems(t, small, crop2, now);
+    // A loose food class (donut, banana, broccoli...) is what the detector
+    // calls a patterned shirt, a coat or a folded table card: it needs to be
+    // sure (0.6), or to sit in or by a bowl, cup or glass.
+    return items.filter(
+      (d) =>
+        !LOOSE_FOOD.has(d.label) ||
+        d.score >= Math.max(0.6, sure + 0.1) ||
+        items.some((o) => VESSELS.has(o.label) && Math.hypot(o.x + o.w / 2 - d.x - d.w / 2, o.y + o.h / 2 - d.y - d.h / 2) <= 2 * Math.max(d.w, d.h, o.w, o.h)),
+    );
+  }
+
+  private heldItems(t: EngineTable, small: WorkerDet[], crop2: WorkerDet[], now: number): WorkerDet[] {
+    if (this.cropKeys.includes(t.id)) {
+      const entry = { t: now, dets: itemsOn(crop2, t.quad) };
+      const hist = [...(this.cropHist.get(t.id) ?? []).filter((x) => x.t < now && now - x.t <= 30_000), entry].slice(-3);
+      this.cropHist.set(t.id, hist);
+    }
+    const out = itemsOn(small.filter((d) => d.stage === 1), t.quad);
+    const hist = this.cropHist.get(t.id) ?? [];
+    const last = hist[hist.length - 1];
+    if (!last || now - last.t > CROP_HOLD_MS || last.t > now) return out;
+    for (const d of last.dets) {
+      const g = groupOf(d.label);
+      const r = Math.max(d.w, d.h);
+      const seen = hist.filter((x) =>
+        x.dets.some((o) => groupOf(o.label) === g && Math.hypot(o.x + o.w / 2 - d.x - d.w / 2, o.y + o.h / 2 - d.y - d.h / 2) <= r),
+      ).length;
+      if (seen >= 2) out.push(d);
+    }
+    return out;
+  }
+
+  /**
+   * Event-driven AI dish check, never per frame: an unnamed blob or a table
+   * that just needs cleaning (at most once per table per 45 s), and a seated
+   * party with no dish detected (verifyPolicy.ts: at once on a low-resolution
+   * table or a party already there at startup, else after 10 s; one
+   * follow-up; never two in flight).
+   */
+  private maybeVerify(t: EngineTable, verdict: SurfaceVerdict | null, detectedDish: boolean, directLeftovers: boolean, st: EngineSettings, now: number) {
+    const phase = this.deps.getPhase(t.id);
+    const prev = this.prevPhase.get(t.id);
+    const entered = phase === "NEEDS_CLEANING" && prev !== "NEEDS_CLEANING";
+    if (phase !== prev || !this.phaseAt.has(t.id)) this.phaseAt.set(t.id, now);
+    this.prevPhase.set(t.id, phase);
+    // A new seating starts with no checks asked.
+    this.ai.syncPhase(t.id, phase);
+    if (!verdict || (verdict.blobSeconds === 0 && this.blobAsked.has(t.id))) this.blobAsked.delete(t.id);
+    if (!st.aiVerify || !this.deps.verify) return;
+
+    const v = this.deps.video;
+    const far = isLowResTable(polyBounds(t.quad), v.videoWidth, v.videoHeight);
+    let reason: VerifyReason | null = waitingTrigger({
+      waiting: phase === "WAITING",
+      dish: detectedDish || this.ai.hasDish(t.id),
+      waitingMs: now - (this.phaseAt.get(t.id) ?? now),
+      lowRes: far,
+      boot: this.bootParty.has(t.id),
+      checks: this.ai.checksFor(t.id),
+      now,
+    });
+    if (!reason) {
+      if (now - (this.lastVerify.get(t.id) ?? -Infinity) < VERIFY_EVERY_MS) return;
+      // An unclassed blob for 4 s that the detector cannot name.
+      if (verdict && verdict.blobSeconds >= 4 && !detectedDish && !this.blobAsked.has(t.id)) reason = "blob";
+      // Just turned "needs cleaning": asked only when the local evidence is weak (verifyPolicy.ts).
+      else if (entered && cleaningCheckNeeded({ far, directLeftovers })) reason = "needs_cleaning";
+      if (!reason) return;
+      this.lastVerify.set(t.id, now);
+      if (reason === "blob") this.blobAsked.add(t.id);
+    }
+    const jpeg = this.verifyCrop(t.quad);
+    if (!jpeg) return;
+    const reference = this.refJpeg.get(this.geo.get(t.id)?.key ?? "") ?? null;
+    // Live: fire and forget (frames never wait for it). Scorecard: awaited before the next frame.
+    const job = this.ai.ask({ tableId: t.id, reason, jpeg, reference, far }, now);
+    if (this.stepped) {
+      const before = this.pendingVerify;
+      this.pendingVerify = before ? Promise.all([before, job]).then(() => undefined) : job;
+    }
+  }
+}
+
+/** Colour of a detection on the overlay. */
+export const overlayHex = (d: OverlayDet) => GROUP_META[d.group].hex;
+
+/** Recently seen table boxes that overlap none of the given ones. */
+export function freeTables(found: { box: ROI; score: number }[], taken: ROI[]): { box: ROI; score: number }[] {
+  return found.filter((f) => !taken.some((t) => iou(t, f.box) > 0.3));
+}
+
+export type { Track };
