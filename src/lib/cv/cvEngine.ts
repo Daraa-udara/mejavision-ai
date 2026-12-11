@@ -125,8 +125,6 @@ export interface EngineDeps {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MIN_INTERVAL = { full: 100, lite: 200 } as const; // 10 / 5 passes a second at most
-/** Live Camera scorecard probe (dev builds, or NEXT_PUBLIC_FLOOR_PROBE=1): per-frame tracks for offline analysis. */
-const PROBE = process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_FLOOR_PROBE === "1";
 /** Live: the startup scan's zoomed crops never take more than this per frame (the picture keeps its frame rate). */
 const STARTUP_ZOOM_BUDGET_MS = 55;
 const MAX_INTERVAL = 500; // aim for at least 2 passes a second
@@ -196,10 +194,6 @@ export class CvEngine {
   private bootAt: number | null = null;
   /** When crops were last picked (the stepped frame interval). */
   private lastPickAt: number | null = null;
-  /** Probe only: the last frame's observations. */
-  private lastObs: Record<string, CvObservation> = {};
-  /** Tables someone was seen walking away from on the last frame. */
-  private lastLeaving = new Set<string>();
   /** A pass has run on a real frame since the camera started (the startup clock waits for it). */
   private warmed = false;
   /** Close looks each table got in the startup scan. */
@@ -611,7 +605,6 @@ export class CvEngine {
       if (!this.running || epoch !== this.epoch) break;
       this.tracker.frameAspect = v.videoWidth / v.videoHeight;
       this.process(r.dets, r.patches, tables, t0);
-      if (PROBE) this.probeFrame(ct, tables, t0);
       this.govern(r.stage1Ms, r.stage2Ms, r.crops, t0);
       const wait = this.diag.intervalMs - (performance.now() - t0);
       if (wait > 0) await sleep(wait);
@@ -647,28 +640,6 @@ export class CvEngine {
       cropsPerPass: this.cropsPerPass,
     };
     this.emit();
-  }
-
-  /** Probe only: the last ~6 minutes of live frames (tracks, who is seated where, phases) on window.__cvLive. */
-  private probeFrame(ct: number, tables: EngineTable[], now: number) {
-    if (typeof window === "undefined") return;
-    const w = window as Window & { __cvLive?: unknown[] };
-    const buf = (w.__cvLive ??= []);
-    const r3 = (n: number) => Math.round(n * 1000) / 1000;
-    const assoc = new Map(this.lastAssoc.map((a) => [a.trackId, a]));
-    buf.push({
-      ct: r3(ct),
-      now: Math.round(now),
-      tracks: this.tracker.tracks.map((k) => {
-        const a = assoc.get(k.id);
-        return [k.id, r3(k.box.x + k.box.w / 2), r3(k.box.y + k.box.h / 2), r3(k.box.w), r3(k.box.h), k.coasting ? 1 : 0, k.hits, a?.tableId ?? null, a?.seated ? 1 : 0, k.satAt, k.satUntil === null ? null : Math.round(now - k.satUntil)];
-      }),
-      leaving: [...this.lastLeaving],
-      obs: Object.fromEntries(Object.entries(this.lastObs).map(([id, o]) => [id, [o.seated, o.dish ? 1 : 0, o.utensils, o.surfaceDirty ? 1 : 0, r3(o.surfaceScore), o.labels.join("+")]])),
-      crops: [...this.cropKeys],
-      phase: Object.fromEntries(tables.map((t) => [t.id, this.deps.getPhase(t.id) ?? "EMPTY"])),
-    });
-    if (buf.length > 4000) buf.splice(0, buf.length - 4000);
   }
 
   /** Warm-up only: one table crop, so the crop model has run on a real frame too. */
@@ -769,7 +740,6 @@ export class CvEngine {
     const held = this.tracker.heldSeats(now);
     const trackById = new Map([...tracks, ...this.tracker.lostTracks()].map((tr) => [tr.id, tr]));
     const leaving = leavingTables(tracks, assoc, now);
-    this.lastLeaving = leaving;
     const small = dets.filter((d) => isSmall(d.label));
     const crop2 = small.filter((d) => d.stage === 2);
 
@@ -879,7 +849,6 @@ export class CvEngine {
       };
       this.maybeVerify(t, verdict, ev.dish, directLeftovers, st, now);
     }
-    if (PROBE) this.lastObs = obs;
     this.deps.onObservations(obs);
 
     // Overlay: smoothed tracks for people, live boxes for the rest.

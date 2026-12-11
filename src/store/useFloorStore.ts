@@ -912,10 +912,3 @@ export function selectLiveMetrics(s: AppState) {
     avgDirtyIdleSec,
   };
 }
-
-// Live Camera scorecard probe: lets a test browser read the floor exactly as the
-// UI shows it (dev builds, or a build made with NEXT_PUBLIC_FLOOR_PROBE=1).
-// Production builds without the flag never expose it.
-if (typeof window !== "undefined" && (process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_FLOOR_PROBE === "1")) {
-  (window as Window & { __floorStore?: typeof useFloorStore }).__floorStore = useFloorStore;
-}
