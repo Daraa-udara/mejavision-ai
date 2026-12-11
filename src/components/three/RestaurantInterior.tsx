@@ -6,6 +6,8 @@ import { useFrame } from "@react-three/fiber";
 import { useFloorStore } from "@/store/useFloorStore";
 import { getDisplayStatus } from "@/lib/status";
 import { getRestaurantTextures } from "./textures";
+import UrbanContext from "./UrbanContext";
+import { CafeExteriorFacade, SculptedCutawayRoof } from "./CafeArchitecture";
 import type { DisplayStatus, TableState } from "@/lib/types";
 
 /**
@@ -163,62 +165,6 @@ function createGlassGeometry(): THREE.LatheGeometry {
 }
 
 // ---------------------------------------------------------------------------
-// Detachable Cutaway Roof
-// ---------------------------------------------------------------------------
-function CutawayRoof({ open }: { open: boolean }) {
-  const groupRef = useRef<THREE.Group>(null);
-  const matRefs = useRef<THREE.MeshStandardMaterial[]>([]);
-  const opacityRef = useRef(1);
-
-  useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.1);
-    const targetY = open ? 8.4 : 0;
-    const targetOpacity = open ? 0 : 1;
-
-    if (groupRef.current) {
-      groupRef.current.position.y = THREE.MathUtils.damp(groupRef.current.position.y, targetY, 4.2, dt);
-      groupRef.current.visible = opacityRef.current > 0.02;
-    }
-    opacityRef.current = THREE.MathUtils.damp(opacityRef.current, targetOpacity, 5.2, dt);
-    for (const m of matRefs.current) {
-      if (m) {
-        m.opacity = opacityRef.current;
-        m.transparent = opacityRef.current < 0.99;
-      }
-    }
-  });
-
-  const reg = (idx: number) => (mat: THREE.MeshStandardMaterial | null) => {
-    if (mat) matRefs.current[idx] = mat;
-  };
-
-  return (
-    <group ref={groupRef}>
-      <mesh position={[0, 3.88, -0.18]} castShadow receiveShadow>
-        <boxGeometry args={[13.4, 0.36, 11.15]} />
-        <meshStandardMaterial ref={reg(0)} color="#F6F4EE" roughness={0.88} />
-      </mesh>
-      <mesh position={[-0.2, 4.1, -0.05]} castShadow={false}>
-        <boxGeometry args={[6.6, 0.12, 4.6]} />
-        <meshStandardMaterial ref={reg(1)} color="#E6E2DA" roughness={0.82} />
-      </mesh>
-      <mesh position={[0, 3.68, 5.02]} castShadow={false}>
-        <boxGeometry args={[13.0, 0.06, 0.72]} />
-        <meshStandardMaterial ref={reg(2)} color="#D4A97A" roughness={0.74} />
-      </mesh>
-      <mesh position={[-2.95, 3.88, 5.44]} castShadow={false}>
-        <boxGeometry args={[3.5, 0.38, 0.14]} />
-        <meshStandardMaterial ref={reg(3)} color="#EA580C" roughness={0.48} />
-      </mesh>
-      <mesh position={[4.3, 4.26, -3.5]} castShadow={false}>
-        <boxGeometry args={[2.1, 0.42, 1.55]} />
-        <meshStandardMaterial ref={reg(4)} color="#DEDAD2" roughness={0.85} />
-      </mesh>
-    </group>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Instanced Beveled White-Oak Dining Tables (3 draw calls total for all 8 tables!)
 // ---------------------------------------------------------------------------
 function InstancedDiningTables({
@@ -348,34 +294,6 @@ function InstancedPendantLamps() {
         <meshStandardMaterial color="#FFF3D1" emissive="#FFD78A" emissiveIntensity={1.5} />
       </instancedMesh>
     </group>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Instanced Storefront Mullions (1 draw call for all 5 columns)
-// ---------------------------------------------------------------------------
-function InstancedMullions() {
-  const ref = useRef<THREE.InstancedMesh>(null);
-  const dummy = useMemo(() => new THREE.Object3D(), []);
-  const xs = useMemo(() => [-6.18, -3.08, 0, 3.08, 6.18], []);
-
-  useEffect(() => {
-    if (!ref.current) return;
-    xs.forEach((mx, i) => {
-      dummy.position.set(mx, 1.86, 4.76);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      ref.current!.setMatrixAt(i, dummy.matrix);
-    });
-    ref.current.instanceMatrix.needsUpdate = true;
-  }, [xs, dummy]);
-
-  return (
-    <instancedMesh ref={ref} args={[undefined, undefined, xs.length]} castShadow={false}>
-      <boxGeometry args={[0.09, 3.68, 0.12]} />
-      <meshStandardMaterial color="#272422" metalness={0.68} roughness={0.34} />
-    </instancedMesh>
   );
 }
 
@@ -1202,9 +1120,12 @@ export default function RestaurantInterior({
     <group>
       {/* Seamless sunlit alabaster studio horizon plane */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.18, 0]} receiveShadow>
-        <planeGeometry args={[90, 90]} />
+        <planeGeometry args={[150, 150]} />
         <meshStandardMaterial color="#F5F3EE" roughness={0.98} />
       </mesh>
+
+      {/* Surrounding neighborhood streets, crosswalks, context buildings & streetscape */}
+      <UrbanContext />
 
       {/* Exterior brushed-concrete patio slab & architectural curb */}
       <mesh position={[0, -0.09, 0.4]} receiveShadow>
@@ -1263,22 +1184,8 @@ export default function RestaurantInterior({
 
       <WoodWallSlats />
 
-      {/* Minimalist Storefront Glass (lightweight standard shader) + Instanced Mullions */}
-      <mesh position={[0, 1.84, 4.74]} castShadow={false}>
-        <boxGeometry args={[12.2, 3.56, 0.04]} />
-        <meshStandardMaterial
-          color="#FFFFFF"
-          transparent
-          opacity={0.22}
-          roughness={0.1}
-          metalness={0.15}
-        />
-      </mesh>
-      <InstancedMullions />
-      <mesh position={[-1.54, 2.52, 4.8]} castShadow={false}>
-        <boxGeometry args={[2.1, 0.09, 0.14]} />
-        <meshStandardMaterial color="#EA580C" roughness={0.45} />
-      </mesh>
+      {/* Redesigned Architectural Storefront, Corner Glass Pavilion, Cladding & Patio */}
+      <CafeExteriorFacade />
 
       {/* Grounded Cashier / Manager POS Counter */}
       <CashierPosCounter oakColor={textures?.oakColor} oakRoughness={textures?.oakRoughness} />
@@ -1308,8 +1215,8 @@ export default function RestaurantInterior({
       {/* Instanced Landscaping */}
       <Landscaping />
 
-      {/* Detachable Cutaway Roof */}
-      <CutawayRoof open={roofOpen} />
+      {/* Sculpted Detachable Cutaway Roof with Atrium Skylight & Illuminated Signage */}
+      <SculptedCutawayRoof open={roofOpen} />
     </group>
   );
 }

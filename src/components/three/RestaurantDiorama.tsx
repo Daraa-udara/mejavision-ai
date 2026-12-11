@@ -83,7 +83,7 @@ function framePull(size: { width: number; height: number }) {
 function SceneFog() {
   const size = useThree((st) => st.size);
   const pull = framePull(size);
-  return <fog attach="fog" args={["#F5F3EE", 38 * pull, 72 * pull]} />;
+  return <fog attach="fog" args={["#F5F3EE", 42 * pull, 84 * pull]} />;
 }
 
 /** Smooth damped Low-FOV Perspective camera rig + subtle pointer parallax. */
