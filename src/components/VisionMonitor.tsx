@@ -35,7 +35,7 @@ import {
 import { floorEngine } from "@/lib/floorEngine";
 import { getState, setState, useStore } from "@/lib/store";
 import { EVENT_TEXT } from "@/lib/eventText";
-import { DEMO_H, DEMO_SRC, DEMO_W, DEMO_ZONES } from "@/lib/cafeCctv";
+import { DEMO_H, DEMO_QUADS, DEMO_SRC, DEMO_W } from "@/lib/cafeCctv";
 import { CvEngine, type EngineDiagnostics } from "@/lib/cv/cvEngine";
 import { aiVerifyNote, verifyConfigured, verifyTable } from "@/lib/cv/verifyClient";
 import { inPoly, polyBounds, type Quad } from "@/lib/cv/geometry";
@@ -127,6 +127,12 @@ type Drag =
   | { kind: "move"; id: string; start: { x: number; y: number }; quad: Quad };
 
 const ZONE_KEY_SEP = "|";
+const DEMO_CALIBRATION = "restaurant camera calibration (fixed mount)";
+/** Saved zones are per source; the demo's are per clip too (zones drawn on another clip never come back). */
+const zoneScope = (mode: string) => (mode === "demo" ? `demo:${DEMO_SRC}` : mode);
+/** The same zones, corner for corner (within 0.2% of the picture). */
+const sameZones = (a: Quad[], b: Quad[]) =>
+  a.length === b.length && a.every((q, i) => q.every((p, j) => Math.abs(p.x - b[i][j].x) < 0.002 && Math.abs(p.y - b[i][j].y) < 0.002));
 const quadSig = (t: TableState) => `${t.id}:${quadOf(t).map((p) => `${p.x.toFixed(3)},${p.y.toFixed(3)}`).join(";")}`;
 
 /** The AI dish check (server route). Silent on any failure: the camera works without it. */
@@ -343,10 +349,17 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     if (!v || !v.videoWidth) return;
     setAspect(v.videoWidth / v.videoHeight);
     setHasVideo(true);
-    if (getState().tables.length === 0) {
-      const saved = loadZones(mode);
+    if (mode === "demo") {
+      // The demo clip's zones: the ones saved for THIS clip on this device, or
+      // its calibration. A floor left over from another clip (or the showcase
+      // floor) is replaced, so its zones never sit on the wrong tables.
+      const saved = loadZones(zoneScope(mode));
+      const want = saved ?? DEMO_QUADS;
+      if (!sameZones(getState().tables.map(quadOf), want))
+        floorEngine.setQuads(want, saved ? "zones restored on this device" : DEMO_CALIBRATION);
+    } else if (getState().tables.length === 0) {
+      const saved = loadZones(zoneScope(mode));
       if (saved) floorEngine.setQuads(saved, "zones restored on this device");
-      else if (mode === "demo") floorEngine.setZones(DEMO_ZONES, "café camera calibration (fixed mount)");
     }
     startEngine();
   }, [startEngine, mode]);
@@ -366,13 +379,13 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   // Zones are remembered on this device for this view.
   useEffect(() => {
     if (!hasVideo || !tables.length) return;
-    saveZones(mode, getState().tables.map(quadOf));
+    saveZones(zoneScope(mode), getState().tables.map(quadOf));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoneSig, hasVideo, mode]);
 
   const applyCalibratedZones = () => {
     engineRef.current?.resetEvidence();
-    floorEngine.setZones(DEMO_ZONES, "café camera calibration (fixed mount)");
+    floorEngine.setQuads(DEMO_QUADS, DEMO_CALIBRATION);
     setSelected(null);
   };
 
@@ -1260,7 +1273,7 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
           </>
         )}
         {mode === "demo" && (
-          <button className="btn-ghost !py-1.5 text-xs sm:text-sm" disabled={!hasVideo} onClick={applyCalibratedZones} title="The 10 table outlines drawn for this fixed café camera">
+          <button className="btn-ghost !py-1.5 text-xs sm:text-sm" disabled={!hasVideo} onClick={applyCalibratedZones} title="The 4 table outlines drawn for this fixed restaurant camera">
             <LayoutGrid className="h-4 w-4 text-emerald-500" />
             Calibrated Zones
           </button>

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ChairMemory, PersonTracker, associate, leavingTables, type SeatTable } from "../cv/cvTracker";
 import { apronOf, quadFromRoi } from "../cv/geometry";
+import type { ROI } from "../types";
 
 // A 16:9 picture. Table tops as boxes (normalised).
 const table = (id: string, x: number, y: number, w: number, h: number): SeatTable => {
@@ -217,4 +218,164 @@ test("walk-off: a track that hops onto a passer-by and walks off with them is no
   assert.equal(tr.tracks[0].id, "P1", "the hop stayed on the seated guest's track");
   assert.ok(tr.tracks[0].jumpAt !== null, "the hop was noticed");
   assert.ok(withoutGuard, "without the hop guard this would have been a walk-off");
+});
+
+// ---- ByteTrack two-stage association and anchor-zone seating ------------------
+
+/** A guest seated at T1 for 2 s at full confidence; returns the tracker and tables. */
+function seatedGuest() {
+  const tables = [table("T1", 0.4, 0.45, 0.2, 0.15)];
+  const chairs = new ChairMemory();
+  chairs.update([{ x: 0.36, y: 0.48, w: 0.06, h: 0.14 }], 0);
+  const tr = new PersonTracker(16 / 9);
+  for (let ms = 0; ms <= 2000; ms += 100) {
+    tr.update([box(0.35, 0.38, 0.07, 0.2)], ms, 0.35);
+    associate(tr.tracks, tables, chairs.boxes(), ms);
+  }
+  return { tr, tables, chairs };
+}
+
+test("two-stage: unsure detections (0.15-0.45) keep a seated guest's track, id and confidence through 2 s of low scores", () => {
+  const { tr, tables, chairs } = seatedGuest();
+  const id = tr.tracks[0].id;
+  const conf = tr.tracks[0].conf;
+  let a: ReturnType<typeof associate> = [];
+  // Leaning over the plate, half hidden: the detector is unsure for 2 s (longer than the 1 s coast).
+  for (let ms = 2100; ms <= 4100; ms += 100) {
+    tr.update([box(0.351, 0.385, 0.07, 0.19, 0.25)], ms, 0.35);
+    a = associate(tr.tracks, tables, chairs.boxes(), ms);
+  }
+  assert.equal(tr.tracks.length, 1);
+  assert.equal(tr.tracks[0].id, id, "same guest");
+  assert.equal(tr.tracks[0].coasting, false);
+  assert.equal(tr.tracks[0].conf, conf, "low scores do not drag the confidence down");
+  assert.equal(a[0].seated, true);
+  assert.ok(a[0].dwellMs >= 3_500, "dwell kept running");
+});
+
+test("two-stage control: below the low score the same guest coasts and is lost after 1 s", () => {
+  const { tr } = seatedGuest();
+  for (let ms = 2100; ms <= 4100; ms += 100) tr.update([box(0.351, 0.385, 0.07, 0.19, 0.1)], ms, 0.35);
+  assert.equal(tr.tracks.length, 0);
+});
+
+test("two-stage: an unsure detection never starts a person (the bar for new people stays at the setting)", () => {
+  const tr = new PersonTracker(16 / 9);
+  for (let ms = 0; ms <= 1000; ms += 100) tr.update([box(0.2, 0.3, 0.06, 0.2, 0.3)], ms, 0.35);
+  assert.equal(tr.tracks.length, 0, "a coat on a chair at 0.30 for a second is not a guest");
+  // Nor does it keep a STANDING (unseated) person alive.
+  tr.update([box(0.7, 0.2, 0.045, 0.45, 0.9)], 1100, 0.35);
+  for (let ms = 1200; ms <= 2600; ms += 100) tr.update([box(0.7, 0.2, 0.045, 0.45, 0.3)], ms, 0.35);
+  assert.equal(tr.tracks.length, 0);
+});
+
+test("passer-by at camera start: walking slowly past in front of a table, over a chair, is never seated", () => {
+  const tables = [table("T1", 0.4, 0.45, 0.2, 0.15)];
+  const chairs = new ChairMemory();
+  chairs.update([{ x: 0.45, y: 0.65, w: 0.08, h: 0.15 }], 0);
+  const tr = new PersonTracker(16 / 9);
+  let seatedEver = false,
+    atTable = 0,
+    dwell = 0;
+  // In view from the first frame (no sit-down wait for people already there),
+  // upper body over the table top on screen, lower body over a chair, walking.
+  for (let ms = 0; ms <= 1500; ms += 100) {
+    tr.update([box(0.38 + ms * 0.00012, 0.43, 0.12, 0.4)], ms, 0.35); // a slow walk (one body width a second)
+    const [a] = associate(tr.tracks, tables, chairs.boxes(), ms);
+    seatedEver ||= a.seated;
+    if (a.tableId === "T1") atTable++;
+    dwell = Math.max(dwell, a.dwellMs);
+  }
+  assert.ok(atTable > 10, "matched to the table by its upper body...");
+  // On screen this is where a guest on the near side sits (hip just below the
+  // table edge), so the seating zone takes them in: only walking keeps them out.
+  assert.ok(dwell > 0, "...and inside its seating zone");
+  assert.equal(seatedEver, false, "...but never seated: they keep walking");
+});
+
+test("anchors pick the table: a guest whose head is nearer the table behind them sits at the one their body is at", () => {
+  // Two tables stacked on screen (the far one higher up), a guest seated at
+  // the near one with their head close to the far one's front edge.
+  const tables = [table("FAR", 0.4, 0.2, 0.2, 0.08), table("NEAR", 0.4, 0.42, 0.25, 0.15)];
+  const chairs = new ChairMemory();
+  const tr = new PersonTracker(16 / 9);
+  let a: ReturnType<typeof associate> = [];
+  for (let ms = 0; ms <= 2000; ms += 100) {
+    tr.update([box(0.4, 0.27, 0.08, 0.28)], ms, 0.35);
+    a = associate(tr.tracks, tables, chairs.boxes(), ms);
+  }
+  assert.equal(a[0].tableId, "NEAR");
+  assert.equal(a[0].seated, true);
+});
+
+// Hidden legs: a box that ends where a table cuts it off. Geometry from the
+// two clips: a man at the shelves behind the far back table (640x360), and a
+// guest on the far side of the left wall table, facing the camera (848x480).
+const hiddenLegs = (far: boolean, tableRoi: ROI, person: ROI, aspect: number) => {
+  const quad = quadFromRoi(tableRoi);
+  const tables: SeatTable[] = [{ id: "T", quad, apron: apronOf(quad), far }];
+  const chairs = new ChairMemory();
+  const tr = new PersonTracker(aspect);
+  let atTable = 0;
+  let firstSeated: number | null = null;
+  for (let ms = 0; ms <= 5000; ms += 250) {
+    tr.update([{ ...person, score: 0.9 }], ms, 0.35);
+    const [a] = associate(tr.tracks, tables, chairs.boxes(), ms, undefined, { aspect });
+    if (a.tableId) atTable++;
+    if (a.seated) firstSeated ??= ms;
+  }
+  return { atTable, firstSeated };
+};
+const SHELVES = { t: { x: 260 / 640, y: 41 / 360, w: 77 / 640, h: 13 / 360 }, p: { x: 271 / 640, y: 1 / 360, w: 24 / 640, h: 44 / 360 }, aspect: 16 / 9 };
+const FAR_SIDE = { t: { x: 25 / 848, y: 160 / 480, w: 55 / 848, h: 40 / 480 }, p: { x: 35 / 848, y: 68 / 480, w: 67 / 848, h: 102 / 480 }, aspect: 848 / 480 };
+
+test("legs hidden by a far table (under 32 px): standing still at the shelves behind it 5 s is not seated", () => {
+  const r = hiddenLegs(true, SHELVES.t, SHELVES.p, SHELVES.aspect);
+  assert.ok(r.atTable > 15, "matched to the table");
+  assert.equal(r.firstSeated, null);
+});
+
+test("legs hidden by a well-seen table: a guest on its far side, facing the camera, is seated at once (the far-table rule stays out)", () => {
+  const r = hiddenLegs(false, FAR_SIDE.t, FAR_SIDE.p, FAR_SIDE.aspect);
+  assert.ok(r.atTable > 15);
+  assert.equal(r.firstSeated, 500);
+});
+
+test("anchors pick the table: a guest on the far side of one table, hip just below the table behind them on screen, sits at their own", () => {
+  // Restaurant clip (640x360): a diner behind the mid-right table, facing the
+  // camera; their box ends at its back edge, below the upper-mid table.
+  const W = 640, H = 360;
+  const zone = (id: string, q: [number, number][]): SeatTable => {
+    const quad = q.map(([x, y]) => ({ x: x / W, y: y / H })) as unknown as SeatTable["quad"];
+    return { id, quad, apron: apronOf(quad) };
+  };
+  const tables = [
+    zone("T2", [[354, 154], [421, 140], [518, 166], [400, 195]]),
+    zone("T3", [[277, 91], [367, 84], [395, 98], [288, 116]]),
+  ];
+  const chairs = new ChairMemory();
+  const tr = new PersonTracker(W / H);
+  const seenAt = new Set<string | null>();
+  let seated: string | null = null;
+  for (let ms = 0; ms <= 3000; ms += 250) {
+    tr.update([{ x: 358 / W, y: 95 / H, w: 63 / W, h: 58 / H, score: 0.9 }], ms, 0.35);
+    const [a] = associate(tr.tracks, tables, chairs.boxes(), ms, undefined, { aspect: W / H });
+    seenAt.add(a.tableId);
+    if (a.seated) seated = a.tableId;
+  }
+  assert.deepEqual([...seenAt], ["T2"]);
+  assert.equal(seated, "T2");
+});
+
+test("a guest already seated when the camera starts is seated within 0.5 s (3-frame entry, no sit-down wait)", () => {
+  const tables = [table("T1", 0.4, 0.45, 0.2, 0.15)];
+  const chairs = new ChairMemory();
+  chairs.update([{ x: 0.36, y: 0.48, w: 0.06, h: 0.14 }], 0);
+  const tr = new PersonTracker(16 / 9);
+  let firstSeated: number | null = null;
+  for (let ms = 0; ms <= 1000; ms += 100) {
+    tr.update([box(0.35, 0.38, 0.07, 0.2)], ms, 0.35);
+    if (associate(tr.tracks, tables, chairs.boxes(), ms)[0].seated) firstSeated ??= ms;
+  }
+  assert.equal(firstSeated, 500);
 });

@@ -11,7 +11,8 @@
 //   which ONE table (the best one), or a passer-by / member of staff.
 
 import type { ROI } from "../types";
-import { clamp01, iou, polyBounds, type Pt, type Quad } from "./geometry";
+import { apronOf, clamp01, iou, polyBounds, quadFromRoi, type Pt, type Quad } from "./geometry";
+import { ZONE_RULES, anchorsInside, freshZone, stepZone, timeInZone, type ZoneRules, type ZoneState } from "./zoneDwell";
 
 export interface TrackBox extends ROI {
   score: number;
@@ -57,6 +58,8 @@ export interface Track {
   jumpAt: number | null;
   /** Away from the seat they last sat in, without a break, since (see leavingTables). */
   offSeatSince: number | null;
+  /** Which table's seating zone their hip or feet are confirmed in, debounced (see zoneDwell). */
+  zone: ZoneState;
 }
 
 export interface TrackerConfig {
@@ -66,9 +69,31 @@ export interface TrackerConfig {
   historyMs: number;
   /** Below this speed (frame widths per second) a person counts as still. */
   stillSpeed: number;
+  /**
+   * Two-stage association (ByteTrack): detections at least this sure are
+   * matched to every track first...
+   */
+  highScore: number;
+  /**
+   * ...then the less sure ones, down to this, only to seated guests left
+   * unmatched (a guest leaning over their plate, half hidden, scores low for
+   * a few frames). They never start a track.
+   */
+  lowScore: number;
+  /** Overlap a low-score detection needs with the seated guest it keeps alive (IoU only, 0.5 as in ByteTrack). */
+  lowMatchIou: number;
 }
 
-export const TRACKER_CONFIG: TrackerConfig = { alpha: 0.4, coastMs: 1_000, matchIou: 0.2, historyMs: 1_500, stillSpeed: 0.04 };
+export const TRACKER_CONFIG: TrackerConfig = {
+  alpha: 0.4,
+  coastMs: 1_000,
+  matchIou: 0.2,
+  historyMs: 1_500,
+  stillSpeed: 0.04,
+  highScore: 0.45,
+  lowScore: 0.15,
+  lowMatchIou: 0.5,
+};
 
 /** Faster than this (own box sizes per second, raw) a box has jumped to another person: people walk at about 3, standing up moves it about 1. */
 const JUMP_BOXES_PER_S = 4.5;
@@ -116,40 +141,44 @@ export class PersonTracker {
       .map((t) => ({ trackId: t.id, tableId: t.apronTable!, arrivedAt: t.apronSince }));
   }
 
-  update(dets: TrackBox[], now: number): Track[] {
-    const { alpha, coastMs, matchIou } = this.cfg;
+  /**
+   * One frame of person detections. `minNew`: least score that may start a
+   * track or match like any other detection (the person-confidence setting).
+   * Stage 1 matches the sure detections (>= highScore) to every track; stage 2
+   * the rest of the usable ones (>= minNew) to the tracks left; stage 3 offers
+   * the unsure ones (lowScore..minNew) only to seated guests still unmatched,
+   * so a guest half hidden for a moment keeps their track without lowering the
+   * bar for new people. Usable detections go first: a weak fragment where a
+   * guest sat must not take their track from the detection of them standing
+   * up. Tracks start from the usable detections left over.
+   */
+  update(dets: TrackBox[], now: number, minNew = 0): Track[] {
+    const { alpha, coastMs, highScore, lowScore, lowMatchIou } = this.cfg;
     const used = new Set<number>();
     const matched = new Set<Track>();
-    const pairs: { t: Track; d: number; v: number }[] = [];
-    // 1. Overlap: greedy by IoU.
     // A box much bigger or smaller than the track is someone else (a waiter
     // walking past a seated guest merges with them for a frame).
     const sameSize = (t: Track, d: ROI) => {
       const r = (d.w * d.h) / Math.max(1e-9, t.box.w * t.box.h);
       return r <= 2.5 && r >= 0.4;
     };
-    this.tracks.forEach((t) => dets.forEach((d, i) => {
-      const v = iou(t.box, d);
-      if (v >= matchIou && sameSize(t, d)) pairs.push({ t, d: i, v });
-    }));
+    const idx = (ok: (d: TrackBox) => boolean) => dets.map((d, i) => (ok(d) ? i : -1)).filter((i) => i >= 0);
+    // Stage 1: sure detections, every track.
+    this.matchGreedy(idx((d) => d.score >= highScore), this.tracks, dets, now, sameSize, matched, used);
+    // Stage 2: the rest of the usable detections, the remaining tracks.
+    this.matchGreedy(idx((d) => d.score >= minNew), this.tracks.filter((t) => !matched.has(t)), dets, now, sameSize, matched, used);
+    // Stage 3: unsure detections keep unmatched seated guests alive (overlap only, no new tracks).
+    const low = idx((d) => d.score >= lowScore && d.score < Math.min(highScore, minNew)).filter((i) => !used.has(i));
+    const seatedLeft = this.tracks.filter((t) => !matched.has(t) && t.seated);
+    const pairs: { t: Track; d: number; v: number }[] = [];
+    for (const t of seatedLeft)
+      for (const i of low) {
+        const v = iou(t.box, dets[i]);
+        if (v >= lowMatchIou && sameSize(t, dets[i])) pairs.push({ t, d: i, v });
+      }
     pairs.sort((a, b) => b.v - a.v);
-    for (const p of pairs) if (!matched.has(p.t) && !used.has(p.d)) this.apply(p.t, dets[p.d], now, alpha, matched, used, p.d);
-    // 2. Centroid distance, for fast movers or boxes that changed shape.
-    const near: { t: Track; d: number; v: number }[] = [];
-    for (const t of this.tracks) {
-      if (matched.has(t)) continue;
-      const tc = this.center(t.box);
-      // A seated guest does not jump: only a walker may be found far off.
-      const reach = Math.max(0.05, (t.seated ? 0.25 : 0.6) * Math.hypot(t.box.w * this.frameAspect, t.box.h));
-      dets.forEach((d, i) => {
-        if (used.has(i) || !sameSize(t, d)) return;
-        const dc = this.center(d);
-        const dist = Math.hypot((dc.x - tc.x) * this.frameAspect, dc.y - tc.y);
-        if (dist <= reach) near.push({ t, d: i, v: dist });
-      });
-    }
-    near.sort((a, b) => a.v - b.v);
-    for (const p of near) if (!matched.has(p.t) && !used.has(p.d)) this.apply(p.t, dets[p.d], now, alpha, matched, used, p.d);
+    for (const p of pairs)
+      if (!matched.has(p.t) && !used.has(p.d)) this.apply(p.t, dets[p.d], now, alpha, matched, used, p.d, true);
     // 3. Unmatched tracks coast, then drop; unmatched detections start tracks.
     this.lost = this.lost.filter((t) => now - t.lastSeen <= REVIVE_MS && t.lastSeen <= now);
     this.tracks = this.tracks.filter((t) => {
@@ -160,7 +189,7 @@ export class PersonTracker {
       return keep;
     });
     dets.forEach((d, i) => {
-      if (used.has(i)) return;
+      if (used.has(i) || d.score < minNew) return;
       // A seated guest found again where they were lost keeps their id,
       // seat and arrival time (no new "guest" flickers in at the table).
       const back = this.lost.find((l) => iou(l.box, d) >= 0.3 && sameSize(l, d));
@@ -197,12 +226,52 @@ export class PersonTracker {
         lastRaw: { t: now, cx: c.x, cy: c.y },
         jumpAt: null,
         offSeatSince: null,
+        zone: freshZone(),
       });
     });
     return this.tracks;
   }
 
-  private apply(t: Track, d: TrackBox, now: number, alpha: number, matched: Set<Track>, used: Set<number>, i: number) {
+  /** Greedy matching of the given detections to the given tracks: overlap first, then centroid distance. */
+  private matchGreedy(
+    pool: number[],
+    tracks: Track[],
+    dets: TrackBox[],
+    now: number,
+    sameSize: (t: Track, d: ROI) => boolean,
+    matched: Set<Track>,
+    used: Set<number>,
+  ) {
+    const { alpha, matchIou } = this.cfg;
+    // 1. Overlap: greedy by IoU.
+    const pairs: { t: Track; d: number; v: number }[] = [];
+    for (const t of tracks)
+      for (const i of pool) {
+        const v = iou(t.box, dets[i]);
+        if (v >= matchIou && sameSize(t, dets[i])) pairs.push({ t, d: i, v });
+      }
+    pairs.sort((a, b) => b.v - a.v);
+    for (const p of pairs) if (!matched.has(p.t) && !used.has(p.d)) this.apply(p.t, dets[p.d], now, alpha, matched, used, p.d);
+    // 2. Centroid distance, for fast movers or boxes that changed shape.
+    const near: { t: Track; d: number; v: number }[] = [];
+    for (const t of tracks) {
+      if (matched.has(t)) continue;
+      const tc = this.center(t.box);
+      // A seated guest does not jump: only a walker may be found far off.
+      const reach = Math.max(0.05, (t.seated ? 0.25 : 0.6) * Math.hypot(t.box.w * this.frameAspect, t.box.h));
+      for (const i of pool) {
+        if (used.has(i) || !sameSize(t, dets[i])) continue;
+        const dc = this.center(dets[i]);
+        const dist = Math.hypot((dc.x - tc.x) * this.frameAspect, dc.y - tc.y);
+        if (dist <= reach) near.push({ t, d: i, v: dist });
+      }
+    }
+    near.sort((a, b) => a.v - b.v);
+    for (const p of near) if (!matched.has(p.t) && !used.has(p.d)) this.apply(p.t, dets[p.d], now, alpha, matched, used, p.d);
+  }
+
+  /** `keepConf`: a low-score detection that only keeps a seated guest's track alive leaves their confidence as it was. */
+  private apply(t: Track, d: TrackBox, now: number, alpha: number, matched: Set<Track>, used: Set<number>, i: number, keepConf = false) {
     matched.add(t);
     used.add(i);
     // Smoothing by time, not by frame: alpha is the blend per REF_FRAME_MS,
@@ -225,9 +294,11 @@ export class PersonTracker {
       if ((hop * 1000) / gap > JUMP_BOXES_PER_S) t.jumpAt = now;
     }
     t.lastRaw = { t: now, cx: rc.x, cy: rc.y };
-    t.score = d.score;
-    const b = 1 - Math.pow(0.75, k);
-    t.conf = (1 - b) * t.conf + b * d.score;
+    if (!keepConf) {
+      t.score = d.score;
+      const b = 1 - Math.pow(0.75, k);
+      t.conf = (1 - b) * t.conf + b * d.score;
+    }
     t.lastSeen = now;
     t.hits++;
     t.coasting = false;
@@ -290,6 +361,8 @@ export interface SeatTable {
   id: string;
   quad: Quad;
   apron: Pt[];
+  /** The table top is under 32 px in the camera's pixels (isLowResTable). */
+  far?: boolean;
 }
 
 export interface SeatScore {
@@ -324,13 +397,19 @@ const interArea = (a: ROI, b: ROI) =>
 /** The box grown by `f` of its size on every side. */
 const grow = (r: ROI, f: number): ROI => ({ x: r.x - r.w * f, y: r.y - r.h * f, w: r.w * (1 + 2 * f), h: r.h * (1 + 2 * f) });
 
-/** Moved less than half a body width over the last 1.2 s (and followed long enough to tell). */
+/**
+ * Moved less than half a body width over the last 1.2 s (and followed long
+ * enough to tell). A track followed for less than the full window is held to
+ * the same pace, not the same distance: a slow walker covers less than half a
+ * body width in their first 0.4 s, but not at a sitting guest's pace.
+ */
 export function isStill(t: Track, now: number): boolean {
   const h = t.hist.filter((p) => now - p.t <= STILL_WINDOW_MS);
   if (!h.length || now - t.firstSeen < MIN_FOLLOW_MS) return false;
   const c = h[h.length - 1];
   const moved = Math.max(...h.map((p) => Math.hypot(p.cx - c.cx, p.cy - c.cy)));
-  return moved <= MOTION_FRAC * Math.max(t.box.w, 0.08);
+  const span = Math.min(1, (now - t.firstSeen) / STILL_WINDOW_MS);
+  return moved <= MOTION_FRAC * Math.max(t.box.w, 0.08) * Math.max(span, 1 / 3);
 }
 
 /** The lower body is on a chair. */
@@ -364,6 +443,8 @@ export interface Association {
   seat: SeatScore | null;
   /** When the person arrived at that table (entered its apron). */
   arrivedAt: number | null;
+  /** Time their hip or feet have been confirmed inside that table's seating zone (ms; 0 when not). */
+  dwellMs: number;
 }
 
 export interface SeatRules {
@@ -394,6 +475,19 @@ export interface AssociateOptions {
    * like zones do; whoever sits at one is counted at no zone.
    */
   others?: ROI[];
+  /** Anchor-zone triggering and its entry/exit debounce (see zoneDwell). */
+  zone?: ZoneRules;
+}
+
+/**
+ * A person's seating zone at a table: the table's seating perimeter (apron,
+ * upper corners first) with its lower edge pushed down by 40% of the
+ * person's own box height. A guest on the near side of a table sits in front
+ * of its edge, and how far below the edge their hip appears grows with how
+ * big they are on screen (a steep camera close to them), not with the table.
+ */
+export function seatZone(apron: Pt[], personH: number): Pt[] {
+  return apron.map((p, i) => (i < 2 ? p : { x: p.x, y: p.y + 0.4 * personH }));
 }
 
 /** On-screen distance (in picture heights) from a point to a box; 0 inside. */
@@ -423,14 +517,35 @@ export function associate(
   opts: AssociateOptions = {},
 ): Association[] {
   const aspect = opts.aspect ?? 16 / 9;
-  type Cand = { table: SeatTable | null; roi: ROI };
-  const cands: Cand[] = [...tables.map((t) => ({ table: t, roi: polyBounds(t.quad) })), ...(opts.others ?? []).map((roi) => ({ table: null, roi }))];
+  const zr = opts.zone ?? ZONE_RULES;
+  // Once per frame per track: which table's seating zone their anchors are in
+  // (a held box of a person missed this frame is absent, not outside).
+  const observe = (t: Track, table: SeatTable | null) =>
+    stepZone(t.zone, t.coasting ? undefined : table && anchorsInside(t.box, seatZone(table.apron, t.box.h), zr) ? table.id : null, now, zr);
+  type Cand = { table: SeatTable | null; roi: ROI; apron: Pt[] };
+  const cands: Cand[] = [
+    ...tables.map((t) => ({ table: t, roi: polyBounds(t.quad), apron: t.apron })),
+    ...(opts.others ?? []).map((roi) => ({ table: null, roi, apron: apronOf(quadFromRoi(roi)) })),
+  ];
   return tracks.map((t) => {
     const upper: ROI = { x: t.box.x, y: t.box.y, w: t.box.w, h: t.box.h * 0.5 };
     const ux = upper.x + upper.w / 2,
       uy = upper.y + upper.h / 2;
     let best: { c: Cand; frac: number; key: number; farSide?: boolean } | null = null;
+    // Tables whose seating zone holds the person's hip or feet come first: a
+    // guest whose head is nearer the next table's edge (a table behind them on
+    // screen) still sits at the one their body is at. Between two calibrated
+    // zones, one whose own seating perimeter holds them beats one that only
+    // reaches them by the extension below its near edge (seatZone): a guest on
+    // the far side of one table has their hip just below the table behind them
+    // on screen. Tables the detector found by itself (no zone) are not
+    // calibrated and get no such priority. Nearest edge decides among the
+    // rest, or among all when no zone holds them.
+    const reached = cands.filter((c) => anchorsInside(t.box, seatZone(c.apron, t.box.h), zr));
+    const zoneOwn = reached.filter((c) => c.table && anchorsInside(t.box, c.apron, zr));
+    const anchored = new Set(zoneOwn.length ? reached.filter((c) => !c.table || zoneOwn.includes(c)) : reached);
     for (const c of cands) {
+      if (anchored.size && !anchored.has(c)) continue;
       const per = grow(c.roi, 0.35);
       const frac = clamp01(interArea(upper, per) / Math.max(1e-9, upper.w * upper.h));
       const centreIn = ux >= per.x && ux <= per.x + per.w && uy >= per.y && uy <= per.y + per.h;
@@ -458,12 +573,14 @@ export function associate(
     }
     const table = best?.c.table ?? null;
     if (!best || !table) {
+      observe(t, null);
       t.seated = false;
       t.seatedSince = null;
       t.apronTable = t.apronSince = null;
       t.quietSince = null;
-      return { trackId: t.id, tableId: null, seated: false, seat: null, arrivedAt: null };
+      return { trackId: t.id, tableId: null, seated: false, seat: null, arrivedAt: null, dwellMs: 0 };
     }
+    const inZone = observe(t, table) === table.id;
     const seat = { ...seatScore(t, table, chairs, now), apron: best.frac };
     if (t.apronTable !== table.id) {
       t.apronTable = table.id;
@@ -477,16 +594,32 @@ export function associate(
     // A box cut off by the picture's edge is a partial view: it needs to be surer.
     const minConf = rules.minConf + (atEdge(t.box) ? 0.1 : 0);
     let seated = (still || (seat.chair === 1 && !best.farSide)) && t.conf >= (t.seated ? minConf - 0.05 : minConf);
+    // Only someone whose hip or feet are confirmed inside the table's seating
+    // zone sits there (3 frames running, also for people already in view when
+    // the camera starts): an aisle walker's upper body over a table's edge
+    // never seats them. Leaving takes 3 frames outside too, so one frame of a
+    // flickering box does not stand a guest up.
+    if (!inZone) seated = false;
     // A box held through a missed frame, or seen only once or twice, keeps
     // a guest seated but never seats anyone new.
     if (!t.seated && (t.coasting || t.hits < 2 || now - t.firstSeen < MIN_TRACK_AGE_MS)) seated = false;
     // Sitting down at a table takes a moment there: someone walking past a
     // row of tables is not seated at each one in turn.
     if (!t.seated && seated && (t.quietSince === null || now - t.quietSince < SIT_DOWN_MS) && now - t.firstSeen >= SIT_DOWN_MS) seated = false;
+    // People in view from the start skip that wait, but only if they are
+    // still: a chair under someone walking past at camera start is not a seat.
+    if (!t.seated && seated && !still && now - t.firstSeen < SIT_DOWN_MS) seated = false;
     const standing = t.aspect > STANDING_ASPECT && !atEdge(t.box);
+    // At a far table (a few pixels deep on screen) only the point where the
+    // table cuts their box off is in the zone, their hip is not: the box's
+    // shape says nothing about posture (someone standing at the shelves behind
+    // it looks like a guest seated at it), so they need the proof a standing
+    // person needs. At a well-seen table the same box is a guest on the far
+    // side, facing the camera, and sits where their box ends on the table.
+    const legsHidden = !standing && !!table.far && !anchorsInside(t.box, seatZone(table.apron, t.box.h), { anchors: ["SEAT"], requireAll: true });
     // Sat down, now standing up: on their way out (or to the counter).
     if (seated && t.seated && standing && t.seatAspect !== null && t.seatAspect < STANDING_ASPECT - 0.2) seated = false;
-    if (seated && standing && !t.seated) {
+    if (seated && (standing || legsHidden) && !t.seated) {
       const quietFor = t.quietSince === null ? 0 : now - t.quietSince;
       seated = quietFor >= rules.standingHoldMs && (seat.chair === 1 || quietFor >= rules.standingNoChairMs);
     }
@@ -498,7 +631,7 @@ export function associate(
       t.satUntil = now;
       t.satBox = { ...t.box };
     }
-    return { trackId: t.id, tableId: table.id, seated, seat, arrivedAt: t.apronSince };
+    return { trackId: t.id, tableId: table.id, seated, seat, arrivedAt: t.apronSince, dwellMs: inZone ? timeInZone(t.zone, now) : 0 };
   });
 }
 

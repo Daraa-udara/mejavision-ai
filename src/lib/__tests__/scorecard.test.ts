@@ -7,12 +7,32 @@ import { DEMO_ZONE_KEYS } from "../cafeCctv";
 
 const cfg = cameraConfig(defaultConfig(15));
 
+// A 35 s scene with every kind of change (a guest leaving, waiting past the
+// SLA, leftovers), to test the scorer itself; the demo clip's key is steady.
+const FIX_END = 35.2;
+const FALL: [number, number][] = [[0, FIX_END]];
+const FIXTURE: TruthTable[] = [
+  { key: "wall", note: "seated, no food", occupied: FALL, food: [] },
+  { key: "bench-left", note: "empty", occupied: [], food: [] },
+  { key: "bench-right", note: "seated until 0:15, glass stays", occupied: [[0, 15]], food: FALL },
+  { key: "centre", note: "empty", occupied: [], food: [] },
+  { key: "lamp", note: "woman with a cup", occupied: FALL, food: FALL },
+];
+
 test("answer key covers every calibrated zone exactly once", () => {
   assert.deepEqual([...CAFE_TRUTH.map((t) => t.key)].sort(), [...DEMO_ZONE_KEYS].sort());
 });
 
-test("expected timeline: seated guest with food dines, then leftovers make it dirty", () => {
+test("demo clip key: the two parties dine from the start, the empty tables stay available", () => {
   const exp = expectedTimeline(CAFE_TRUTH, cfg);
+  for (const key of ["front-right", "mid-right"]) assert.match(summarize(exp.get(key)!), /^Available 0-3s → Dining 3-49s$/, key);
+  for (const key of ["upper-mid", "far-back"]) assert.ok(exp.get(key)!.every((s) => s.status === "AVAILABLE"), key);
+  // A perfect run on the demo clip scores 100 too.
+  assert.equal(scoreRun(CAFE_TRUTH, perfectRun(CAFE_TRUTH, CLIP_END), [], cfg).overall, 100);
+});
+
+test("expected timeline: seated guest with food dines, then leftovers make it dirty", () => {
+  const exp = expectedTimeline(FIXTURE, cfg, 0.1, FIX_END);
   const benchRight = exp.get("bench-right")!;
   const at = (t: number) => benchRight[Math.round(t / 0.1)].status;
   assert.equal(at(1), "AVAILABLE"); // still within the 3 s dwell
@@ -28,10 +48,10 @@ test("expected timeline: seated guest with food dines, then leftovers make it di
 });
 
 /** A run that sees exactly the answer key, rendered through the same state machine. */
-function perfectRun(truth: TruthTable[]): FrameRecord[] {
+function perfectRun(truth: TruthTable[], end = FIX_END): FrameRecord[] {
   const exp = expectedTimeline(truth, cfg);
   const frames: FrameRecord[] = [];
-  for (let t = 0; t <= CLIP_END; t += 0.5) {
+  for (let t = 0; t <= end; t += 0.5) {
     frames.push({
       t,
       tables: truth.map((tt, i) => ({
@@ -47,7 +67,7 @@ function perfectRun(truth: TruthTable[]): FrameRecord[] {
 }
 
 test("perfect eyesight scores 100", () => {
-  const r = scoreRun(CAFE_TRUTH, perfectRun(CAFE_TRUTH), [], cfg);
+  const r = scoreRun(FIXTURE, perfectRun(FIXTURE), [], cfg, 2, FIX_END);
   assert.equal(r.overall, 100);
   assert.equal(r.occupancy, 100);
   assert.equal(r.food, 100);
@@ -56,7 +76,7 @@ test("perfect eyesight scores 100", () => {
 });
 
 test("a false dirty and a missed guest are counted and named", () => {
-  const frames = perfectRun(CAFE_TRUTH).map((f) => ({
+  const frames = perfectRun(FIXTURE).map((f) => ({
     t: f.t,
     tables: f.tables.map((x) =>
       x.key === "centre" && f.t >= 20
@@ -66,7 +86,7 @@ test("a false dirty and a missed guest are counted and named", () => {
           : x,
     ),
   }));
-  const r = scoreRun(CAFE_TRUTH, frames, [{ t: 30, key: "wall", kind: "WALKAWAY" }], cfg);
+  const r = scoreRun(FIXTURE, frames, [{ t: 30, key: "wall", kind: "WALKAWAY" }], cfg, 2, FIX_END);
   assert.equal(r.falseDirty, 1);
   assert.equal(r.falseWalkaways, 1);
   const centre = r.tables.find((t) => t.key === "centre")!;
@@ -78,10 +98,10 @@ test("a false dirty and a missed guest are counted and named", () => {
 });
 
 test("tolerance: being 1.5 s late on a change is not a mistake", () => {
-  const exp = expectedTimeline(CAFE_TRUTH, cfg);
-  const frames = perfectRun(CAFE_TRUTH).map((f) => ({
+  const exp = expectedTimeline(FIXTURE, cfg, 0.1, FIX_END);
+  const frames = perfectRun(FIXTURE).map((f) => ({
     t: f.t,
     tables: f.tables.map((x) => ({ ...x, status: exp.get(x.key)![Math.max(0, Math.round((f.t - 1.5) / 0.1))].status })),
   }));
-  assert.equal(scoreRun(CAFE_TRUTH, frames, [], cfg).overall, 100);
+  assert.equal(scoreRun(FIXTURE, frames, [], cfg, 2, FIX_END).overall, 100);
 });

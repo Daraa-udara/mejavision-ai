@@ -1,39 +1,35 @@
-// Demo CCTV source: a real 35-second café CCTV clip (848x480, H.264, audio
-// removed) played in a loop by the same <video> element the webcam uses.
-// Every detection on it comes from COCO-SSD running on the real pixels:
-// there are no ground-truth or simulated boxes.
+// Demo CCTV source: a real 49-second fixed-angle restaurant CCTV clip
+// (640x360, H.264, audio removed) played in a loop by the same <video>
+// element the webcam uses. Every detection on it comes from the detector
+// running on the real pixels: there are no ground-truth or simulated boxes.
 
 import type { ROI } from "./types";
+import { polyBounds, type Quad } from "./cv/geometry";
 
-export const DEMO_SRC = "/demo/cafe-interior-cctv.mp4";
-export const DEMO_W = 848;
-export const DEMO_H = 480;
+export const DEMO_SRC = "/demo/restaurant-cctv.mp4";
+export const DEMO_W = 640;
+export const DEMO_H = 360;
 
-// Table outlines for this fixed camera, drawn once by hand (pixels of the
-// 848x480 video), the way a café calibrates a mounted CCTV camera. They only
-// say WHERE the tables are; whether a table is free, waiting, dining or dirty
-// still comes from live detection. COCO-SSD rarely recognises the tables
-// themselves from this steep fisheye angle, so auto-scan alone finds few.
-const CALIBRATED: { key: string; px: [number, number, number, number] }[] = [
-  { key: "window", px: [160, 76, 210, 104] }, // window table behind the card terminal
-  { key: "back", px: [215, 110, 280, 165] }, // back table
-  { key: "wall", px: [25, 160, 80, 200] }, // left wall table
-  { key: "bench-left", px: [235, 165, 335, 215] }, // bench table, left half
-  { key: "bar-two-top", px: [605, 178, 685, 226] }, // two-top by the bar
-  { key: "bench-right", px: [335, 190, 440, 252] }, // bench table, right half
-  { key: "centre", px: [535, 200, 628, 252] }, // centre table
-  { key: "lamp", px: [440, 228, 522, 268] }, // small table under the lamp
-  { key: "front-left", px: [10, 340, 85, 415] }, // front-left round table
-  { key: "front-right", px: [688, 400, 776, 480] }, // front-right round table
+/**
+ * The 4 wooden tables on the wood-floor dining strip, calibrated by hand once
+ * (as a restaurant would for a fixed camera) on frames at 0, 10, 25 and 40 s.
+ * Each is the table TOP's 4 corners in source pixels, upper corners first and
+ * clockwise. The tiled mall aisle, the display chiller, the timestamp, the
+ * logo and the "HDIPCAM" label are outside every zone. They only say WHERE
+ * the tables are; each table's status still comes from live detection.
+ */
+const CALIBRATED: { key: string; px: [number, number][] }[] = [
+  { key: "front-right", px: [[477, 254], [579, 215], [639, 256], [540, 326]] }, // foreground table, bottom right
+  { key: "mid-right", px: [[354, 154], [421, 140], [518, 166], [400, 195]] }, // middle table against the wall
+  { key: "upper-mid", px: [[277, 91], [367, 84], [395, 98], [288, 116]] }, // 4-seat table behind it
+  { key: "far-back", px: [[260, 46], [333, 41], [337, 51], [262, 54]] }, // far table by the rear shop shelves
 ];
-const CALIBRATED_PX = CALIBRATED.map((c) => c.px);
 
 /** Stable name of each calibrated zone (the accuracy scorecard's answer key uses these). */
 export const DEMO_ZONE_KEYS: string[] = CALIBRATED.map((c) => c.key);
 
-export const DEMO_ZONES: ROI[] = CALIBRATED_PX.map(([x1, y1, x2, y2]) => ({
-  x: x1 / DEMO_W,
-  y: y1 / DEMO_H,
-  w: (x2 - x1) / DEMO_W,
-  h: (y2 - y1) / DEMO_H,
-}));
+/** Table tops as normalised 4-corner zones (Meja 1…4, in this order). */
+export const DEMO_QUADS: Quad[] = CALIBRATED.map((c) => c.px.map(([x, y]) => ({ x: x / DEMO_W, y: y / DEMO_H })) as Quad);
+
+/** Their bounding boxes. */
+export const DEMO_ZONES: ROI[] = DEMO_QUADS.map(polyBounds);

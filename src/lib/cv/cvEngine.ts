@@ -22,7 +22,7 @@ import type { CvPhase } from "./cvStateMachine";
 import { liveGate } from "./readiness";
 import { STARTUP_SCAN_MS, cleaningCheckNeeded, isLowResTable, liveStartupCrops, startupCropsPerFrame, startupOrder, waitingTrigger } from "./verifyPolicy";
 import { AiVerifyLedger, type VerifyReason, type VerifyRequest, type VerifyResult } from "./aiVerifyLedger";
-import { ChairMemory, PersonTracker, associate, leavingTables, type Association, type SeatTable, type Track } from "./cvTracker";
+import { ChairMemory, PersonTracker, TRACKER_CONFIG, associate, leavingTables, type Association, type SeatTable, type Track } from "./cvTracker";
 import { itemsOn, tableEvidence } from "./evidence";
 import { apronOf, boxInPoly, iou, mapPoint, nms, polyBounds, quadGrid, squareCrop, squareToQuad, type Pt, type Quad } from "./geometry";
 import { analyzePlate, isPlatePositive, sameCircle, type PlateResult } from "../plateAnalyzer";
@@ -152,6 +152,8 @@ export class CvEngine {
   surfaces = new Map<string, SurfaceView>();
   /** Last pass's person → table decisions (diagnostics, scorecard). */
   lastAssoc: Association[] = [];
+  /** Size in pixels of the last analysed frame (far tables are judged in the camera's own pixels). */
+  private framePx = { w: 0, h: 0 };
   readonly tracker = new PersonTracker();
   readonly chairs = new ChairMemory();
 
@@ -512,6 +514,7 @@ export class CvEngine {
     this.checkPlates(frame, tables, now);
     const r = await client.infer(await createImageBitmap(frame), crops, 1, this.deps.getSettings().surface && tables.length > 0);
     this.tracker.frameAspect = frame.width / frame.height;
+    this.framePx = { w: frame.width, h: frame.height };
     if (sceneEveryMs !== null && now - this.lastSceneAt >= sceneEveryMs) {
       await this.classifyNext(frame, tables, now);
       this.sceneMs = sceneEveryMs;
@@ -604,6 +607,7 @@ export class CvEngine {
       }
       if (!this.running || epoch !== this.epoch) break;
       this.tracker.frameAspect = v.videoWidth / v.videoHeight;
+      this.framePx = { w: v.videoWidth, h: v.videoHeight };
       this.process(r.dets, r.patches, tables, t0);
       this.govern(r.stage1Ms, r.stage2Ms, r.crops, t0);
       const wait = this.diag.intervalMs - (performance.now() - t0);
@@ -716,15 +720,22 @@ export class CvEngine {
   private process(raw: WorkerDet[], patches: Map<string, Float32Array>, tables: EngineTable[], now: number) {
     const st = this.deps.getSettings();
     const dets = raw.filter((d) => d.score >= (isSmall(d.label) ? st.small : st.large));
-    const persons = dets.filter((d) => d.label === "person");
+    // People down to the tracker's low score: the unsure ones only keep seated
+    // guests' tracks alive (ByteTrack's second stage); new people still need st.large.
+    const persons = raw.filter((d) => d.label === "person" && d.score >= Math.min(st.large, TRACKER_CONFIG.lowScore));
     const liveChairs = dets.filter((d) => groupOf(d.label) === "chair");
     const personal = dets.filter((d) => groupOf(d.label) === "personal");
     this.seenTables = this.seenTables.filter((x) => now - x.t < 10_000 && x.t <= now);
     for (const d of dets) if (d.label === "dining table") this.seenTables.push({ box: { x: d.x, y: d.y, w: d.w, h: d.h }, score: d.score, t: now });
 
-    const tracks = this.tracker.update(persons, now);
+    const tracks = this.tracker.update(persons, now, st.large);
     this.chairs.update(liveChairs, now);
-    const seatTables: SeatTable[] = tables.map((t) => ({ id: t.id, quad: t.quad, apron: this.geo.get(t.id)?.apron ?? apronOf(t.quad) }));
+    const seatTables: SeatTable[] = tables.map((t) => ({
+      id: t.id,
+      quad: t.quad,
+      apron: this.geo.get(t.id)?.apron ?? apronOf(t.quad),
+      far: isLowResTable(polyBounds(t.quad), this.framePx.w, this.framePx.h),
+    }));
     // Tables the detector sees that are not zones (seen in the last 3 s):
     // people sitting at those are not counted at a zone next to them.
     const zoneRois = tables.map((t) => polyBounds(t.quad));

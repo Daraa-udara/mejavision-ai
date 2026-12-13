@@ -115,8 +115,10 @@ export function scoreRun(
   events: EventRecord[],
   cfg: SMConfig,
   toleranceS = 2,
+  /** End of the clip the answer key describes (seconds). */
+  end = CLIP_END,
 ): ScoreReport {
-  const expected = expectedTimeline(truth, cfg);
+  const expected = expectedTimeline(truth, cfg, 0.1, end);
   const at = (key: string, t: number) => {
     const s = expected.get(key)!;
     return s[Math.max(0, Math.min(s.length - 1, Math.round(t / 0.1)))].status;

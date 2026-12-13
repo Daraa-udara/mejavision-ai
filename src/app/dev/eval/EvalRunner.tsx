@@ -6,7 +6,7 @@
 // analysed (match the live loop's inf/s).
 
 import { useEffect, useRef, useState } from "react";
-import { DEMO_SRC, DEMO_ZONES, DEMO_ZONE_KEYS } from "@/lib/cafeCctv";
+import { DEMO_QUADS, DEMO_SRC, DEMO_ZONES, DEMO_ZONE_KEYS } from "@/lib/cafeCctv";
 import { cameraConfig, createTable, defaultConfig, stepTable } from "@/lib/stateMachine";
 import { VisionPipeline, loadModel } from "@/lib/visionEngine";
 import { loadTableClassifier, type TableClassifier } from "@/lib/tableClassifier";
@@ -17,7 +17,6 @@ import type { CvObservation, FloorEventKind, TableState, TableStatus } from "@/l
 import { CvEngine, type VerifyReason, type VerifyResult } from "@/lib/cv/cvEngine";
 import { verifyTableEval } from "@/lib/cv/verifyClient";
 import { CV_CONFIG, createCvState, stepCv, waitingMs, type CvTableState } from "@/lib/cv/cvStateMachine";
-import { quadFromRoi } from "@/lib/cv/geometry";
 import { DEFAULT_LIVE_OPTIONS } from "@/lib/visionClasses";
 
 declare global {
@@ -242,7 +241,7 @@ async function runCvEval(
   }[] = [];
   let clipT = 0;
   (window as Window & { __evalAi?: unknown }).__evalAi = aiLog;
-  const zones = DEMO_ZONES.map((roi, i) => ({ id: `T${i + 1}`, name: `Meja ${i + 1}`, quad: quadFromRoi(roi), key: DEMO_ZONE_KEYS[i] }));
+  const zones = DEMO_QUADS.map((quad, i) => ({ id: `T${i + 1}`, name: `Meja ${i + 1}`, quad, key: DEMO_ZONE_KEYS[i] }));
   const cv = new Map<string, CvTableState>(zones.map((z) => [z.id, createCvState(0)]));
   let obs: Record<string, CvObservation> = {};
   const engine = new CvEngine({
@@ -319,6 +318,12 @@ async function runCvEval(
               table: a.tableId,
               seated: a.seated,
               seat: a.seat ? [a.seat.score, a.seat.apron, a.seat.still, a.seat.chair, a.seat.framing].map(r3) : null,
+              // Zone debounce (confirmed, pending, run), track bookkeeping.
+              zone: [k.zone.zone, k.zone.pending, k.zone.run],
+              dwell: a.dwellMs,
+              coast: k.coasting,
+              hits: k.hits,
+              conf: r3(k.conf),
             };
           }),
           raw: raw.filter((d) => d.label !== "person").map((d) => [d.label, r3(d.score), r3(d.x), r3(d.y), r3(d.w), r3(d.h), d.stage]),
