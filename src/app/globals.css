@@ -12,6 +12,20 @@
   --color-charcoal: #18181B;
   --color-terracotta: #EA580C;
 
+  /* Brand orange & warm charcoal-tinted neutrals */
+  --color-brand: #EA580C;
+  --color-brand-deep: #C2410C;
+  --color-brand-soft: #FFF4EC;
+  --color-ink-strong: #262321;
+  --color-ink-body: #4E4844;
+  --color-ink-muted: #6E6761;
+  --color-ink-subtle: #8C847D;
+  --color-surface-tint: #EFECE7;
+  --color-line: #DFDAD2;
+  --color-dark-surface: #181716;
+  --color-dark-card: #242220;
+  --color-dark-line: #3A3633;
+
   --color-st-available: #10B981;
   --color-st-waiting: #F59E0B;
   --color-st-urgent: #DC2626;
@@ -66,28 +80,28 @@ h3,
 
 /* ---------- Minimalist Architectural Panels ---------- */
 @utility panel {
-  @apply relative rounded-2xl border border-black/[0.07] bg-white shadow-[0_4px_20px_rgba(24,24,27,0.05)];
+  @apply relative rounded-2xl border border-[#DFDAD2] bg-white;
 }
 
 @utility panel-subtle {
-  @apply relative rounded-xl border border-black/[0.06] bg-[#F6F6F4]/90;
+  @apply relative rounded-xl border border-[#DFDAD2]/80 bg-[#EFECE7]/60;
 }
 
 @utility panel-title {
-  @apply text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-500;
+  @apply text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6E6761];
 }
 
 /* ---------- UI Controls (Strict Matte Charcoal #18181B Separation) ---------- */
 @utility btn {
-  @apply relative inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-[transform,background-color,border-color,box-shadow,color] duration-200 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#18181B]/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[#F6F6F4];
+  @apply relative inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-[transform,background-color,border-color,color] duration-200 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#18181B]/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[#F6F6F4];
 }
 
 @utility btn-primary {
-  @apply btn bg-[#18181B] text-white font-semibold shadow-[0_2px_12px_rgba(24,24,27,0.18)] hover:bg-zinc-800;
+  @apply btn bg-[#18181B] text-white font-semibold hover:bg-[#262321];
 }
 
 @utility btn-ghost {
-  @apply btn border border-black/[0.11] bg-white/90 text-zinc-800 hover:border-black/[0.24] hover:bg-white hover:text-zinc-950;
+  @apply btn border border-[#DFDAD2] bg-white text-[#262321] hover:border-[#6E6761] hover:text-[#18181B];
 }
 
 @utility btn-danger {

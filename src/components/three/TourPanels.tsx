@@ -22,7 +22,7 @@ const LEGEND: DisplayStatus[] = ["AVAILABLE", "WAITING", "URGENT", "DINING", "DI
 /** What each colour on the floor means. */
 export function StatusLegend() {
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-full border border-black/8 bg-white/95 px-3 py-1.5 text-[10.5px] font-medium text-zinc-700 shadow-sm">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-full border border-[#DFDAD2] bg-white px-3 py-1.5 text-[11px] font-medium text-[#262321]">
       {LEGEND.map((s) => {
         const m = getStatusMeta(s);
         return (
@@ -51,7 +51,7 @@ export function RushControl({ compact = false }: { compact?: boolean }) {
   if (source !== "sim" || !owner) {
     if (compact) return null;
     return (
-      <div className="rounded-full border border-black/8 bg-white/95 px-3 py-1.5 text-[11px] font-medium text-zinc-500 shadow-sm">
+      <div className="rounded-full border border-[#DFDAD2] bg-white px-3 py-1.5 text-[11px] font-medium text-[#6E6761]">
         Live rush runs on your open dashboard
       </div>
     );
@@ -60,21 +60,18 @@ export function RushControl({ compact = false }: { compact?: boolean }) {
     <div className="pointer-events-auto flex items-center gap-1.5">
       <button
         onClick={() => floorEngine.setSimRunning(!running)}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold shadow-sm transition-all active:scale-[0.97] ${
+        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition-colors active:scale-[0.97] ${
           running
-            ? "border-[#EA580C]/40 bg-[#FFF4EE] text-[#C2410C]"
-            : "border-black/10 bg-[#18181B] text-white hover:bg-zinc-800"
+            ? "border-[#EA580C] bg-[#FFF4EC] text-[#C2410C]"
+            : "border-[#18181B] bg-[#18181B] text-white hover:bg-[#EA580C] hover:border-[#EA580C]"
         }`}
         title={running ? "Pause the simulated rush" : "Guests arrive, wait, eat and leave, live"}
       >
         {running ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
         {running ? (
           <>
-            <span className="relative flex h-1.5 w-1.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#EA580C] opacity-60" />
-              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-[#EA580C]" />
-            </span>
-            Live rush · {queue} queued
+            <span className="h-1.5 w-1.5 rounded-full bg-[#EA580C]" />
+            Live rush, {queue} queued
           </>
         ) : compact ? (
           "Live rush"
@@ -86,7 +83,7 @@ export function RushControl({ compact = false }: { compact?: boolean }) {
         onClick={() => floorEngine.resetSim()}
         aria-label="Reset the café"
         title="Reset the café to the start of the story"
-        className="grid h-7 w-7 place-items-center rounded-full border border-black/10 bg-white/95 text-zinc-700 shadow-sm transition-all hover:bg-white active:scale-95"
+        className="grid h-7 w-7 place-items-center rounded-full border border-[#DFDAD2] bg-white text-[#262321] transition-colors hover:border-[#6E6761] active:scale-95"
       >
         <RotateCcw className="h-3 w-3" />
       </button>
@@ -101,8 +98,8 @@ export function TourEventFeed({ onPick }: { onPick: (tableId: string) => void })
   const recent = events.slice(0, 4);
   if (!recent.length) return null;
   return (
-    <div className="pointer-events-auto w-[300px] rounded-2xl border border-black/8 bg-white/95 p-2.5 text-[11px] shadow-sm">
-      <div className="mb-1 px-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500">Latest on the floor</div>
+    <div className="pointer-events-auto w-[300px] rounded-2xl border border-[#DFDAD2] bg-white p-2.5 text-[11px]">
+      <div className="mb-1 px-1 text-[11px] font-semibold text-[#6E6761]">Latest on the floor</div>
       <AnimatePresence initial={false}>
         {recent.map((e) => {
           const ago = Math.max(0, Math.round((clock - e.t) / 1000));
@@ -115,11 +112,11 @@ export function TourEventFeed({ onPick }: { onPick: (tableId: string) => void })
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0 }}
               onClick={() => onPick(e.tableId)}
-              className="flex w-full items-baseline gap-2 rounded-lg px-1 py-0.5 text-left hover:bg-black/[0.04]"
+              className="flex w-full items-baseline gap-2 rounded-lg px-1 py-0.5 text-left hover:bg-[#EFECE7]"
             >
-              <span className={`shrink-0 font-semibold ${bad ? "text-red-700" : "text-zinc-900"}`}>{e.tableName}</span>
-              <span className="min-w-0 flex-1 truncate text-zinc-600">{EVENT_TEXT[e.kind](e)}</span>
-              <span className="shrink-0 font-mono text-[10px] text-zinc-400">{ago < 60 ? `${ago}s` : `${Math.floor(ago / 60)}m`}</span>
+              <span className={`shrink-0 font-semibold ${bad ? "text-red-700" : "text-[#18181B]"}`}>{e.tableName}</span>
+              <span className="min-w-0 flex-1 truncate text-[#4E4844]">{EVENT_TEXT[e.kind](e)}</span>
+              <span className="shrink-0 text-[10px] tabular-nums text-[#6E6761]">{ago < 60 ? `${ago}s` : `${Math.floor(ago / 60)}m`}</span>
             </motion.button>
           );
         })}
@@ -163,59 +160,59 @@ export function TableInspector({ tableId, onClose, dashboardHref }: { tableId: s
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 8, scale: 0.97 }}
       transition={{ type: "spring", stiffness: 380, damping: 30 }}
-      className="pointer-events-auto max-h-[70vh] w-full overflow-y-auto rounded-2xl border border-black/10 bg-white p-4 shadow-xl"
+      className="pointer-events-auto max-h-[70vh] w-full overflow-y-auto rounded-2xl border border-[#DFDAD2] bg-white p-4"
       role="dialog"
       aria-label={`${table.name} details`}
     >
       <div className="flex items-start justify-between gap-2">
         <div>
-          <div className="font-display text-lg font-bold text-zinc-900">{table.name}</div>
+          <div className="font-display text-lg font-bold text-[#18181B]">{table.name}</div>
           <span
             className="mt-0.5 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold"
             style={{ backgroundColor: `${meta.hex}1f`, color: meta.hex }}
           >
             {display === "URGENT" ? <AlertTriangle className="h-3 w-3" /> : <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: meta.hex }} />}
             {meta.label}
-            {display !== "AVAILABLE" && <span className="font-mono">· {timer}</span>}
+            {display !== "AVAILABLE" && <span className="tabular-nums">, {timer}</span>}
           </span>
         </div>
-        <button onClick={onClose} aria-label="Close table details" className="grid h-7 w-7 place-items-center rounded-full text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-900">
+        <button onClick={onClose} aria-label="Close table details" className="grid h-7 w-7 place-items-center rounded-full text-[#6E6761] hover:bg-[#EFECE7] hover:text-[#18181B]">
           <X className="h-4 w-4" />
         </button>
       </div>
 
       <div className="mt-3 grid grid-cols-3 gap-2 text-[11px]">
-        <div className="rounded-xl border border-black/6 bg-zinc-50 p-2">
-          <div className="flex items-center gap-1 text-zinc-500"><Users className="h-3 w-3" />Guests</div>
-          <div className="font-mono text-sm font-bold text-zinc-900">{guests}</div>
+        <div className="rounded-xl border border-[#DFDAD2] bg-[#F6F6F4] p-2">
+          <div className="flex items-center gap-1 text-[#6E6761]"><Users className="h-3 w-3" />Guests</div>
+          <div className="text-sm font-bold tabular-nums text-[#18181B]">{guests}</div>
         </div>
-        <div className="rounded-xl border border-black/6 bg-zinc-50 p-2">
-          <div className="flex items-center gap-1 text-zinc-500"><Receipt className="h-3 w-3" />Bill</div>
-          <div className="truncate font-mono text-sm font-bold text-zinc-900">{table.posBillIdr ? formatIdrShort(table.posBillIdr) : "–"}</div>
+        <div className="rounded-xl border border-[#DFDAD2] bg-[#F6F6F4] p-2">
+          <div className="flex items-center gap-1 text-[#6E6761]"><Receipt className="h-3 w-3" />Bill</div>
+          <div className="truncate text-sm font-bold tabular-nums text-[#18181B]">{table.posBillIdr ? formatIdrShort(table.posBillIdr) : "–"}</div>
         </div>
-        <div className="rounded-xl border border-black/6 bg-zinc-50 p-2">
-          <div className="text-zinc-500">Dwell</div>
-          <div className="font-mono text-sm font-bold text-zinc-900">{table.status === "DINING" ? `${dwell}m` : "–"}</div>
+        <div className="rounded-xl border border-[#DFDAD2] bg-[#F6F6F4] p-2">
+          <div className="text-[#6E6761]">Dwell</div>
+          <div className="text-sm font-bold tabular-nums text-[#18181B]">{table.status === "DINING" ? `${dwell}m` : "–"}</div>
         </div>
       </div>
 
-      <div className="mt-2 flex items-center gap-1.5 text-[11px] text-zinc-600">
-        <UtensilsCrossed className="h-3 w-3 shrink-0 text-zinc-400" />
+      <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[#4E4844]">
+        <UtensilsCrossed className="h-3 w-3 shrink-0 text-[#6E6761]" />
         {ware.length ? `Camera sees: ${ware.join(", ")}` : "Camera sees no tableware"}
       </div>
       {table.posItems.length > 0 && (
-        <div className="mt-1 truncate text-[11px] text-zinc-500">
+        <div className="mt-1 truncate text-[11px] text-[#6E6761]">
           POS: {table.posItems.map((i) => `${i.qty}× ${i.name}`).join(", ")}
         </div>
       )}
 
-      <div className="mt-3 flex gap-2 rounded-xl border border-[#EA580C]/20 bg-[#FFF8F3] p-2.5 text-[11.5px] leading-relaxed text-zinc-800">
+      <div className="mt-3 flex gap-2 rounded-xl border border-[#EA580C]/25 bg-[#FFF4EC] p-2.5 text-[11.5px] leading-relaxed text-[#262321]">
         <Bot className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#EA580C]" />
         <span>{next[display]}</span>
       </div>
 
-      <Link href={dashboardHref} className="mt-3 block text-center text-[11px] font-semibold text-zinc-600 hover:text-zinc-900">
-        See it on the live dashboard →
+      <Link href={dashboardHref} className="mt-3 block text-center text-[11px] font-semibold text-[#C2410C] hover:underline">
+        See it on the live dashboard
       </Link>
     </motion.div>
   );

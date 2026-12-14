@@ -8,12 +8,10 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
-  ArrowRight,
   BarChart3,
   ChevronDown,
   LayoutDashboard,
   Lock,
-  LogIn,
   LogOut,
   Settings2,
   Smartphone,
@@ -43,15 +41,15 @@ function BrandMark({ href, compact = false }: { href: string; compact?: boolean 
     <Link
       href={href}
       aria-label="MejaVision AI home"
-      className="group flex shrink-0 items-center gap-2 font-display text-sm font-bold tracking-tight text-zinc-900"
+      className="group flex shrink-0 items-center gap-2 font-display text-sm font-bold tracking-tight text-[#18181B]"
     >
-      <span className="relative grid h-7 w-7 place-items-center rounded-lg bg-[#18181B] text-white shadow-sm transition-transform duration-200 group-hover:scale-105">
+      <span className="relative grid h-7 w-7 place-items-center rounded-lg bg-[#18181B] text-white transition-transform duration-200 group-hover:scale-105">
         <Activity className="h-3.5 w-3.5 text-white" />
         <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#EA580C] ring-2 ring-white" />
       </span>
       <span className={compact ? "hidden sm:inline" : ""}>
         Meja<span className="text-[#EA580C]">Vision</span>{" "}
-        <span className="font-medium text-zinc-500">AI</span>
+        <span className="font-medium text-[#6E6761]">AI</span>
       </span>
     </Link>
   );
@@ -84,7 +82,7 @@ function UserMenu() {
     <div ref={ref} className="relative">
       <button
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-2 rounded-xl border border-black/[0.09] bg-white px-2 py-1 text-left transition-colors hover:border-black/20 hover:bg-zinc-50"
+        className="flex items-center gap-2 rounded-xl border border-[#DFDAD2] bg-white px-2 py-1 text-left transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60"
         aria-expanded={open}
         aria-haspopup="menu"
       >
@@ -93,17 +91,17 @@ function UserMenu() {
             src={user.picture}
             alt={user.name}
             referrerPolicy="no-referrer"
-            className="h-6 w-6 rounded-full object-cover ring-1 ring-black/10"
+            className="h-6 w-6 rounded-full object-cover ring-1 ring-[#DFDAD2]"
           />
         ) : (
           <span className="grid h-6 w-6 place-items-center rounded-full bg-[#18181B] text-[10px] font-bold text-white">
             {initials || "OP"}
           </span>
         )}
-        <span className="hidden max-w-[120px] truncate text-xs font-semibold text-zinc-800 sm:inline">
+        <span className="hidden max-w-[120px] truncate text-xs font-semibold text-[#262321] sm:inline">
           {user.name}
         </span>
-        <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
+        <ChevronDown className="h-3.5 w-3.5 text-[#6E6761]" />
       </button>
 
       <AnimatePresence>
@@ -114,13 +112,13 @@ function UserMenu() {
             exit={{ opacity: 0, y: 4, scale: 0.97 }}
             transition={{ duration: 0.14 }}
             role="menu"
-            className="absolute right-0 mt-2 w-60 rounded-2xl border border-black/10 bg-white p-2 shadow-xl"
+            className="absolute right-0 mt-2 w-60 rounded-2xl border border-[#DFDAD2] bg-white p-2 shadow-[0_6px_20px_rgba(24,23,22,0.08)]"
           >
-            <div className="border-b border-black/[0.06] px-2.5 py-2">
-              <div className="truncate text-xs font-bold text-zinc-900">{user.name}</div>
-              <div className="truncate text-[11px] text-zinc-500">{user.email}</div>
-              <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            <div className="border-b border-[#EFECE7] px-2.5 py-2">
+              <div className="truncate text-xs font-bold text-[#18181B]">{user.name}</div>
+              <div className="truncate text-[11px] text-[#6E6761]">{user.email}</div>
+              <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-[#EFECE7] px-2 py-0.5 text-[10px] font-semibold text-[#262321]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
                 Google Account Verified
               </span>
             </div>
@@ -129,10 +127,10 @@ function UserMenu() {
               <Link
                 href="/"
                 onClick={() => setOpen(false)}
-                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[#262321] transition-colors hover:bg-[#EFECE7] hover:text-[#18181B]"
               >
-                <ArrowLeft className="h-3.5 w-3.5 text-zinc-500" />
-                Public Landing &amp; 3D Tour
+                <ArrowLeft className="h-3.5 w-3.5 text-[#6E6761]" />
+                Public Landing and 3D Tour
               </Link>
               <button
                 onClick={() => {
@@ -156,7 +154,7 @@ function PublicLandingHeader({ isLogin }: { isLogin: boolean }) {
   const { authenticated, user, loading } = useAuth();
 
   return (
-    <header className="sticky top-0 z-40 h-14 border-b border-black/[0.06] bg-white/92 backdrop-blur-md">
+    <header className="sticky top-0 z-40 h-14 border-b border-[#DFDAD2] bg-white/92 backdrop-blur-md">
       <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
         <BrandMark href="/" />
 
@@ -167,7 +165,7 @@ function PublicLandingHeader({ isLogin }: { isLogin: boolean }) {
                 <a
                   key={item.href}
                   href={item.href}
-                  className="rounded-lg px-3 py-1.5 text-xs font-semibold text-zinc-600 transition-colors hover:bg-black/[0.04] hover:text-zinc-950"
+                  className="rounded-lg px-3 py-1.5 text-xs font-semibold text-[#4E4844] transition-colors hover:bg-[#EFECE7] hover:text-[#18181B]"
                 >
                   {item.label}
                 </a>
@@ -176,16 +174,14 @@ function PublicLandingHeader({ isLogin }: { isLogin: boolean }) {
 
             <div className="flex items-center gap-2">
               {loading ? (
-                <div className="h-9 w-28 animate-pulse rounded-xl bg-black/[0.05]" />
+                <div className="h-9 w-28 animate-pulse rounded-xl bg-[#EFECE7]" />
               ) : authenticated && user ? (
                 <>
                   <Link
                     href="/dashboard"
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181B] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-all hover:bg-zinc-800 active:scale-[0.98]"
+                    className="inline-flex items-center rounded-xl bg-[#18181B] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C]"
                   >
-                    <LayoutDashboard className="h-3.5 w-3.5" />
-                    <span>Open Dashboard</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
+                    Open Dashboard
                   </Link>
                   <UserMenu />
                 </>
@@ -193,18 +189,16 @@ function PublicLandingHeader({ isLogin }: { isLogin: boolean }) {
                 <>
                   <Link
                     href="/login"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-black/[0.11] bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:border-black/25 hover:bg-zinc-50"
+                    className="inline-flex items-center rounded-xl border border-[#DFDAD2] bg-white px-3.5 py-2 text-xs font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60"
                   >
-                    <LogIn className="h-3.5 w-3.5 text-zinc-500" />
-                    <span>Sign In</span>
+                    Sign In
                   </Link>
                   <Link
                     href="/login?callbackUrl=/dashboard"
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181B] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-all hover:bg-zinc-800 active:scale-[0.98]"
+                    className="inline-flex items-center rounded-xl bg-[#18181B] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C]"
                   >
                     <span className="hidden sm:inline">Access Dashboard</span>
                     <span className="sm:hidden">Dashboard</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                 </>
               )}
@@ -213,7 +207,7 @@ function PublicLandingHeader({ isLogin }: { isLogin: boolean }) {
         ) : (
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-black/[0.1] bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 transition-colors hover:border-black/25 hover:text-zinc-950"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#DFDAD2] bg-white px-3.5 py-2 text-xs font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:text-[#18181B]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Back to 3D Tour
@@ -354,7 +348,7 @@ function ShellRouter({ children }: { children: React.ReactNode }) {
 
   if (isLanding || isLogin) {
     return (
-      <div className="min-h-screen bg-[#F6F6F4] text-zinc-900">
+      <div className="min-h-screen bg-[#F6F6F4] text-[#18181B]">
         {isLanding && <LandingSplashScreen />}
         <PublicLandingHeader isLogin={isLogin} />
         <main className="relative z-10">{children}</main>

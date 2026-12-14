@@ -6,14 +6,10 @@ import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowRight,
   BarChart3,
-  Bot,
   Camera,
   CheckCircle2,
   Coins,
-  Compass,
   Footprints,
   Home,
   Layers,
@@ -22,7 +18,6 @@ import {
   Play,
   RotateCcw,
   ShieldCheck,
-  Sparkles,
   Tag,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
@@ -42,8 +37,8 @@ const RestaurantDiorama = dynamic(() => import("./RestaurantDiorama"), {
   ssr: false,
   loading: () => (
     <div className="grid h-full w-full place-items-center bg-[#F6F6F4]">
-      <div className="flex items-center gap-2.5 rounded-full border border-black/8 bg-white/85 px-4 py-2 text-xs font-medium text-zinc-700 shadow-sm backdrop-blur-md">
-        <span className="h-2 w-2 animate-ping rounded-full bg-[#EA580C]" />
+      <div className="flex items-center gap-2.5 rounded-full border border-[#DFDAD2] bg-white px-4 py-2 text-xs font-medium text-[#4E4844]">
+        <span className="h-2 w-2 rounded-full bg-[#EA580C]" />
         Initializing 3D architectural diorama…
       </div>
     </div>
@@ -64,54 +59,54 @@ const STATIONS: StationDef[] = [
   {
     id: 0,
     short: "Overview",
-    badge: "01 · Agentic Floor & Cashflow Copilot",
+    badge: "Agentic Floor and Cashflow Copilot",
     headline: "Edge CV meets Human-in-the-Loop AI.",
-    body: "Existing CCTV feeds run 100% locally in-browser while an autonomous AI copilot spots bottlenecks, calculates live opportunity cost, and pauses for your one-tap approval.",
+    body: "Existing CCTV runs in the browser while the copilot flags bottlenecks, prices overtime tables in Rupiah, and pauses for one-tap approval.",
     icon: Home,
     defaultRoofOpen: false,
   },
   {
     id: 1,
     short: "Edge CV",
-    badge: "02 · Privacy-by-Design Edge Vision",
+    badge: "Privacy-by-Design Edge Vision",
     headline: "Every table tracked. Zero pixels uploaded.",
-    body: "The roof lifts onto Meja 1–8: 2×2 HD auto-scan, 6–8× optical ROI-Zoom for tableware, and a dwell-time filter track states without face recognition.",
+    body: "The roof lifts onto Meja 1–8: 2×2 tile scans, 6–8× table ROI-Zoom for tableware, and a dwell filter track states without face recognition.",
     icon: Camera,
     defaultRoofOpen: true,
   },
   {
     id: 2,
     short: "Cashflow",
-    badge: "03 · AI Cashflow Supervisor",
+    badge: "AI Cashflow Supervisor",
     headline: "Spot overtime low-yield tables in real time.",
-    body: "MejaVision cross-checks live CV dwell time against POS spend and your minimum-order rule during rush queues to quantify exact opportunity cost in Rupiah.",
+    body: "Cross-checks live CV dwell time against POS spend and your minimum-order policy during rush queues to compute exact opportunity cost.",
     icon: Coins,
     defaultRoofOpen: true,
   },
   {
     id: 3,
     short: "Dispatch",
-    badge: "04 · Tool-Driven Floor Execution",
-    headline: "Kitchen priority & runner paths orchestrated live.",
-    body: "Low-stakes kitchen bumps execute automatically while dirty resets, upsell pairings, and zone reassignments dispatch runners along terracotta floor paths.",
+    badge: "Tool-Driven Floor Execution",
+    headline: "Kitchen priority and runner paths live.",
+    body: "Urgent kitchen bumps run automatically while dirty resets, upsell pairings, and zone shifts dispatch runners across the floor.",
     icon: Footprints,
     defaultRoofOpen: true,
   },
   {
     id: 4,
     short: "HITL Gate",
-    badge: "05 · Human-in-the-Loop Approval Gate",
-    headline: "AI plans the fix. You hold the final tap.",
-    body: "High-stakes financial or guest-facing actions pause at the manager mezzanine with full CV + POS evidence. Approve below to dispatch a 3D runner to Meja 2 live.",
+    badge: "Human-in-the-Loop Approval Gate",
+    headline: "AI plans the fix. You hold the tap.",
+    body: "Financial and guest-facing actions pause with CV and POS evidence. Approve below to dispatch a 3D runner to Meja 2.",
     icon: ShieldCheck,
     defaultRoofOpen: true,
   },
   {
     id: 5,
     short: "Impact",
-    badge: "06 · Live Economic Telemetry",
-    headline: "Faster turns, higher SLA, verified audit trail.",
-    body: "Every approval, reset, and upsell flows straight into your shared Zustand telemetry, hash-chained audit ledger, Staff runner app, and Economic Analytics.",
+    badge: "Live Economic Telemetry",
+    headline: "Faster turns, higher SLA, verified ledger.",
+    body: "Every approval, reset, and upsell syncs to the hash-chained audit ledger, Staff runner app, and Economic Analytics.",
     icon: BarChart3,
     defaultRoofOpen: true,
   },
@@ -159,8 +154,8 @@ function IsometricFallback({ station, roofOpen }: { station: number; roofOpen: b
             <text x="450" y="215" textAnchor="middle" fill="#18181B" fontSize="22" fontWeight="700">
               MEJAVISION ARCHITECTURAL FLOOR
             </text>
-            <text x="450" y="242" textAnchor="middle" fill="#71717A" fontSize="13">
-              Queue outside: {queueDepth} parties · Click Next Station to lift roof
+            <text x="450" y="242" textAnchor="middle" fill="#6E6761" fontSize="13">
+              Queue outside: {queueDepth} parties, click Next Station to lift roof
             </text>
           </g>
         ) : (
@@ -371,28 +366,28 @@ export default function DioramaClientWrapper() {
     return () => window.removeEventListener("keydown", onKey);
   }, [visible, station, goStation, closeTable]);
 
-  // Dynamic store-computed telemetry pill per station (zero fabricated static numbers)
+  // Dynamic store-computed telemetry readout per station (zero fabricated static numbers)
   const telemetryPill = useMemo(() => {
     if (station === 0) {
-      return `${metrics.occupied}/${metrics.totalTables} tables active · ${sim.queueDepth} queued · ${metrics.urgentCount} urgent`;
+      return `${metrics.occupied}/${metrics.totalTables} tables active, ${sim.queueDepth} queued, ${metrics.urgentCount} urgent`;
     }
     if (station === 1) {
-      return `${metrics.totalTables} zones · ${metrics.dirtyCount} dirty · ${metrics.urgentCount} SLA alerts · 0 frames uploaded`;
+      return `${metrics.totalTables} zones, ${metrics.dirtyCount} dirty, ${metrics.urgentCount} SLA alerts, 0 frames uploaded`;
     }
     if (station === 2) {
       return meja2
-        ? `Meja 2 · ${meja2Dwell}m dwell · POS ${formatIdr(meja2.posBillIdr)} · Opp. cost ${formatIdr(meja2Opp)}`
-        : `${metrics.lowYieldCount} overtime tables · Opp. cost ${formatIdr(metrics.totalOpportunityCostIdr)}`;
+        ? `Meja 2: ${meja2Dwell}m dwell, POS ${formatIdr(meja2.posBillIdr)}, opp. cost ${formatIdr(meja2Opp)}`
+        : `${metrics.lowYieldCount} overtime tables, opp. cost ${formatIdr(metrics.totalOpportunityCostIdr)}`;
     }
     if (station === 3) {
-      return `${metrics.dirtyCount} dirty reset · ${ledger.length} actions executed · ${formatIdrShort(metrics.totalProtectedIdr)} protected`;
+      return `${metrics.dirtyCount} dirty reset, ${ledger.length} actions executed, ${formatIdrShort(metrics.totalProtectedIdr)} protected`;
     }
     if (station === 4) {
       return station5Approved
-        ? `Approved · Meja 2 POS ${formatIdr(meja2?.posBillIdr ?? 0)} · Audit #${audit.length}`
-        : `Pending HITL · Action cost Rp16.000 vs Opp. cost ${formatIdr(Math.max(65_000, meja2Opp))}`;
+        ? `Approved: Meja 2 POS ${formatIdr(meja2?.posBillIdr ?? 0)}, audit #${audit.length}`
+        : `Pending HITL: action cost Rp16.000 vs opp. cost ${formatIdr(Math.max(65_000, meja2Opp))}`;
     }
-    return `SLA ${metrics.slaCompliancePct}% · Turns ${kpis.turns} · Est. monthly uplift ${formatIdrShort(econ.monthlyUplift)}`;
+    return `SLA ${metrics.slaCompliancePct}%, turns ${kpis.turns}, est. monthly uplift ${formatIdrShort(econ.monthlyUplift)}`;
   }, [station, metrics, sim.queueDepth, meja2, meja2Dwell, meja2Opp, ledger.length, station5Approved, audit.length, kpis.turns, econ.monthlyUplift]);
 
   const dashboardHref = authenticated ? "/dashboard" : "/login?callbackUrl=/dashboard";
@@ -401,7 +396,7 @@ export default function DioramaClientWrapper() {
     <div
       id="tour"
       ref={rootRef}
-      className="relative h-[calc(100dvh-3.5rem)] min-h-[620px] max-h-[960px] w-full overflow-hidden border-b border-black/[0.07] bg-[#F5F3EE] text-zinc-900"
+      className="relative h-[calc(100dvh-3.5rem)] min-h-[620px] max-h-[960px] w-full overflow-hidden border-b border-[#DFDAD2] bg-[#F5F3EE] text-[#18181B]"
     >
       {/* Full-stage 3D Architectural Canvas (with WebGL fallback) */}
       <div className="absolute inset-0">
@@ -427,17 +422,17 @@ export default function DioramaClientWrapper() {
       {debugMode && perf && (
         <div
           data-testid="perf-debug"
-          className="absolute left-5 top-14 z-30 rounded-full border border-black/10 bg-[#18181B]/95 px-3 py-1 font-mono text-[11px] font-semibold text-white shadow-md"
+          className="absolute left-5 top-14 z-30 rounded-full border border-[#3A3633] bg-[#18181B] px-3 py-1 font-mono text-[11px] font-semibold text-white"
         >
-          {perf.calls} draw calls · {perf.fps} FPS · {perf.triangles.toLocaleString()} tris
+          {perf.calls} draw calls, {perf.fps} FPS, {perf.triangles.toLocaleString()} tris
         </div>
       )}
 
       {/* Top-left: what the colours mean, and a hint that tables are clickable */}
       <div className="pointer-events-none absolute left-5 top-4 z-20 hidden flex-col items-start gap-1.5 lg:flex">
         <StatusLegend />
-        <span className="rounded-full bg-white/80 px-2.5 py-0.5 text-[10.5px] text-zinc-500">
-          Click a table for details · ← → stations · Space auto-tour
+        <span className="rounded-full border border-[#DFDAD2] bg-white px-2.5 py-0.5 text-[11px] text-[#6E6761]">
+          Click any table for details, arrow keys switch stations, Space toggles auto-tour
         </span>
       </div>
 
@@ -446,18 +441,18 @@ export default function DioramaClientWrapper() {
         <RushControl compact />
       </div>
 
-      {/* Subtle top-right Simulated Live Telemetry status strip */}
+      {/* Top-right Live Telemetry status strip */}
       <div className="pointer-events-none absolute right-5 top-4 z-20 hidden flex-col items-end gap-1.5 sm:flex">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-black/8 bg-white/95 px-3 py-1.5 text-[11px] font-medium text-zinc-700 shadow-sm">
+        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#DFDAD2] bg-white px-3 py-1.5 text-[11px] font-medium text-[#262321]">
           <span className="h-2 w-2 rounded-full bg-[#10B981]" />
-          <span>Interactive 3D Tour · {source === "sim" ? "Simulated Telemetry" : "Mirroring your live dashboard"}</span>
-          <span className="text-zinc-300">·</span>
-          <span className="font-mono font-semibold text-zinc-900">{formatIdrShort(kpis.revenueIdr)}</span>
+          <span>{source === "sim" ? "Interactive 3D Tour, simulated telemetry" : "Interactive 3D Tour, mirroring dashboard"}</span>
+          <span className="h-3 w-px bg-[#DFDAD2]" aria-hidden />
+          <span className="font-semibold tabular-nums text-[#18181B]">{formatIdrShort(kpis.revenueIdr)}</span>
         </div>
         {metrics.urgentCount > 0 && (
           <Link
             href={dashboardHref}
-            className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-red-600/45 bg-red-50/96 px-3 py-1 text-[11px] font-semibold text-red-700 shadow-sm transition-transform hover:scale-[1.02]"
+            className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-red-600/40 bg-red-50 px-3 py-1 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100"
           >
             <AlertTriangle className="h-3 w-3 text-red-600" />
             {metrics.urgentCount} Urgent SLA Alert{metrics.urgentCount > 1 ? "s" : ""}
@@ -481,7 +476,7 @@ export default function DioramaClientWrapper() {
         )}
       </AnimatePresence>
 
-      {/* Station 5 Interactive Live HITL Approval Card (floating right above bottom-right controls) */}
+      {/* Station 5 Interactive Live HITL Approval Card */}
       <AnimatePresence>
         {station === 4 && !selected && (
           <motion.div
@@ -489,42 +484,41 @@ export default function DioramaClientWrapper() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.96 }}
             transition={{ type: "spring", stiffness: 360, damping: 28 }}
-            className="absolute bottom-20 right-5 z-30 w-[calc(100vw-2.5rem)] max-w-[350px] rounded-2xl border border-black/10 bg-white/96 p-4 shadow-xl sm:bottom-20"
+            className="absolute bottom-20 right-5 z-30 w-[calc(100vw-2.5rem)] max-w-[350px] rounded-2xl border border-[#DFDAD2] bg-white p-4 sm:bottom-20"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#EA580C]">
-                <Bot className="h-3.5 w-3.5" />
-                Live HITL Approval Gate
+              <span className="text-xs font-semibold text-[#EA580C]">
+                HITL Approval Gate
               </span>
               <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                   station5Approved
                     ? "bg-emerald-100 text-emerald-800"
                     : "border border-red-600/30 bg-red-50 text-red-700"
                 }`}
               >
-                {station5Approved ? "Executed" : "Paused · Review"}
+                {station5Approved ? "Executed" : "Awaiting approval"}
               </span>
             </div>
 
-            <div className="mt-2 font-display text-sm font-bold text-zinc-900">
-              Soft Upsell Pairing → Meja 2
+            <div className="mt-2 font-display text-sm font-bold text-[#18181B]">
+              Soft Upsell Pairing for Meja 2
             </div>
-            <p className="mt-1 text-xs leading-relaxed text-zinc-600">
-              CV ROI-Zoom sees 1 coffee cup after <span className="font-mono font-semibold text-zinc-900">{meja2Dwell}m</span>. POS bill{" "}
-              <span className="font-mono font-semibold text-zinc-900">{formatIdr(meja2?.posBillIdr ?? 28_000)}</span> vs{" "}
-              <span className="font-mono">{formatIdr(settings.minSpendIdr)}</span> rule while{" "}
-              <span className="font-mono font-semibold">{sim.queueDepth}</span> parties wait.
+            <p className="mt-1 text-xs leading-relaxed text-[#4E4844]">
+              CV ROI-Zoom sees 1 coffee cup after <span className="font-semibold tabular-nums text-[#18181B]">{meja2Dwell}m</span>. POS bill{" "}
+              <span className="font-semibold tabular-nums text-[#18181B]">{formatIdr(meja2?.posBillIdr ?? 28_000)}</span> vs{" "}
+              <span className="tabular-nums">{formatIdr(settings.minSpendIdr)}</span> policy while{" "}
+              <span className="font-semibold tabular-nums">{sim.queueDepth}</span> parties wait.
             </p>
 
             <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-xl border border-black/6 bg-zinc-50 p-2">
-                <div className="text-[10px] text-zinc-500">Upsell Offer</div>
-                <div className="font-mono font-bold text-emerald-700">+Rp65.000</div>
+              <div className="rounded-xl border border-[#DFDAD2] bg-[#F6F6F4] p-2">
+                <div className="text-[11px] text-[#6E6761]">Upsell Offer</div>
+                <div className="font-bold tabular-nums text-emerald-700">+Rp65.000</div>
               </div>
-              <div className="rounded-xl border border-violet-200 bg-violet-50 p-2">
-                <div className="text-[10px] text-violet-700">Opp. Cost Protected</div>
-                <div className="font-mono font-bold text-violet-800">
+              <div className="rounded-xl border border-[#EA580C]/30 bg-[#FFF4EC] p-2">
+                <div className="text-[11px] text-[#C2410C]">Opp. Cost Protected</div>
+                <div className="font-bold tabular-nums text-[#C2410C]">
                   {formatIdr(Math.max(65_000, meja2Opp))}
                 </div>
               </div>
@@ -533,7 +527,7 @@ export default function DioramaClientWrapper() {
             {station5Approved ? (
               <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                3D runner dispatched · POS updated · Audit #{audit.length} logged
+                3D runner dispatched, POS updated, audit #{audit.length} logged
               </div>
             ) : (
               <button
@@ -545,9 +539,8 @@ export default function DioramaClientWrapper() {
                     actor: "manager",
                   })
                 }
-                className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white shadow-md transition-all hover:bg-zinc-800 active:scale-[0.98]"
+                className="mt-3 flex w-full items-center justify-center rounded-xl bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] active:scale-[0.98]"
               >
-                <Sparkles className="h-3.5 w-3.5 text-[#EA580C]" />
                 Approve Soft Upsell
               </button>
             )}
@@ -555,7 +548,7 @@ export default function DioramaClientWrapper() {
         )}
       </AnimatePresence>
 
-      {/* Bottom-Left Anchored Frosted Storytelling HUD Card + Horizontal 6-Station Icon Dock */}
+      {/* Bottom-Left Anchored Storytelling HUD Card + Horizontal 6-Station Dock */}
       <div className={`absolute bottom-5 left-4 z-30 w-[calc(100vw-2rem)] max-w-[408px] flex-col gap-2.5 sm:left-8 ${selected ? "hidden sm:flex" : "flex"}`}>
         <AnimatePresence mode="wait">
           <motion.div
@@ -564,29 +557,27 @@ export default function DioramaClientWrapper() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            className="rounded-2xl border border-black/8 bg-white/95 p-5 shadow-[0_12px_40px_rgba(24,24,27,0.1)]"
+            className="rounded-2xl border border-[#DFDAD2] bg-white p-5"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-[#EA580C]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#EA580C]" />
+              <span className="text-xs font-semibold text-[#EA580C]">
                 {currentStation.badge}
               </span>
               <span className="flex items-center gap-2">
-                {/* Phones have no room for the corner controls: auto-tour lives here. */}
                 <button
                   onClick={() => setAutoTour((v) => !v)}
                   aria-label={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
-                  className="grid h-6 w-6 place-items-center rounded-full border border-black/10 bg-white text-zinc-700 sm:hidden"
+                  className="grid h-6 w-6 place-items-center rounded-full border border-[#DFDAD2] bg-white text-[#262321] sm:hidden"
                 >
                   {autoTour ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                 </button>
-                <span className="whitespace-nowrap font-mono text-[10px] font-semibold text-zinc-400">
+                <span className="whitespace-nowrap text-[11px] font-semibold tabular-nums text-[#6E6761]">
                   {station + 1} / {STATIONS.length}
                 </span>
               </span>
             </div>
             {autoTour && (
-              <div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-black/[0.06]" aria-hidden>
+              <div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-[#EFECE7]" aria-hidden>
                 <motion.div
                   key={`progress-${station}`}
                   className="h-full rounded-full bg-[#EA580C]"
@@ -597,45 +588,43 @@ export default function DioramaClientWrapper() {
               </div>
             )}
 
-            <h1 className="mt-2 font-display text-xl font-bold leading-snug tracking-tight text-zinc-900 sm:text-[22px]">
+            <h1 className="mt-2 font-display text-xl font-bold leading-snug tracking-tight text-[#18181B] sm:text-[22px]">
               {currentStation.headline}
             </h1>
 
-            <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 sm:text-[13px]">
+            <p className="mt-1.5 text-xs leading-relaxed text-[#4E4844] sm:text-[13px]">
               {currentStation.body}
             </p>
 
-            {/* Live store-computed telemetry pill */}
-            <div className="mt-3 flex items-center gap-2 rounded-xl border border-black/6 bg-[#F6F6F4]/95 px-3 py-1.5 text-[11px] font-medium text-zinc-700">
-              <Compass className="h-3.5 w-3.5 shrink-0 text-[#EA580C]" />
-              <span className="truncate font-mono text-[10.5px]">{telemetryPill}</span>
+            {/* Live store-computed telemetry readout */}
+            <div className="mt-3 rounded-xl border border-[#DFDAD2] bg-[#EFECE7]/75 px-3 py-1.5 text-[11px] font-medium tabular-nums text-[#262321]">
+              <span className="block truncate">{telemetryPill}</span>
             </div>
 
-            {/* Dual CTA row: Primary Matte Charcoal + Secondary Outline */}
+            {/* Dual CTA row */}
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <Link
                 href={dashboardHref}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-zinc-800 active:scale-[0.98]"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] active:scale-[0.98]"
               >
-                {!authenticated && <Lock className="h-3 w-3 text-[#EA580C]" />}
+                {!authenticated && <Lock className="h-3 w-3" />}
                 {authenticated ? "Open Live Dashboard" : "Sign In for Dashboard"}
-                <ArrowRight className="h-3.5 w-3.5" />
               </Link>
               <button
                 onClick={() => goStation((station + 1) % STATIONS.length)}
-                className="inline-flex items-center justify-center gap-1 rounded-full border border-black/12 bg-white/90 px-4 py-2.5 text-xs font-semibold text-zinc-800 transition-all hover:border-black/25 hover:bg-white active:scale-[0.98]"
+                className="inline-flex items-center justify-center rounded-full border border-[#DFDAD2] bg-white px-4 py-2.5 text-xs font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60 active:scale-[0.98]"
               >
-                {station === STATIONS.length - 1 ? "Restart Tour" : "Next Station →"}
+                {station === STATIONS.length - 1 ? "Restart Tour" : "Next Station"}
               </button>
             </div>
           </motion.div>
         </AnimatePresence>
 
-        {/* Horizontal 6-Station Scene-Switcher Icon Dock */}
+        {/* Horizontal 6-Station Scene-Switcher Dock */}
         <div
           role="tablist"
           aria-label="3D Story Stations"
-          className="grid grid-cols-6 gap-1.5 rounded-2xl border border-black/8 bg-white/95 p-1.5 shadow-lg"
+          className="grid grid-cols-6 gap-1 rounded-2xl border border-[#DFDAD2] bg-white p-1.5"
         >
           {STATIONS.map((s) => {
             const Icon = s.icon;
@@ -645,15 +634,15 @@ export default function DioramaClientWrapper() {
                 key={s.id}
                 role="tab"
                 aria-selected={active}
-                title={`${s.short} — ${s.badge}`}
+                title={`${s.short}: ${s.badge}`}
                 onClick={() => goStation(s.id)}
-                className={`group flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold transition-all active:scale-95 ${
+                className={`group flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold transition-colors active:scale-95 ${
                   active
-                    ? "bg-[#18181B] text-white shadow-sm"
-                    : "bg-transparent text-zinc-600 hover:bg-black/[0.05] hover:text-zinc-900"
+                    ? "bg-[#18181B] text-white"
+                    : "bg-transparent text-[#4E4844] hover:bg-[#EFECE7] hover:text-[#18181B]"
                 }`}
               >
-                <Icon className={`h-4 w-4 ${active ? "text-white" : "text-zinc-700"}`} />
+                <Icon className={`h-4 w-4 ${active ? "text-white" : "text-[#4E4844]"}`} />
                 <span className="truncate">{s.short}</span>
               </button>
             );
@@ -661,25 +650,24 @@ export default function DioramaClientWrapper() {
         </div>
       </div>
 
-      {/* Bottom-Center Scroll Prompt to System Details */}
+      {/* Bottom-Center Scroll Prompt to System Details (solid bg, zero backdrop-blur) */}
       <a
         href="#capabilities"
-        className="absolute bottom-5 left-1/2 z-20 hidden -translate-x-1/2 items-center gap-1.5 rounded-full border border-black/10 bg-white/90 px-3.5 py-2 text-[11px] font-semibold text-zinc-700 shadow-sm backdrop-blur-md transition-all hover:border-black/25 hover:bg-white hover:text-zinc-950 xl:inline-flex"
+        className="absolute bottom-5 left-1/2 z-20 hidden -translate-x-1/2 items-center rounded-full border border-[#DFDAD2] bg-white px-4 py-2 text-xs font-semibold text-[#262321] transition-colors hover:border-[#EA580C] hover:text-[#EA580C] xl:inline-flex"
       >
-        <span>Explore System Architecture</span>
-        <ArrowDown className="h-3.5 w-3.5 text-[#EA580C]" />
+        See Live Dashboard Preview
       </a>
 
-      {/* Bottom-Right Micro Controls (Auto-Tour, Toggle Roof Cutaway, Toggle Labels, Reset Camera) */}
+      {/* Bottom-Right Micro Controls (solid bg, 1px borders, zero shadow stacks) */}
       <div className="absolute bottom-5 right-5 z-30 hidden items-center gap-2 sm:flex">
         <button
           onClick={() => setAutoTour((v) => !v)}
           title={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
           aria-label={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
-          className={`grid h-10 w-10 place-items-center rounded-full border shadow-md transition-all active:scale-95 ${
+          className={`grid h-10 w-10 place-items-center rounded-full border transition-colors active:scale-95 ${
             autoTour
               ? "border-[#18181B] bg-[#18181B] text-white"
-              : "border-black/10 bg-white/95 text-zinc-800 hover:bg-white"
+              : "border-[#DFDAD2] bg-white text-[#262321] hover:border-[#6E6761]"
           }`}
         >
           {autoTour ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
@@ -688,10 +676,10 @@ export default function DioramaClientWrapper() {
           onClick={() => setRoofOverride(!roofOpen)}
           title={roofOpen ? "Close Roof" : "Open Roof Cutaway"}
           aria-label="Toggle Roof Cutaway"
-          className={`grid h-10 w-10 place-items-center rounded-full border shadow-md transition-all active:scale-95 ${
+          className={`grid h-10 w-10 place-items-center rounded-full border transition-colors active:scale-95 ${
             roofOpen
-              ? "border-[#EA580C]/40 bg-[#FFF4EE] text-[#EA580C]"
-              : "border-black/10 bg-white/95 text-zinc-800 hover:bg-white"
+              ? "border-[#EA580C] bg-[#FFF4EC] text-[#EA580C]"
+              : "border-[#DFDAD2] bg-white text-[#262321] hover:border-[#6E6761]"
           }`}
         >
           <Layers className="h-4 w-4" />
@@ -700,10 +688,10 @@ export default function DioramaClientWrapper() {
           onClick={() => setShowLabels((v) => !v)}
           title={showLabels ? "Hide Table Labels" : "Show Table Labels"}
           aria-label="Toggle Labels"
-          className={`grid h-10 w-10 place-items-center rounded-full border shadow-md transition-all active:scale-95 ${
+          className={`grid h-10 w-10 place-items-center rounded-full border transition-colors active:scale-95 ${
             showLabels
-              ? "border-[#18181B]/25 bg-white text-zinc-900 hover:bg-white"
-              : "border-black/10 bg-white/85 text-zinc-400 hover:bg-white"
+              ? "border-[#DFDAD2] bg-white text-[#18181B] hover:border-[#6E6761]"
+              : "border-[#DFDAD2] bg-[#EFECE7] text-[#8C847D]"
           }`}
         >
           <Tag className="h-4 w-4" />
@@ -716,7 +704,7 @@ export default function DioramaClientWrapper() {
           }}
           title="Reset Camera"
           aria-label="Reset Camera"
-          className="grid h-10 w-10 place-items-center rounded-full border border-black/10 bg-white/95 text-zinc-800 shadow-md transition-all hover:bg-white active:scale-95"
+          className="grid h-10 w-10 place-items-center rounded-full border border-[#DFDAD2] bg-white text-[#262321] transition-colors hover:border-[#6E6761] active:scale-95"
         >
           <RotateCcw className="h-4 w-4" />
         </button>
