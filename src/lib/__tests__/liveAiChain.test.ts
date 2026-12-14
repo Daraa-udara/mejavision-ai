@@ -170,3 +170,20 @@ test("a check that got no answer (every model busy) gives its check back and is 
   assert.equal(c.lastFailed, true);
   assert.equal(c.inFlight, false);
 });
+
+test("live: a blind camera (fallback detector, no table check) turns Dining on the first sure answer, and the AI is not told the table is far", async () => {
+  freshCamera();
+  const start = fakeNow;
+  const ai = deferredAi();
+  const ledger = new AiVerifyLedger(ai.send);
+  const o = () => obs(1, ledger.hasDish("T1"));
+  frames(start + 4_000, o, ledger);
+  assert.equal(table().status, "WAITING");
+  const job = ledger.ask({ tableId: "T1", reason: "blind", jpeg: "x", reference: null, far: false, blind: true }, fakeNow);
+  assert.equal(ai.pending[0].q.far, false, "a well-seen table gets the normal check, not the far-table escalation");
+  ai.pending[0].answer({ verdict: "food_or_drinks", confidence: 0.99, evidence: "bowls, plates and cutlery" });
+  await job;
+  assert.equal(ledger.hasDish("T1"), true);
+  frames(start + 8_000, o, ledger);
+  assert.equal(table().status, "DINING");
+});

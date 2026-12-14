@@ -300,7 +300,8 @@ async function runCvEval(
       clipT = t;
       const raw = await engine.stepFrame(canvas, t * 1000, 2, qs.get("scene") === "0" ? null : Number(qs.get("sceneMs")) || 800);
       // A model that failed to download leaves the far weaker fallback detector: such a run says nothing about the engine.
-      if (i === 0 && engine.diag.fallback) throw new Error(`Detector fell back to ${engine.diag.model} (the D-FINE model did not load): this run is not scored.`);
+      // ?fallback=1 scores it anyway, to measure the fallback path itself.
+      if (i === 0 && engine.diag.fallback && qs.get("fallback") !== "1") throw new Error(`Detector fell back to ${engine.diag.model} (the D-FINE model did not load): this run is not scored.`);
       // Per-frame detail for offline analysis (?debug=1).
       if (qs.get("debug")) {
         const r3 = (n: number) => Math.round(n * 1000) / 1000;

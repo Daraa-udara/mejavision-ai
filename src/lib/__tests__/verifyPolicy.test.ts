@@ -97,3 +97,34 @@ test("startup zoom order: free tables still owed looks first; a confirmed party 
   );
   assert.ok(STARTUP_LOOKS > 2, "free tables are owed more looks than confirmed ones");
 });
+
+// Blind: the fallback detector with no working table check (it cannot see a
+// dish on any table; measured on the demo clip, bowls score under 0.12 on the
+// busy tables), so the AI is the only food signal there is.
+test("blind camera: the AI is asked at once, and keeps being asked every 30 s once the quick retries are spent", async () => {
+  const { BLIND_RETRY_MS, FAILED_RETRY_MS, MAX_FAILED_CHECKS } = await import("../cv/verifyPolicy");
+  assert.equal(waitingTrigger({ ...base, blind: true }), "blind", "no 10 s wait");
+  assert.equal(waitingTrigger({ ...base }), null, "a seeing camera still waits");
+  // Gemini busy (503 / 429): quick retries first...
+  const failed = { count: 0, lastAt: 1000, settled: false, inFlight: false, foodVotes: 0, failures: 1, lastFailed: true };
+  assert.equal(waitingTrigger({ ...base, blind: true, checks: failed, now: 1000 + FAILED_RETRY_MS }), "retry");
+  // ...then a seeing camera gives up (it carries on alone), a blind one keeps asking, slowly.
+  const spent = { ...failed, failures: MAX_FAILED_CHECKS };
+  assert.equal(waitingTrigger({ ...base, checks: spent, now: 1000 + 10 * BLIND_RETRY_MS }), null);
+  assert.equal(waitingTrigger({ ...base, blind: true, checks: spent, now: 1000 + BLIND_RETRY_MS - 1 }), null);
+  assert.equal(waitingTrigger({ ...base, blind: true, checks: spent, now: 1000 + BLIND_RETRY_MS }), "retry");
+  // Unsettled answers ("unclear"): the same slow follow-ups instead of stopping at 2.
+  const unclear = { count: MAX_WAIT_CHECKS, lastAt: 1000, settled: false, inFlight: false, foodVotes: 0, failures: 0, lastFailed: false };
+  assert.equal(waitingTrigger({ ...base, checks: unclear, now: 1000 + BLIND_RETRY_MS }), null);
+  assert.equal(waitingTrigger({ ...base, blind: true, checks: unclear, now: 1000 + BLIND_RETRY_MS }), "retry");
+  // Never two at once, never once a dish is known.
+  assert.equal(waitingTrigger({ ...base, blind: true, checks: { ...spent, inFlight: true }, now: 1e9 }), null);
+  assert.equal(waitingTrigger({ ...base, blind: true, dish: true }), null);
+});
+
+test("blind camera: one sure 'food' answer serves the table (nothing local contradicts it)", async () => {
+  const { aiFoodCounts } = await import("../cv/verifyPolicy");
+  assert.equal(aiFoodCounts({ verdict: "food_or_drinks", confidence: 0.99, far: false, blind: true, priorVotes: 0 }), true);
+  assert.equal(aiFoodCounts({ verdict: "food_or_drinks", confidence: 0.99, far: false, priorVotes: 0 }), false);
+  assert.equal(aiFoodCounts({ verdict: "food_or_drinks", confidence: 0.5, far: false, blind: true, priorVotes: 0 }), false, "still has to be sure");
+});

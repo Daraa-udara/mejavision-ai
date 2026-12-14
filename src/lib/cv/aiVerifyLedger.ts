@@ -23,6 +23,8 @@ export interface VerifyRequest {
   reference: string | null;
   /** The table is too small in the picture for the detector (a second opinion is worth it). */
   far: boolean;
+  /** The camera cannot see dishes on any table (verifyPolicy.ts): one sure answer counts. Not sent to the server. */
+  blind?: boolean;
   /** Aborted when the camera stops or the evidence is reset. */
   signal: AbortSignal;
 }
@@ -44,7 +46,7 @@ export type VerifySender = (q: VerifyRequest) => Promise<VerifyResult | null>;
 
 const CHECKING = "AI Dish Verify: checking…";
 
-const isWaitReason = (r: VerifyReason): r is WaitReason => r === "lowres" || r === "boot" || r === "waiting" || r === "retry";
+const isWaitReason = (r: VerifyReason): r is WaitReason => r === "lowres" || r === "blind" || r === "boot" || r === "waiting" || r === "retry";
 
 export class AiVerifyLedger {
   /** Tables the AI says were served (until the party leaves). */
@@ -122,7 +124,7 @@ export class AiVerifyLedger {
    * once the answer (or failure) is booked. Live callers do not wait for it.
    */
   ask(q: Omit<VerifyRequest, "signal">, now: number): Promise<void> {
-    const { tableId, reason, far } = q;
+    const { tableId, reason, far, blind } = q;
     const waitCheck = isWaitReason(reason);
     const checks = this.checksFor(tableId);
     if (waitCheck) {
@@ -156,8 +158,8 @@ export class AiVerifyLedger {
         const sure = (r.confidence ?? 0) >= AI_DISH_CONFIDENCE;
         if (r.verdict === "personal_items_only") this.onPersonalItems(tableId);
         if (waitCheck) {
-          // A party with no dish seen: one sure answer on a far table, two agreeing ones on a well-seen table.
-          const counts = aiFoodCounts({ verdict: r.verdict, confidence: r.confidence ?? 0, far, priorVotes: checks.foodVotes });
+          // A party with no dish seen: one sure answer on a far table or a blind camera, two agreeing ones on a well-seen table.
+          const counts = aiFoodCounts({ verdict: r.verdict, confidence: r.confidence ?? 0, far, blind, priorVotes: checks.foodVotes });
           if (r.verdict === "food_or_drinks" && sure) checks.foodVotes++;
           if (counts && sameParty) this.dish.set(tableId, now);
           checks.settled = r.verdict === "personal_items_only" || counts;

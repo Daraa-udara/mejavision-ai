@@ -32,7 +32,7 @@ export const RETRY_AFTER_MS = 9_000;
 /** Checks per seating for a party with no dish (first + follow-up). */
 export const MAX_WAIT_CHECKS = 2;
 
-export type WaitReason = "lowres" | "boot" | "waiting" | "retry";
+export type WaitReason = "lowres" | "blind" | "boot" | "waiting" | "retry";
 
 export interface WaitChecks {
   /** Checks asked this seating. */
@@ -57,6 +57,14 @@ export const FAILED_RETRY_MS = 3_000;
 /** ...at most this many times a seating (the AI is down: the camera carries on alone). */
 export const MAX_FAILED_CHECKS = 3;
 
+/**
+ * A blind camera (the fallback detector with no working table check: it cannot
+ * see a dish on any table) keeps asking this often once the quick retries or
+ * the 2 checks are spent: the AI is its only food signal, giving up would
+ * leave a served party waiting for good.
+ */
+export const BLIND_RETRY_MS = 30_000;
+
 /** A "food or drinks" answer counts only this sure. */
 export const AI_DISH_CONFIDENCE = 0.65;
 
@@ -67,9 +75,10 @@ export const foodVotesNeeded = (far: boolean) => (far ? 1 : 2);
  * Whether this answer (with the sure food answers before it this seating)
  * makes the table a served one.
  */
-export function aiFoodCounts(o: { verdict: string; confidence: number; far: boolean; priorVotes: number }): boolean {
+export function aiFoodCounts(o: { verdict: string; confidence: number; far: boolean; blind?: boolean; priorVotes: number }): boolean {
   if (o.verdict !== "food_or_drinks" || o.confidence < AI_DISH_CONFIDENCE) return false;
-  return o.priorVotes + 1 >= foodVotesNeeded(o.far);
+  // A blind camera has no detector for the AI to contradict: one sure answer, as on a far table.
+  return o.priorVotes + 1 >= foodVotesNeeded(o.far || !!o.blind);
 }
 
 /** The table top's shorter side, in the camera's own pixels, is under the detector's floor. */
@@ -85,6 +94,8 @@ export function waitingTrigger(o: {
   /** How long the party has been waiting (since confirmation). */
   waitingMs: number;
   lowRes: boolean;
+  /** The camera cannot see dishes on any table (BLIND_RETRY_MS). */
+  blind?: boolean;
   /** The party was seated when the camera started. */
   boot: boolean;
   checks: WaitChecks;
@@ -93,14 +104,17 @@ export function waitingTrigger(o: {
   const c = o.checks;
   if (!o.waiting || o.dish || c.inFlight || c.settled) return null;
   // The last check got no answer at all: the same question again, sooner.
-  if (c.lastFailed) return c.failures < MAX_FAILED_CHECKS && c.lastAt !== null && o.now - c.lastAt >= FAILED_RETRY_MS ? "retry" : null;
+  const since = c.lastAt === null ? Infinity : o.now - c.lastAt;
+  const slowRetry = o.blind && since >= BLIND_RETRY_MS ? "retry" : null;
+  if (c.lastFailed) return c.failures < MAX_FAILED_CHECKS ? (since >= FAILED_RETRY_MS ? "retry" : null) : slowRetry;
   if (c.count === 0) {
     if (o.lowRes) return "lowres";
+    if (o.blind) return "blind";
     if (o.boot) return "boot";
     return o.waitingMs >= WAIT_VERIFY_MS ? "waiting" : null;
   }
   if (c.count < MAX_WAIT_CHECKS && c.lastAt !== null && o.now - c.lastAt >= RETRY_AFTER_MS) return "retry";
-  return null;
+  return slowRetry;
 }
 
 /**

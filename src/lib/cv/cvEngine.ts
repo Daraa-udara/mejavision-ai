@@ -1049,11 +1049,15 @@ export class CvEngine {
     // real: it is checked while its seating is still being confirmed, so the
     // answer is back by the time it is (walk-ins wait for confirmation).
     const bootPending = phase === "SEATING_PENDING" && this.bootParty.has(t.id);
+    // The fallback detector cannot see dishes (bowls under 0.12 on the demo's
+    // busy tables): without the table check the AI is the only food signal.
+    const blind = this.diag.fallback && this.classifierState !== "ready";
     let reason: VerifyReason | null = waitingTrigger({
       waiting: phase === "WAITING" || bootPending,
       dish: detectedDish || this.ai.hasDish(t.id),
       waitingMs: now - (this.phaseAt.get(t.id) ?? now),
       lowRes: far,
+      blind,
       boot: this.bootParty.has(t.id),
       checks: this.ai.checksFor(t.id),
       now,
@@ -1072,7 +1076,7 @@ export class CvEngine {
     if (!jpeg) return;
     const reference = this.refJpeg.get(this.geo.get(t.id)?.key ?? "") ?? null;
     // Live: fire and forget (frames never wait for it). Scorecard: awaited before the next frame.
-    const job = this.ai.ask({ tableId: t.id, reason, jpeg, reference, far }, now);
+    const job = this.ai.ask({ tableId: t.id, reason, jpeg, reference, far, blind }, now);
     if (this.stepped) {
       const before = this.pendingVerify;
       this.pendingVerify = before ? Promise.all([before, job]).then(() => undefined) : job;

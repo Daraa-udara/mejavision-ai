@@ -16,8 +16,8 @@
 /// <reference lib="webworker" />
 import { withRetries } from "./readiness";
 import * as ort from "onnxruntime-web/webgpu";
-import { COCO80, groupOf } from "../visionClasses";
-import { nms } from "./geometry";
+import { COCO80 } from "../visionClasses";
+import { MIN_SCORE_STAGE1, MIN_SCORE_STAGE2, dropReason, filterDetections } from "./workerFilter";
 import type { CropRequest, FromWorker, RawDet, ToWorker, WorkerDet } from "./cvProtocol";
 
 const ORT_VERSION = "1.31.1";
@@ -49,9 +49,6 @@ const DFINE = {
 type DfineKey = keyof typeof DFINE;
 const modelUrl = (tier: DfineKey, file: string) => `https://huggingface.co/${DFINE[tier].repo}/resolve/${DFINE[tier].rev}/onnx/${file}`;
 
-/** Lowest score sent to the main thread (the calibration sliders filter further). */
-const MIN_SCORE_STAGE1 = 0.2;
-const MIN_SCORE_STAGE2 = 0.12;
 /** Debug passes: candidates down to this score are returned, with the reason each was dropped. */
 const DEBUG_FLOOR = 0.05;
 
@@ -203,17 +200,6 @@ function region(bitmap: ImageBitmap, r: { x: number; y: number; w: number; h: nu
   return netCtx.getImageData(0, 0, SIZE, SIZE);
 }
 
-const SMALL = new Set(["utensil", "food", "personal"]);
-
-/** Why a candidate is not sent on (null: it is), the same rules for normal and debug passes. */
-function dropReason(d: WorkerDet): RawDet["verdict"] | null {
-  const group = groupOf(d.label);
-  if (!group) return "class not used";
-  if (d.score < (d.stage === 1 ? MIN_SCORE_STAGE1 : MIN_SCORE_STAGE2)) return "below stage floor";
-  if (d.stage === 2 && !SMALL.has(group)) return "stage 2 keeps small items only"; // stage 2 is for the small things on the table
-  return null;
-}
-
 async function onFrame(m: Extract<ToWorker, { type: "frame" }>) {
   const { bitmap } = m;
   try {
@@ -229,12 +215,13 @@ async function onFrame(m: Extract<ToWorker, { type: "frame" }>) {
       for (const d of s2) cands.push({ label: d.label, score: d.score, x: r.x + d.x * r.w, y: r.y + d.y * r.h, w: d.w * r.w, h: d.h * r.h, stage: 2 });
     }
     const t2 = performance.now();
-    const passed = cands.filter((d) => dropReason(d) === null);
-    const dets = nms(passed, 0.5);
+    // The fallback detector also keeps the people the crops find (workerFilter.ts).
+    const fallback = detector.fallback;
+    const dets = filterDetections(cands, fallback);
     let raw: RawDet[] | undefined;
     if (m.debug) {
       const kept = new Set(dets);
-      raw = cands.map((d) => ({ ...d, verdict: dropReason(d) ?? (kept.has(d) ? "kept" : "suppressed by NMS") }));
+      raw = cands.map((d) => ({ ...d, verdict: dropReason(d, fallback) ?? (kept.has(d) || dets.some((k) => k.label === d.label && k.x === d.x && k.y === d.y && k.w === d.w && k.h === d.h) ? "kept" : "suppressed by NMS") }));
     }
     const patches = m.patches ? samplePatches(bitmap, m.gain) : [];
     post(
