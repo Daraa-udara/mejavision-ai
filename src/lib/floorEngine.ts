@@ -61,6 +61,11 @@ function synthPosCheck(guests: number, avgCheckIdr: number, idSeed: string): { i
 /** Input mode the landing-page tour switched away from, restored when the dashboard opens. */
 const TOUR_RESUME_KEY = "mejavision-tour-resume-source";
 
+/** The table with its zone kept and its state cleared. */
+function freshTable(t: TableState, clock: number): TableState {
+  return { ...createTable(t.id, t.name, t.zone, t.roi, clock, t.seats), quad: t.quad, visionSource: t.visionSource, cv: t.cv ? createCvState(clock) : undefined };
+}
+
 class FloorEngine {
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastReal = 0;
@@ -191,6 +196,12 @@ class FloorEngine {
   // -------------------------------------------------------------------------
   setSource(mode: SourceMode, keepKpis = false) {
     const s = getState();
+    // The demo clip starts again from its first frame on every page load:
+    // nothing measured on an earlier playback (turns, alerts, KPIs, table
+    // timers) belongs to this one. A live camera keeps its state (the guests
+    // were still sitting there while the page was closed).
+    const replay = mode === "demo" && s.source === "demo";
+    if (replay) keepKpis = false;
     this.clearVision();
     this.lastQueueLost = 0;
     this.lastQueueCount = 0;
@@ -216,7 +227,7 @@ class FloorEngine {
       this.lastSampleT = 0;
     } else {
       // Demo CCTV and the webcam are camera inputs: real time, no hidden simulation.
-      tables = keepKpis && s.source === mode ? s.tables : [];
+      tables = keepKpis && s.source === mode ? s.tables : replay ? s.tables.map((t) => freshTable(t, clock)) : [];
       // Restored after a reload: the camera clock started again from zero.
       // The saved times move onto it, and the real time that passed since
       // the save counts (the guests were still sitting there).
@@ -236,6 +247,8 @@ class FloorEngine {
       tables: tables.map((t) => (keepKpis ? t : { ...t, statusSince: clock })),
       events: keepKpis ? s.events : [],
       kpis: keepKpis ? s.kpis : emptyKpis(),
+      // Completed turns and SLA alerts belong to the session they were measured in.
+      ...(keepKpis ? {} : { turns: s.turns.filter((t) => t.source !== mode), alerts: [] }),
       sim: {
         ...s.sim,
         running: false,
@@ -251,7 +264,8 @@ class FloorEngine {
           : {}),
       },
     });
-    if (!keepKpis) audit("system", "input_mode", `Switched input mode to ${mode.toUpperCase()}`);
+    if (replay) audit("system", "tables_reset", "demo clip restarted: turns, alerts and KPIs start fresh");
+    else if (!keepKpis) audit("system", "input_mode", `Switched input mode to ${mode.toUpperCase()}`);
   }
 
   /**
@@ -332,7 +346,8 @@ class FloorEngine {
       if (e.kind === "SEATED") sm.push({ kind: "SEATED", guests: Math.max(1, e.guests) });
       // A dish already there when the camera started: no real wait was measured.
       else if (e.kind === "SERVED" && !e.boot) sm.push({ kind: "SERVED", waitMs: e.waitMs, slaMet: e.waitMs <= slaMs });
-      else if (e.kind === "LEFT") sm.push({ kind: e.walkaway ? "WALKAWAY" : "LEFT", guests: Math.max(1, e.guests) });
+      // A brief, unserved stay (a false seat) is neither a paid turn nor a walk-away.
+      else if (e.kind === "LEFT" && !e.brief) sm.push({ kind: e.walkaway ? "WALKAWAY" : "LEFT", guests: Math.max(1, e.guests) });
       else if (e.kind === "CLEANED") sm.push({ kind: "CLEANED", dirtyMs: e.cleaningMs });
       else if (e.kind === "TURN")
         turns.push({
@@ -505,11 +520,17 @@ class FloorEngine {
     audit("manager", "table_reset", `${t.name}: timer reset by hand`);
   }
 
-  resetTableStates(reason: string) {
+  /**
+   * Every table starts empty. `session`: a recording that replays from its
+   * start (the demo clip looping) also starts a new session, so its turns,
+   * alerts and KPIs are not counted twice.
+   */
+  resetTableStates(reason: string, session = false) {
     const s = getState();
     this.clearVision();
     setState({
-      tables: s.tables.map((t) => ({ ...createTable(t.id, t.name, t.zone, t.roi, s.clock, t.seats), quad: t.quad, visionSource: t.visionSource, cv: t.cv ? createCvState(s.clock) : undefined })),
+      tables: s.tables.map((t) => freshTable(t, s.clock)),
+      ...(session ? { kpis: emptyKpis(), events: [], turns: s.turns.filter((t) => t.source !== s.source), alerts: [] } : {}),
     });
     audit("system", "tables_reset", reason);
   }

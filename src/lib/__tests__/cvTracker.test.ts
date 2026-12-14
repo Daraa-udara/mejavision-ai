@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ChairMemory, PersonTracker, associate, leavingTables, type SeatTable } from "../cv/cvTracker";
-import { apronOf, quadFromRoi } from "../cv/geometry";
+import { ChairMemory, FALLBACK_SCORE_SCALE, FALLBACK_SEAT_RULES, PersonTracker, SEAT_RULES, associate, leavingTables, seatZone, type SeatTable } from "../cv/cvTracker";
+import { apronOf, canonicalQuad, quadFromRoi, type Pt, type Quad } from "../cv/geometry";
 import type { ROI } from "../types";
 
 // A 16:9 picture. Table tops as boxes (normalised).
@@ -378,4 +378,47 @@ test("a guest already seated when the camera starts is seated within 0.5 s (3-fr
     if (associate(tr.tracks, tables, chairs.boxes(), ms)[0].seated) firstSeated ??= ms;
   }
   assert.equal(firstSeated, 500);
+});
+
+test("fallback detector: a seated diner cut off by the right and bottom edge at ~0.45 confidence still seats", () => {
+  // Foreground table at the bottom right; the diner's box runs off the picture's right and bottom edges.
+  const tables = [table("T1", 0.7, 0.55, 0.2, 0.2)];
+  const seatsWith = (rules: typeof SEAT_RULES, minNew: number) => {
+    const tr = new PersonTracker(16 / 9);
+    let last: ReturnType<typeof associate> = [];
+    for (let ms = 0; ms <= 2500; ms += 100) {
+      tr.update([box(0.88, 0.6, 0.12, 0.4, 0.45)], ms, minNew);
+      last = associate(tr.tracks, tables, [], ms, rules);
+    }
+    return last[0];
+  };
+  const fb = seatsWith(FALLBACK_SEAT_RULES, 0.35 * FALLBACK_SCORE_SCALE);
+  assert.equal(fb.tableId, "T1");
+  assert.equal(fb.seated, true, "fallback bar at the edge: 0.36 + 0.04 = 0.40");
+  // The same guest under D-FINE's bars (0.42 + 0.1 at the edge = 0.52) is not: D-FINE scores such a guest far higher.
+  assert.equal(seatsWith(SEAT_RULES, 0.35).seated, false);
+});
+
+/** Every order the 4 corners can be clicked in. */
+function permutations<T>(xs: T[]): T[][] {
+  if (xs.length <= 1) return [xs];
+  return xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map((p) => [x, ...p]));
+}
+
+test("seat zone: the same whatever order the table's corners were clicked in (0, 1 far edge; 2, 3 near edge)", () => {
+  // A table top seen at an angle (trapezoid), like the demo's foreground table.
+  const q: Quad = [{ x: 0.745, y: 0.597 }, { x: 0.905, y: 0.706 }, { x: 0.844, y: 0.906 }, { x: 0.598, y: 0.711 }];
+  const want = seatZone(apronOf(canonicalQuad(q)), 0.3);
+  const near = (a: Pt[], b: Pt[]) => a.every((p, i) => Math.abs(p.x - b[i].x) < 1e-9 && Math.abs(p.y - b[i].y) < 1e-9);
+  const orders = permutations(q);
+  assert.equal(orders.length, 24);
+  for (const o of orders) {
+    const c = canonicalQuad(o);
+    assert.ok(c[0].y + c[1].y <= Math.min(c[1].y + c[2].y, c[2].y + c[3].y, c[3].y + c[0].y), "corners 0, 1 are the far (top) edge");
+    assert.ok(near(seatZone(apronOf(o as Quad), 0.3), want), `click order ${JSON.stringify(o)}`);
+  }
+  // The near edge is the one pushed down by 40% of the person's height.
+  const z = seatZone(apronOf(q), 0.3);
+  const a = apronOf(q);
+  assert.ok(Math.abs(z[2].y - a[2].y - 0.12) < 1e-9 && z[0].y === a[0].y);
 });

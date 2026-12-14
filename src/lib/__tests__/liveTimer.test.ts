@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createTable, defaultConfig, dwellMs, liveCameraConfig, stepTable, timerSeverity, visionPhase } from "../stateMachine";
+import { activeTimerMs, createTable, defaultConfig, dwellMs, liveCameraConfig, stepTable, timerSeverity, visionPhase } from "../stateMachine";
+import { formatClock } from "../economics";
+import { cleaningMs, createCvState, stayMs } from "../cv/cvStateMachine";
 import { decodeObjects } from "../personDetector";
 import { isPlausibleTableware, observeTables, onChair } from "../visionEngine";
 import { COCO80, groupOf } from "../visionClasses";
@@ -143,4 +145,19 @@ test("utensils and food are counted; cutlery only counts as 'used' when switched
   assert.equal(isPlausibleTableware(items[0], ROI), false, "the demo keeps ignoring cutlery");
   const shy = observeTables([table], [det("cup", 0.5, 0.35, 0.03, 0.04, 0.2)], new Map(), new Map(), 0, 4000, new Set(), undefined, 8000, { large: 0.35, small: 0.25, cutlery: false });
   assert.equal(shy.T1.counts!.utensils, 0, "below the small-object confidence");
+});
+
+test("Live Floor Telemetry: an AVAILABLE table shows 00:00, like the camera overlay and What the AI Sees", () => {
+  // Free for 13 s (the case seen at 00:19 of the demo clip): no timer runs on a free table.
+  const t = createTable("T1", "Meja 1", "A", ROI, 6_000, 4);
+  assert.equal(t.status, "AVAILABLE");
+  assert.equal(activeTimerMs(t, 19_000), 0);
+  assert.equal(formatClock(activeTimerMs(t, 19_000)), "00:00");
+  // The camera side agrees: an empty table's stay and cleaning timers are 0.
+  const cv = createCvState(6_000);
+  assert.equal(stayMs(cv, 19_000), 0);
+  assert.equal(cleaningMs(cv, 19_000), 0);
+  // Timers that do run are unchanged: a waiting party counts from when they sat.
+  const waiting = { ...t, status: "WAITING" as const, waitStart: 10_000 };
+  assert.equal(formatClock(activeTimerMs(waiting, 19_000)), "00:09");
 });

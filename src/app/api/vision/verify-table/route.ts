@@ -59,7 +59,8 @@ const VERDICT_SCHEMA = {
 
 const provider = () => verifyProvider(process.env);
 
-const none = () => NextResponse.json({ verdict: null });
+/** No verdict; `error` says why, so the camera can show it instead of staying silent. */
+const none = (error: string) => NextResponse.json({ verdict: null, error });
 
 async function askClaude(images: string[], prompt: string, timeoutMs: number, signal: AbortSignal): Promise<VerifyAnswer | null> {
   const client = new Anthropic({ maxRetries: 0, timeout: timeoutMs });
@@ -96,7 +97,7 @@ export async function POST(req: Request) {
   const sessionUser = await verifySession(readCookieFromHeader(req.headers.get("cookie"), SESSION_COOKIE));
   if (!sessionUser) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   const which = provider();
-  if (!which) return none();
+  if (!which) return none("no vision AI key on the server");
 
   if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return NextResponse.json({ error: "Request too large" }, { status: 413 });
   let image: string;
@@ -153,7 +154,7 @@ export async function POST(req: Request) {
     } else {
       answer = await askClaude(images, prompt, TIMEOUT_MS, req.signal);
     }
-    if (!answer) return NextResponse.json({ verdict: null, attempts });
+    if (!answer) return NextResponse.json({ verdict: null, attempts, error: "no AI model answered" });
     if (key) {
       if (evalCache.size >= 500) evalCache.clear();
       evalCache.set(key, answer);
@@ -161,6 +162,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ ...answer, attempts });
   } catch (e) {
     console.warn("[verify-table] AI check unavailable:", e instanceof Error ? e.message : e);
-    return none();
+    return none("AI check unavailable on the server");
   }
 }

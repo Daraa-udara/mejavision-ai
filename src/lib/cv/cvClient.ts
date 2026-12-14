@@ -1,6 +1,6 @@
 // Main-thread handle for the CV worker: one frame in flight at a time.
 
-import type { CropModel, CropRequest, FromWorker, ModelTier, WorkerDet, WorkerInfo } from "./cvProtocol";
+import type { CropModel, CropRequest, FromWorker, ModelTier, RawDet, WorkerDet, WorkerInfo } from "./cvProtocol";
 
 export interface FrameResult {
   dets: WorkerDet[];
@@ -8,6 +8,8 @@ export interface FrameResult {
   stage2Ms: number;
   crops: number;
   patches: Map<string, Float32Array>;
+  /** Debug passes only: every raw candidate and its verdict. */
+  raw?: RawDet[];
 }
 
 export class CvClient {
@@ -26,7 +28,7 @@ export class CvClient {
       if (!p) return;
       this.pending.delete(m.id);
       if (m.type === "error") p.reject(new Error(m.error));
-      else p.resolve({ dets: m.dets, stage1Ms: m.stage1Ms, stage2Ms: m.stage2Ms, crops: m.crops, patches: new Map(m.patches.map((x) => [x.key, x.data])) });
+      else p.resolve({ dets: m.dets, stage1Ms: m.stage1Ms, stage2Ms: m.stage2Ms, crops: m.crops, patches: new Map(m.patches.map((x) => [x.key, x.data])), raw: m.raw });
     });
   }
 
@@ -39,7 +41,7 @@ export class CvClient {
         if (m.type === "progress") onProgress?.(m.text);
         else if (m.type === "ready") {
           worker.removeEventListener("message", onMsg);
-          resolve(new CvClient(worker, { model: m.model, backend: m.backend, fallback: m.fallback }));
+          resolve(new CvClient(worker, { model: m.model, backend: m.backend, fallback: m.fallback, fallbackReason: m.fallbackReason }));
         } else if (m.type === "error" && m.id === -1) {
           worker.removeEventListener("message", onMsg);
           worker.terminate();
@@ -57,13 +59,13 @@ export class CvClient {
   }
 
   /** One frame; the bitmap is transferred to the worker (and closed there). */
-  async infer(bitmap: ImageBitmap, crops: CropRequest[], gain: number, patches: boolean): Promise<FrameResult> {
+  async infer(bitmap: ImageBitmap, crops: CropRequest[], gain: number, patches: boolean, debug = false): Promise<FrameResult> {
     const id = this.nextId++;
     this.busy = true;
     try {
       return await new Promise<FrameResult>((resolve, reject) => {
         this.pending.set(id, { resolve, reject });
-        this.worker.postMessage({ type: "frame", id, bitmap, crops, gain, patches }, [bitmap]);
+        this.worker.postMessage({ type: "frame", id, bitmap, crops, gain, patches, debug }, [bitmap]);
       });
     } finally {
       this.busy = false;

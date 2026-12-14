@@ -15,6 +15,9 @@ import {
 import { tableEvidence } from "../cv/evidence";
 import { restoreTables } from "../cv/restore";
 import { createTable } from "../stateMachine";
+import { emptyKpis, getState, setState } from "../store";
+import { floorEngine } from "../floorEngine";
+import { quadFromRoi } from "../cv/geometry";
 
 const none: CvInput = { seated: 0, dish: false, utensils: 0, surfaceDirty: false };
 
@@ -263,4 +266,98 @@ test("a party seated before the camera started, with the AI's dish answer in, is
   assert.equal(s.phase, "DINING");
   const served = events.find((e) => e.kind === "SERVED");
   assert.ok(served && served.kind === "SERVED" && served.boot, "served before the camera started: no wait is measured");
+});
+
+test("a 3-second WAITING flicker that leaves with no dish is neither a turn nor a walk-away", () => {
+  const ev: CvEvent[] = [];
+  // Confirmed at 3.5 s, then gone: seated for about 3 s in all before the grace runs out.
+  let s = run(createCvState(0), 0, 6_500, (ms) => ({ ...none, seated: ms < 6_500 ? 1 : 0 }), ev);
+  assert.equal(s.phase, "WAITING");
+  s = run(s, 6_600, 20_000, () => none, ev);
+  assert.equal(s.phase, "EMPTY");
+  const left = ev.find((e) => e.kind === "LEFT");
+  assert.ok(left && left.kind === "LEFT");
+  assert.equal(left.walkaway, false, "not a walk-away");
+  assert.equal(left.brief, true);
+  assert.equal(ev.filter((e) => e.kind === "TURN").length, 0, "no completed turn");
+});
+
+test("an unserved party that waited past the minimum and left is a walk-away and a turn", () => {
+  const ev: CvEvent[] = [];
+  let s = run(createCvState(0), 0, 15_000, (ms) => ({ ...none, seated: ms < 15_000 ? 1 : 0 }), ev);
+  s = run(s, 15_100, 30_000, () => none, ev);
+  assert.equal(s.phase, "EMPTY");
+  const left = ev.find((e) => e.kind === "LEFT");
+  assert.ok(left && left.kind === "LEFT" && left.walkaway && !left.brief);
+  const turns = ev.filter((e) => e.kind === "TURN");
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].kind === "TURN" && turns[0].turn.served, false);
+});
+
+test("a brief unserved stay that left things behind: no turn when the table is cleaned either", () => {
+  const ev: CvEvent[] = [];
+  let s = run(createCvState(0), 0, 6_000, (ms) => ({ ...none, seated: 1, utensils: ms > 4_000 ? 1 : 0 }), ev);
+  s = run(s, 6_100, 16_000, () => ({ ...none, utensils: 1 }), ev);
+  assert.equal(s.phase, "NEEDS_CLEANING");
+  s = run(s, 16_100, 22_000, () => none, ev);
+  assert.equal(s.phase, "EMPTY");
+  assert.ok(ev.some((e) => e.kind === "CLEANED"));
+  assert.equal(ev.filter((e) => e.kind === "TURN").length, 0);
+});
+
+test("floor engine: a brief false seat adds no walk-away, no paid turn and no revenue; a real walk-away does", () => {
+  const ev: CvEvent[] = [];
+  let s = run(createCvState(0), 0, 6_500, (ms) => ({ ...none, seated: ms < 6_500 ? 1 : 0 }));
+  s = run(s, 6_600, 20_000, () => none, ev);
+  const real: CvEvent[] = [];
+  let r = run(createCvState(0), 0, 15_000, (ms) => ({ ...none, seated: ms < 15_000 ? 1 : 0 }));
+  r = run(r, 15_100, 30_000, () => none, real);
+  // The engine's private event mapping (applyCv), driven directly.
+  const applyCv = (floorEngine as unknown as {
+    applyCv: (t: unknown, cv: CvTableState, e: CvEvent[], clock: number, k: ReturnType<typeof emptyKpis>, out: unknown[], turns: unknown[]) => unknown;
+  }).applyCv.bind(floorEngine);
+  const table = createTable("T1", "Meja 1", "A", { x: 0.4, y: 0.4, w: 0.2, h: 0.2 }, 0, 4);
+  const k = emptyKpis();
+  const turns: unknown[] = [];
+  applyCv(table, s, ev, 20_000, k, [], turns);
+  assert.deepEqual([k.walkaways, k.turns, k.revenueIdr, turns.length], [0, 0, 0, 0], "the flicker counts nowhere");
+  applyCv(table, r, real, 30_000, k, [], turns);
+  assert.equal(k.walkaways, 1);
+  assert.ok(k.lostRevenueIdr > 0);
+  assert.equal(turns.length, 1, "one (unserved) camera turn, matching the one walk-away");
+});
+
+test("floor engine: the demo clip looping or the page reloading starts a fresh session (turns, alerts, KPIs)", () => {
+  try {
+    floorEngine.start();
+    floorEngine.setSource("demo");
+    floorEngine.setQuads([quadFromRoi({ x: 0.4, y: 0.4, w: 0.2, h: 0.2 })], "test zone");
+    const turn = { id: "TT1", tableId: "T1", tableName: "Meja 1", waitSec: 3, diningSec: 0, cleaningSec: 0, peakGuests: 1, served: false, slaBreached: false, completedAt: 1, source: "demo" as const };
+    const simTurn = { ...turn, id: "TT2", source: "sim" as const };
+    const dirty = () => setState({ turns: [turn, simTurn], kpis: { ...emptyKpis(), turns: 8, walkaways: 0, revenueIdr: 680_000 } });
+
+    // The clip loops: VisionMonitor's onLoop.
+    dirty();
+    floorEngine.resetTableStates("demo clip replay 2", true);
+    assert.equal(getState().kpis.turns, 0);
+    assert.deepEqual(getState().turns.map((t) => t.id), ["TT2"], "only this source's turns go");
+    assert.equal(getState().tables.length, 1, "the zones stay");
+
+    // A page reload: the engine resumes the saved source with keepKpis.
+    dirty();
+    floorEngine.setSource("demo", true);
+    assert.equal(getState().kpis.turns, 0);
+    assert.deepEqual(getState().turns.map((t) => t.id), ["TT2"]);
+    assert.equal(getState().tables.length, 1, "the calibrated zones are kept, their state is not");
+    assert.equal(getState().tables[0].status, "AVAILABLE");
+
+    // A live camera keeps its session over a reload (its guests were still sitting there).
+    floorEngine.setSource("webcam");
+    setState({ turns: [{ ...turn, source: "webcam" }], kpis: { ...emptyKpis(), turns: 2 } });
+    floorEngine.setSource("webcam", true);
+    assert.equal(getState().kpis.turns, 2);
+    assert.equal(getState().turns.length, 1);
+  } finally {
+    floorEngine.stop();
+  }
 });

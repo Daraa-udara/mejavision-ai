@@ -18,6 +18,12 @@ export interface WorkerDet {
   stage: 1 | 2;
 }
 
+/** Debug only: a raw candidate box and why it was or was not sent on. */
+export interface RawDet extends WorkerDet {
+  /** "kept", or the reason it was dropped in the worker. */
+  verdict: "kept" | "class not used" | "below stage floor" | "stage 2 keeps small items only" | "suppressed by NMS";
+}
+
 export interface CropRequest {
   key: string;
   roi: ROI;
@@ -27,7 +33,8 @@ export type ToWorker =
   | { type: "init"; tier: ModelTier; cropModel?: CropModel | null }
   /** Table tops to sample as 64×64 patches (geometry.quadGrid), sent when zones change. */
   | { type: "tables"; tables: { key: string; grid: Float32Array }[] }
-  | { type: "frame"; id: number; bitmap: ImageBitmap; crops: CropRequest[]; gain: number; patches: boolean };
+  /** `debug`: also return every raw candidate (score >= 0.05) with the reason it was kept or dropped. */
+  | { type: "frame"; id: number; bitmap: ImageBitmap; crops: CropRequest[]; gain: number; patches: boolean; debug?: boolean };
 
 export interface WorkerInfo {
   /** e.g. "D-FINE-S (Apache-2.0)" or "COCO-SSD mobilenet_v2". */
@@ -36,6 +43,8 @@ export interface WorkerInfo {
   backend: string;
   /** The ONNX model could not load: running the COCO-SSD fallback. */
   fallback: boolean;
+  /** Why the preferred model did not load (each failed attempt), when anything failed. */
+  fallbackReason?: string;
 }
 
 export type FromWorker =
@@ -49,5 +58,6 @@ export type FromWorker =
       stage2Ms: number;
       crops: number;
       patches: { key: string; data: Float32Array }[];
+      raw?: RawDet[];
     }
   | { type: "error"; id: number; error: string };

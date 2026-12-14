@@ -1,5 +1,7 @@
 // Browser side of the optional AI dish check (/api/vision/verify-table).
-// Any failure (no key, offline, rate limit) answers null: the camera carries on.
+// Any failure (no key, offline, rate limit) answers no verdict, with the
+// reason in `error` for the table's note: the camera carries on.
+// A cancelled request answers null.
 
 import type { VerifyRequest, VerifyResult } from "./cvEngine";
 
@@ -22,11 +24,30 @@ async function postVerify(q: VerifyRequest, evalRun: boolean): Promise<VerifyRes
       body: verifyBody(q, evalRun),
       signal: q.signal,
     });
-    if (!r.ok) return null;
-    return (await r.json()) as VerifyResult;
-  } catch {
-    return null;
+    if (!r.ok) return { verdict: null, error: httpError(r.status, r.headers.get("Retry-After")) };
+    const j = (await r.json()) as VerifyResult;
+    if (!j.verdict && !j.error) return { ...j, error: attemptsError(j.attempts) };
+    if (!j.verdict && j.attempts?.length) return { ...j, error: `${j.error} (${attemptsSummary(j.attempts)})` };
+    return j;
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") return null;
+    return { verdict: null, error: "offline or the server could not be reached" };
   }
+}
+
+/** Why the server refused, in words for the table's note. */
+export function httpError(status: number, retryAfter: string | null): string {
+  if (status === 401) return "signed out (sign in again)";
+  if (status === 429) return `rate limited${retryAfter ? `, next check in ${retryAfter}s` : ""}`;
+  if (status === 413) return "picture too large";
+  if (status >= 500) return `server error ${status}`;
+  return `refused (HTTP ${status})`;
+}
+
+const attemptsSummary = (a: NonNullable<VerifyResult["attempts"]>) => a.map((x) => `${x.model} ${x.status || "timeout"}`).join(", ");
+
+function attemptsError(a: VerifyResult["attempts"]): string {
+  return a?.length ? `every model failed (${attemptsSummary(a)})` : "no answer from the server";
 }
 
 /** Whether the server has a vision AI key (null: unknown, e.g. offline or signed out). */

@@ -463,6 +463,8 @@ export function activeTimerMs(t: TableState, now: number): number {
     case "DIRTY":
       return t.dirtySince !== null ? now - t.dirtySince : 0;
     default:
-      return now - t.statusSince;
+      // A free table has no running timer: 00:00, as on the camera overlay and
+      // in "What the AI Sees" (stayMs and cleaningMs are 0 for an empty table).
+      return 0;
   }
 }

@@ -18,7 +18,7 @@ import { withRetries } from "./readiness";
 import * as ort from "onnxruntime-web/webgpu";
 import { COCO80, groupOf } from "../visionClasses";
 import { nms } from "./geometry";
-import type { CropRequest, FromWorker, ToWorker, WorkerDet } from "./cvProtocol";
+import type { CropRequest, FromWorker, RawDet, ToWorker, WorkerDet } from "./cvProtocol";
 
 const ORT_VERSION = "1.31.1";
 const SIZE = 640;
@@ -52,12 +52,14 @@ const modelUrl = (tier: DfineKey, file: string) => `https://huggingface.co/${DFI
 /** Lowest score sent to the main thread (the calibration sliders filter further). */
 const MIN_SCORE_STAGE1 = 0.2;
 const MIN_SCORE_STAGE2 = 0.12;
+/** Debug passes: candidates down to this score are returned, with the reason each was dropped. */
+const DEBUG_FLOOR = 0.05;
 
 interface Detector {
   name: string;
   backend: string;
   fallback: boolean;
-  /** Boxes in 0..1 of the 640×640 (or region) input. */
+  /** Boxes in 0..1 of the 640×640 (or region) input, every COCO class (the caller keeps the ones it uses). */
   run(img: ImageData, minScore: number): Promise<{ label: string; score: number; x: number; y: number; w: number; h: number }[]>;
 }
 
@@ -95,8 +97,14 @@ async function onnxDetector(tier: DfineKey, gpuOnly = false): Promise<Detector> 
   if (!session) {
     if (gpuOnly) throw new Error("WebGPU unavailable");
     post({ type: "progress", text: `Loading ${DFINE[tier].name} (WebAssembly)…` });
-    session = await ort.InferenceSession.create(modelUrl(tier, "model_fp16.onnx"), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
-    backend = `Worker · ONNX WASM ×${threads}`;
+    // Half-precision weights first (half the download); full precision if this browser's WASM build rejects them.
+    try {
+      session = await ort.InferenceSession.create(modelUrl(tier, "model_fp16.onnx"), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+    } catch (e) {
+      console.warn("[cv worker] fp16 model failed on WebAssembly, trying fp32:", e);
+      session = await ort.InferenceSession.create(modelUrl(tier, "model.onnx"), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+    }
+    backend = `Worker · ONNX WASM ×${threads}${self.crossOriginIsolated ? "" : " (not isolated)"}`;
   }
   const s = session;
   const input = s.inputNames[0];
@@ -129,7 +137,7 @@ async function onnxDetector(tier: DfineKey, gpuOnly = false): Promise<Detector> 
           }
         }
         const label = COCO80[cls];
-        if (!label || !groupOf(label)) continue;
+        if (!label) continue;
         const score = 1 / (1 + Math.exp(-best));
         if (score < minScore) continue;
         const cx = boxes[q * 4],
@@ -161,9 +169,7 @@ async function cocoDetector(): Promise<Detector> {
     fallback: true,
     async run(img, minScore) {
       const preds = await model.detect(img, 60, minScore);
-      return preds
-        .filter((p) => groupOf(p.class))
-        .map((p) => ({
+      return preds.map((p) => ({
           label: p.class,
           score: p.score,
           x: p.bbox[0] / img.width,
@@ -199,27 +205,40 @@ function region(bitmap: ImageBitmap, r: { x: number; y: number; w: number; h: nu
 
 const SMALL = new Set(["utensil", "food", "personal"]);
 
+/** Why a candidate is not sent on (null: it is), the same rules for normal and debug passes. */
+function dropReason(d: WorkerDet): RawDet["verdict"] | null {
+  const group = groupOf(d.label);
+  if (!group) return "class not used";
+  if (d.score < (d.stage === 1 ? MIN_SCORE_STAGE1 : MIN_SCORE_STAGE2)) return "below stage floor";
+  if (d.stage === 2 && !SMALL.has(group)) return "stage 2 keeps small items only"; // stage 2 is for the small things on the table
+  return null;
+}
+
 async function onFrame(m: Extract<ToWorker, { type: "frame" }>) {
   const { bitmap } = m;
   try {
     if (!detector) throw new Error("model not loaded");
     const t0 = performance.now();
     const full = { x: 0, y: 0, w: 1, h: 1 };
-    const s1 = await detector.run(region(bitmap, full, m.gain), MIN_SCORE_STAGE1);
-    const dets: WorkerDet[] = s1.map((d) => ({ ...d, stage: 1 }));
+    const s1 = await detector.run(region(bitmap, full, m.gain), m.debug ? DEBUG_FLOOR : MIN_SCORE_STAGE1);
+    const cands: WorkerDet[] = s1.map((d) => ({ ...d, stage: 1 }));
     const t1 = performance.now();
     for (const c of m.crops as CropRequest[]) {
       const r = c.roi;
-      const s2 = await (cropDetector ?? detector).run(region(bitmap, r, m.gain), MIN_SCORE_STAGE2);
-      for (const d of s2) {
-        if (!SMALL.has(groupOf(d.label) ?? "")) continue; // stage 2 is for the small things on the table
-        dets.push({ label: d.label, score: d.score, x: r.x + d.x * r.w, y: r.y + d.y * r.h, w: d.w * r.w, h: d.h * r.h, stage: 2 });
-      }
+      const s2 = await (cropDetector ?? detector).run(region(bitmap, r, m.gain), m.debug ? DEBUG_FLOOR : MIN_SCORE_STAGE2);
+      for (const d of s2) cands.push({ label: d.label, score: d.score, x: r.x + d.x * r.w, y: r.y + d.y * r.h, w: d.w * r.w, h: d.h * r.h, stage: 2 });
     }
     const t2 = performance.now();
+    const passed = cands.filter((d) => dropReason(d) === null);
+    const dets = nms(passed, 0.5);
+    let raw: RawDet[] | undefined;
+    if (m.debug) {
+      const kept = new Set(dets);
+      raw = cands.map((d) => ({ ...d, verdict: dropReason(d) ?? (kept.has(d) ? "kept" : "suppressed by NMS") }));
+    }
     const patches = m.patches ? samplePatches(bitmap, m.gain) : [];
     post(
-      { type: "result", id: m.id, dets: nms(dets, 0.5), stage1Ms: t1 - t0, stage2Ms: t2 - t1, crops: m.crops.length, patches },
+      { type: "result", id: m.id, dets, stage1Ms: t1 - t0, stage2Ms: t2 - t1, crops: m.crops.length, patches, raw },
       patches.map((p) => p.data.buffer),
     );
   } catch (e) {
@@ -272,14 +291,32 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     return;
   }
   if (m.type === "init") {
+    // Every failed attempt is reported with the model that came up, so a
+    // fallback on someone's browser says why (it was only in the console).
+    const failures: string[] = [];
+    const why = (what: string, e: unknown) => failures.push(`${what}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 240));
+    detector = null;
     try {
       detector = await withRetries(() => onnxDetector(m.tier), retrying("detector"));
     } catch (err) {
-      console.warn("[cv worker] ONNX model unavailable, falling back to COCO-SSD:", err);
+      why(DFINE[m.tier].name, err);
+      console.warn("[cv worker] ONNX model unavailable:", err);
+    }
+    // D-FINE-S did not load (memory, a blocked download): the smaller D-FINE-N
+    // is still far better than COCO-SSD, so it is tried before the fallback.
+    if (!detector && m.tier === "full") {
+      try {
+        detector = await onnxDetector("lite");
+      } catch (err) {
+        why(DFINE.lite.name, err);
+      }
+    }
+    if (!detector) {
+      console.warn("[cv worker] falling back to COCO-SSD:", failures.join(" | "));
       try {
         detector = await cocoDetector();
       } catch (err2) {
-        post({ type: "error", id: -1, error: `No detector could load: ${String(err2)}` });
+        post({ type: "error", id: -1, error: `No detector could load: ${String(err2)} (${failures.join(" | ")})` });
         return;
       }
     }
@@ -300,6 +337,6 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       }
     }
     const name = cropDetector ? `${detector.name} + ${cropDetector.name.replace(" (Apache-2.0)", "")} crops` : detector.name;
-    post({ type: "ready", model: name, backend: detector.backend, fallback: detector.fallback });
+    post({ type: "ready", model: name, backend: detector.backend, fallback: detector.fallback, ...(failures.length ? { fallbackReason: failures.join(" | ") } : {}) });
   }
 };

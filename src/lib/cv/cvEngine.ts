@@ -17,17 +17,17 @@
 import type { CvObservation, ROI } from "../types";
 import { GROUP_META, PLATED_ITEM, groupOf, isSmall, type VisionGroup } from "../visionClasses";
 import { CvClient } from "./cvClient";
-import type { CropModel, CropRequest, ModelTier, WorkerDet } from "./cvProtocol";
+import type { CropModel, CropRequest, ModelTier, RawDet, WorkerDet } from "./cvProtocol";
 import type { CvPhase } from "./cvStateMachine";
 import { liveGate } from "./readiness";
 import { STARTUP_SCAN_MS, cleaningCheckNeeded, isLowResTable, liveStartupCrops, startupCropsPerFrame, startupOrder, waitingTrigger } from "./verifyPolicy";
 import { AiVerifyLedger, type VerifyReason, type VerifyRequest, type VerifyResult } from "./aiVerifyLedger";
-import { ChairMemory, PersonTracker, TRACKER_CONFIG, associate, leavingTables, type Association, type SeatTable, type Track } from "./cvTracker";
+import { ChairMemory, FALLBACK_SCORE_SCALE, FALLBACK_SEAT_RULES, PersonTracker, SEAT_RULES, TRACKER_CONFIG, associate, leavingTables, type Association, type SeatTable, type Track } from "./cvTracker";
 import { itemsOn, tableEvidence } from "./evidence";
-import { apronOf, boxInPoly, iou, mapPoint, nms, polyBounds, quadGrid, squareCrop, squareToQuad, type Pt, type Quad } from "./geometry";
+import { apronOf, boxInPoly, inPoly, iou, mapPoint, nms, polyBounds, quadGrid, squareCrop, squareToQuad, type Pt, type Quad } from "./geometry";
 import { analyzePlate, isPlatePositive, sameCircle, type PlateResult } from "../plateAnalyzer";
 import { loadTableClassifier, type TableClassifier } from "../tableClassifier";
-import { PATCH, SurfaceMonitor, surfaceMask, type SurfaceVerdict } from "./surfaceDiff";
+import { MAX_AUTO_CLUTTER, PATCH, SurfaceMonitor, surfaceMask, type SurfaceVerdict } from "./surfaceDiff";
 
 export interface EngineTable {
   id: string;
@@ -68,6 +68,8 @@ export interface SurfaceView {
   score: number;
   dirty: boolean;
   hasReference: boolean;
+  /** No reference yet: the table top looks too busy to be taken as empty automatically. */
+  cluttered?: boolean;
   blobSeconds: number;
   lighting: boolean;
 }
@@ -79,6 +81,8 @@ export interface EngineDiagnostics {
   model: string;
   backend: string;
   fallback: boolean;
+  /** Why the preferred detector did not load (each failed attempt), when anything failed. */
+  fallbackReason?: string;
   stage1Ms: number;
   stage2Ms: number;
   /** Passes per second actually achieved. */
@@ -87,13 +91,33 @@ export interface EngineDiagnostics {
   intervalMs: number;
   tracks: number;
   cropsPerPass: number;
-  /** Table-top classifier (SigLIP2, full tier only). */
+  /** Table-top classifier (SigLIP2: full tier, or any tier on the fallback detector). */
   tableCheck?: "off" | "loading" | "ready" | "failed";
+  /** Why the table-top classifier failed to load. */
+  tableCheckError?: string;
   /** One table-top classification (ms). */
   tableCheckMs?: number;
 }
 
 export type { VerifyReason, VerifyRequest, VerifyResult } from "./aiVerifyLedger";
+
+/** One raw candidate box of a debug pass (CvEngine.inspectFrame), with what happened to it. */
+export interface InspectRow {
+  stage: 1 | 2;
+  label: string;
+  score: number;
+  /** [x, y, w, h] in the video's pixels. */
+  bbox: [number, number, number, number];
+  /** Dropped in the worker, and why ("kept" if it was sent on). */
+  worker: RawDet["verdict"];
+  /** What the engine does with a box the worker sent on (its score bars), else "–". */
+  engine: string;
+  /** The zone whose seating apron holds the box's bottom centre (people) or centre (items). */
+  table: string;
+}
+
+/** A failed table-top classifier is tried again this much later (twice at most): a network blip must not turn it off for good. */
+const CLASSIFIER_RETRY_MS = 60_000;
 /** People already at a table this soon after the camera started were there before it (it joined mid-service). */
 const BOOT_WINDOW_MS = 500;
 /** ...and once all of a table's guests have sat still this long, the party is confirmed without the full wait. */
@@ -216,6 +240,8 @@ export class CvEngine {
    */
   private classifier: TableClassifier | null = null;
   private classifierState: "off" | "loading" | "ready" | "failed" = "off";
+  private classifierFailedAt = 0;
+  private classifierTries = 0;
   readonly scenes = new Map<string, { score: number; t: number; key: string }>();
   /**
    * Plate / glass rim check (plateAnalyzer: white ceramic, edges, round rims)
@@ -380,7 +406,8 @@ export class CvEngine {
       this.warmed = false;
       this.clientTier = tier;
       this.geo.clear(); // re-send the table grids to the new worker
-      this.diag = { ...this.diag, status: "ready", progress: undefined, model: c.info.model, backend: c.info.backend, fallback: c.info.fallback };
+      this.diag = { ...this.diag, status: "ready", progress: undefined, model: c.info.model, backend: c.info.backend, fallback: c.info.fallback, fallbackReason: c.info.fallbackReason };
+      if (c.info.fallbackReason) console.warn(`[cv] ${c.info.fallback ? "fallback detector in use" : "preferred model failed"}: ${c.info.fallbackReason}`);
       void this.loadClassifier();
     } catch (e) {
       this.diag = { ...this.diag, status: "error", error: e instanceof Error ? e.message : String(e) };
@@ -388,27 +415,41 @@ export class CvEngine {
     this.emit();
   }
 
-  /** The table-top classifier, full tier only (63 MB, loaded once; a failure only turns it off). */
+  /**
+   * The whole-crop table check runs on the full tier, and on any tier when
+   * the detector is the COCO-SSD fallback: a weak detector that misses
+   * plates needs the whole-crop look most.
+   */
+  private wantsClassifier(): boolean {
+    return this.deps.tier() === "full" || this.diag.fallback;
+  }
+
+  /** The table-top classifier (63 MB, loaded once; a failure is retried twice, a minute apart). */
   private async loadClassifier(): Promise<void> {
-    if (this.deps.tier() !== "full" || this.classifierState === "loading" || this.classifierState === "ready" || this.classifierState === "failed") return;
+    if (!this.wantsClassifier() || this.classifierState === "loading" || this.classifierState === "ready") return;
+    if (this.classifierState === "failed" && (this.classifierTries >= 3 || performance.now() - this.classifierFailedAt < CLASSIFIER_RETRY_MS)) return;
     this.classifierState = "loading";
-    this.diag = { ...this.diag, tableCheck: "loading" };
+    this.classifierTries++;
+    this.diag = { ...this.diag, tableCheck: "loading", tableCheckError: undefined };
     this.emit();
+    let error: string | undefined;
     try {
       this.classifier = await loadTableClassifier();
       this.classifierState = "ready";
     } catch (e) {
       console.warn("[cv] table-top classifier unavailable:", e);
+      error = e instanceof Error ? e.message : String(e);
       this.classifierState = "failed";
+      this.classifierFailedAt = performance.now();
     }
-    this.diag = { ...this.diag, tableCheck: this.classifierState };
+    this.diag = { ...this.diag, tableCheck: this.classifierState, tableCheckError: error };
     this.emit();
   }
 
   /** Classify the next table (round robin). Returns the job, or null when nothing was started. */
   private classifyNext(frame: HTMLCanvasElement | HTMLVideoElement, tables: EngineTable[], now: number): Promise<void> | null {
     const c = this.classifier;
-    if (!c || this.deps.tier() !== "full" || !tables.length || c.busy) return null;
+    if (!c || !this.wantsClassifier() || !tables.length || c.busy) return null;
     const t = tables[this.sceneRr++ % tables.length];
     const key = this.geo.get(t.id)?.key ?? "";
     const started = performance.now();
@@ -460,7 +501,10 @@ export class CvEngine {
     const key = this.geo.get(t.id)?.key ?? "";
     if (!p || p.key !== key || p.t > now || now - p.t > CROP_HOLD_MS) return false;
     const base = this.plateBase.get(key) ?? null;
-    if (empty && !p.used && p.res.score < 0.5) {
+    // The empty level is not learned from a table top that looks too busy to be empty (plates of guests the detector missed).
+    const clutter = this.monitors.get(t.id)?.clutter ?? null;
+    const plain = clutter === null || clutter <= MAX_AUTO_CLUTTER;
+    if (empty && plain && !p.used && p.res.score < 0.5) {
       this.plateBase.set(key, base === null ? p.res.score : base * 0.85 + p.res.score * 0.15);
       p.used = true;
     }
@@ -529,6 +573,56 @@ export class CvEngine {
     return r.dets;
   }
 
+  /**
+   * Debug / calibration only: runs one pass on the frame on screen (also
+   * while paused) with every table zoomed, and returns every raw candidate
+   * box down to 0.05: label, score, box, and why the worker or the engine
+   * dropped it. Nothing is fed to the tracker or the tables.
+   */
+  async inspectFrame(): Promise<InspectRow[]> {
+    const client = this.client;
+    const v = this.deps.video;
+    if (!client || !v.videoWidth) throw new Error("the detector is not ready yet");
+    const tables = this.deps.getTables();
+    this.syncTables(client, tables);
+    const aspect = v.videoWidth / v.videoHeight;
+    const crops = tables.map((t) => ({ key: t.id, roi: squareCrop(polyBounds(t.quad), 0.15, aspect) }));
+    const r = await client.infer(await createImageBitmap(v), crops, this.deps.getGain(), false, true);
+    const st = this.deps.getSettings();
+    const minNew = this.diag.fallback ? st.large * FALLBACK_SCORE_SCALE : st.large;
+    const W = v.videoWidth,
+      H = v.videoHeight;
+    const aprons = tables.map((t) => ({ name: t.name ?? t.id, apron: this.geo.get(t.id)?.apron ?? apronOf(t.quad) }));
+    return (r.raw ?? [])
+      .map((d) => {
+        let engine = "–";
+        if (d.verdict === "kept") {
+          if (d.label === "person")
+            engine =
+              d.score < TRACKER_CONFIG.lowScore
+                ? `dropped: below the tracker's low score ${TRACKER_CONFIG.lowScore}`
+                : d.score < minNew
+                  ? `only keeps a seated guest's track alive (a new person needs ${minNew.toFixed(2)})`
+                  : "person: can start a track";
+          else if (isSmall(d.label)) engine = d.score < st.small ? `dropped: below the small-item bar ${st.small}` : "table item";
+          else engine = d.score < st.large ? `dropped: below the large bar ${st.large}` : "kept";
+        }
+        const px = d.x + d.w / 2,
+          py = d.label === "person" ? d.y + d.h : d.y + d.h / 2;
+        const table = aprons.find((a) => inPoly(px, py, a.apron))?.name ?? "";
+        return {
+          stage: d.stage,
+          label: d.label,
+          score: Math.round(d.score * 1000) / 1000,
+          bbox: [Math.round(d.x * W), Math.round(d.y * H), Math.round(d.w * W), Math.round(d.h * H)] as [number, number, number, number],
+          worker: d.verdict,
+          engine,
+          table,
+        };
+      })
+      .sort((a, b) => a.stage - b.stage || b.score - a.score);
+  }
+
   // ---- loop ----------------------------------------------------------------
 
   private async loop(epoch: number) {
@@ -587,6 +681,7 @@ export class CvEngine {
       // Not awaited: the classifier runs in its own worker beside the
       // detector, one table every 0.8 s (1.5 s when the detector itself is on
       // the CPU), and not on a brightened dark picture it was not made for.
+      if (this.classifierState === "failed") void this.loadClassifier(); // retried a minute later (at most twice)
       const sceneGap = /webgpu/i.test(this.diag.backend) ? 800 : 1_500;
       if (this.deps.getGain() <= 1.05 && t0 - this.lastSceneAt >= sceneGap) void this.classifyNext(v, tables, t0);
       let bitmap: ImageBitmap;
@@ -728,7 +823,9 @@ export class CvEngine {
     this.seenTables = this.seenTables.filter((x) => now - x.t < 10_000 && x.t <= now);
     for (const d of dets) if (d.label === "dining table") this.seenTables.push({ box: { x: d.x, y: d.y, w: d.w, h: d.h }, score: d.score, t: now });
 
-    const tracks = this.tracker.update(persons, now, st.large);
+    // The fallback detector scores people lower: its bars are scaled to match.
+    const fallback = this.diag.fallback;
+    const tracks = this.tracker.update(persons, now, fallback ? st.large * FALLBACK_SCORE_SCALE : st.large);
     this.chairs.update(liveChairs, now);
     const seatTables: SeatTable[] = tables.map((t) => ({
       id: t.id,
@@ -745,7 +842,7 @@ export class CvEngine {
     )
       .filter((b) => !zoneRois.some((z) => iou(z, b) > 0.1 || (b.x + b.w / 2 > z.x && b.x + b.w / 2 < z.x + z.w && b.y + b.h / 2 > z.y && b.y + b.h / 2 < z.y + z.h)))
       .map((b) => ({ x: b.x, y: b.y, w: b.w, h: b.h }));
-    const assoc = associate(tracks, seatTables, this.chairs.boxes(), now, undefined, { aspect: this.tracker.frameAspect, others });
+    const assoc = associate(tracks, seatTables, this.chairs.boxes(), now, fallback ? FALLBACK_SEAT_RULES : SEAT_RULES, { aspect: this.tracker.frameAspect, others });
     this.lastAssoc = assoc;
     const byTrack = new Map<string, Association>(assoc.map((a) => [a.trackId, a]));
     const held = this.tracker.heldSeats(now);
@@ -835,6 +932,7 @@ export class CvEngine {
           score: verdict.result?.score ?? 0,
           dirty: verdict.dirty,
           hasReference: verdict.hasReference,
+          cluttered: !!verdict.cluttered,
           blobSeconds: verdict.blobSeconds,
           lighting: !!verdict.result?.lighting,
         });

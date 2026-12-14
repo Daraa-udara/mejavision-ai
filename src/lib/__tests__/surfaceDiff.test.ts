@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PATCH, SurfaceMonitor, compareSurface, surfaceMask } from "../cv/surfaceDiff";
+import { MAX_AUTO_CLUTTER, PATCH, SurfaceMonitor, compareSurface, patchClutter, surfaceMask } from "../cv/surfaceDiff";
 import { isValidQuad, mapPoint, nms, quadGrid, squareCrop, squareToQuad, type Quad } from "../cv/geometry";
 
 /** A wood-grain table top: stripes plus fine noise (deterministic). */
@@ -62,7 +62,9 @@ test("a person's arm (masked: box dilated by 12%) and a laptop (masked) are not 
 });
 
 test("the dish must last 2.0 s; the reference adapts slowly while the table is empty", () => {
-  const m = new SurfaceMonitor();
+  // The fixture's grain is far stronger than any real table measured (clutter 12.8 vs at most 11.8);
+  // this test is about persistence and adaptation, the clutter guard has its own tests below.
+  const m = new SurfaceMonitor(2_000, 10_000, 0.015, Infinity);
   const ctx = { empty: true, motion: false, sensitivity: 0.5 };
   // No reference yet: captured after 10 s empty and still.
   for (let t = 0; t <= 10_000; t += 500) m.update(table(), all(), t, ctx);
@@ -101,4 +103,39 @@ test("geometry: homography corners, valid quads, square crops, class-aware NMS",
     { label: "bowl", score: 0.6, x: 0.1, y: 0.1, w: 0.1, h: 0.1 },
   ]);
   assert.deepEqual(kept.map((k) => `${k.label}${k.score}`), ["cup0.9", "bowl0.6"]);
+});
+
+/** A plain wooden top (grain as weak as the demo clip's empty tables measure). */
+const plainTable = () => {
+  const p = new Float32Array(PATCH * PATCH);
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  for (let y = 0; y < PATCH; y++) for (let x = 0; x < PATCH; x++) p[y * PATCH + x] = 110 + 8 * Math.sin(x * 0.9 + y * 0.15) + 6 * rnd();
+  return p;
+};
+
+test("auto-reference: a plain empty table is captured after 10 s, a table covered in plates never is", () => {
+  const ctx = { empty: true, motion: false, sensitivity: 0.5 };
+  const plain = new SurfaceMonitor();
+  for (let t = 0; t <= 10_000; t += 500) plain.update(plainTable(), all(), t, ctx);
+  assert.ok(plain.ref, "plain table captured");
+
+  // Mid-service: diners the detector misses, their plates on the table, "empty" for a minute.
+  const plated = withPlate(withPlate(withPlate(plainTable(), 16, 18, 11), 44, 20, 10), 30, 46, 13);
+  assert.ok(patchClutter(plated, all()) > MAX_AUTO_CLUTTER, "three plates read as cluttered");
+  const m = new SurfaceMonitor();
+  let v;
+  for (let t = 0; t <= 60_000; t += 500) v = m.update(plated, all(), t, ctx);
+  assert.equal(m.ref, null, "the plated top never became the empty reference");
+  assert.equal(v!.cluttered, true);
+  // The manual "Calibrate empty table" is never refused.
+  m.capture(plated, 61_000);
+  assert.ok(m.ref);
+});
+
+test("clutter is measured only where the table top is visible; too little visible is not plain", () => {
+  const plated = withPlate(withPlate(withPlate(plainTable(), 16, 18, 11), 44, 20, 10), 30, 46, 13);
+  const none = new Uint8Array(PATCH * PATCH);
+  assert.equal(patchClutter(plated, none), Infinity);
+  assert.ok(patchClutter(plainTable(), all()) < MAX_AUTO_CLUTTER);
 });

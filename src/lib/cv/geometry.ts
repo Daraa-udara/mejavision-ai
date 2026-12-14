@@ -108,11 +108,30 @@ export function isValidQuad(q: readonly Pt[]): q is Quad {
 }
 
 /**
+ * The same table top with its corners in the order the rest of the code
+ * relies on: clockwise on screen, starting with the far (top) edge, so
+ * corners 0 and 1 are the far edge and 2 and 3 the near one, whatever order
+ * they were clicked, saved or dragged into.
+ */
+export function canonicalQuad(q: readonly Pt[]): Quad {
+  const cx = (q[0].x + q[1].x + q[2].x + q[3].x) / 4,
+    cy = (q[0].y + q[1].y + q[2].y + q[3].y) / 4;
+  // Ascending angle with y pointing down is clockwise on screen.
+  const pts = [...q].sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+  // The far edge: the side whose two corners sit highest in the picture.
+  let k = 0;
+  for (let i = 1; i < 4; i++) if (pts[i].y + pts[(i + 1) % 4].y < pts[k].y + pts[(k + 1) % 4].y - 1e-12) k = i;
+  return [0, 1, 2, 3].map((j) => pts[(k + j) % 4]) as Quad;
+}
+
+/**
  * The seating apron around a table top: where the people who sit at it
  * stand out in the picture. Wider than the table on every side, and taller
- * upwards, because a guest behind the table is seen above it.
+ * upwards, because a guest behind the table is seen above it. Corners come
+ * back in canonical order (see canonicalQuad): 0, 1 far, 2, 3 near.
  */
-export function apronOf(q: Quad): Pt[] {
+export function apronOf(q0: Quad): Pt[] {
+  const q = canonicalQuad(q0);
   const c = centroid(q);
   const b = polyBounds(q);
   const sx = 1.65,

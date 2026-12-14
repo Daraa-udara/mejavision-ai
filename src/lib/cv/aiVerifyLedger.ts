@@ -36,9 +36,13 @@ export interface VerifyResult {
   cached?: boolean;
   /** Every model tried, in order (failover and second opinion). */
   attempts?: { model: string; status: number; ms: number; ok: boolean }[];
+  /** No verdict: why (signed out, rate limited, no key on the server, every model failed, offline). */
+  error?: string;
 }
 
 export type VerifySender = (q: VerifyRequest) => Promise<VerifyResult | null>;
+
+const CHECKING = "AI Dish Verify: checking…";
 
 const isWaitReason = (r: VerifyReason): r is WaitReason => r === "lowres" || r === "boot" || r === "waiting" || r === "retry";
 
@@ -102,6 +106,8 @@ export class AiVerifyLedger {
     this.controller = new AbortController();
     this.gen++;
     for (const c of this.checks.values()) c.inFlight = false;
+    // Cancelled checks will never answer: their "checking…" notes go.
+    for (const [id, n] of this.notes) if (n === CHECKING) this.notes.delete(id);
   }
 
   /** Camera stopped or switched, clip looped, zones changed: cancel and forget every table's AI evidence. */
@@ -127,6 +133,8 @@ export class AiVerifyLedger {
     }
     const gen = this.gen;
     const seat = this.seating.get(tableId) ?? 0;
+    // Seen on the table while the answer is on its way (it can take 10-25 s).
+    if (!this.notes.has(tableId)) this.notes.set(tableId, CHECKING);
     return this.send({ ...q, signal: this.controller.signal })
       .then((r) => {
         // Reset or stopped since it was asked: the answer is about a scene that is gone.
@@ -140,6 +148,8 @@ export class AiVerifyLedger {
             checks.failures++;
             checks.lastFailed = true;
           }
+          // Said on the table instead of nothing (cancelled requests answer null and say nothing).
+          if (r?.error && sameParty) this.notes.set(tableId, `AI check failed: ${r.error}`);
           return;
         }
         if (waitCheck) checks.lastFailed = false;

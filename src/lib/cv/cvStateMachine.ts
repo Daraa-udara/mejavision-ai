@@ -42,6 +42,12 @@ export interface CvConfig {
   strayItemsMs: number;
   /** Items seen within this window still count as "on the table" when guests leave. */
   leftoverWindowMs: number;
+  /**
+   * A party that was never served and stayed less than this was not a real
+   * party (a false seat, someone who sat down for a moment): its departure is
+   * neither a walk-away nor a completed turn.
+   */
+  minWalkawayMs: number;
 }
 
 export const CV_CONFIG: CvConfig = {
@@ -54,6 +60,7 @@ export const CV_CONFIG: CvConfig = {
   cleanClearMs: 3_000,
   strayItemsMs: 4_000,
   leftoverWindowMs: 2_000,
+  minWalkawayMs: 8_000,
 };
 
 /** What the camera saw at one table, one tick. */
@@ -137,7 +144,7 @@ export type CvEvent =
   | { kind: "SERVED"; waitMs: number; boot: boolean }
   | { kind: "AWAY" }
   | { kind: "RETURNED" }
-  | { kind: "LEFT"; stayMs: number; guests: number; leftovers: boolean; walkaway: boolean }
+  | { kind: "LEFT"; stayMs: number; guests: number; leftovers: boolean; walkaway: boolean; brief?: boolean }
   | { kind: "STRAY_ITEMS" }
   | { kind: "CLEANED"; cleaningMs: number }
   | { kind: "TURN"; turn: TurnSummary };
@@ -184,10 +191,12 @@ function endSession(s: CvTableState, now: number): CvTableState {
   };
 }
 
-function turnOf(s: CvTableState, cleaningMs: number): TurnSummary | null {
+/** The completed turn, or null when there was none (nobody seated, or an unserved stay under `minStayMs`). */
+function turnOf(s: CvTableState, cleaningMs: number, minStayMs: number): TurnSummary | null {
   if (s.seatedAt === null) return null;
   const left = s.leftAt ?? s.lastSeenAt ?? s.seatedAt;
   const served = s.diningAt !== null;
+  if (!served && left - s.seatedAt < minStayMs) return null;
   return {
     seatedAt: s.seatedAt,
     waitMs: Math.max(0, (served ? s.diningAt! : left) - s.seatedAt),
@@ -242,11 +251,13 @@ export function stepCv(prev: CvTableState, input: CvInput, now: number, cfg: CvC
   const depart = (st: CvTableState): CvTableState => {
     const leftAt = st.lastSeenAt ?? now;
     const stayMs = st.seatedAt !== null ? Math.max(0, leftAt - st.seatedAt) : 0;
-    const walkaway = st.awayFrom === "WAITING" && st.diningAt === null;
-    events.push({ kind: "LEFT", stayMs, guests: st.peakGuests, leftovers: itemsOn, walkaway });
+    // Never served and gone within seconds: a flicker, not a party that gave up waiting.
+    const brief = st.diningAt === null && stayMs < cfg.minWalkawayMs;
+    const walkaway = st.awayFrom === "WAITING" && st.diningAt === null && !brief;
+    events.push({ kind: "LEFT", stayMs, guests: st.peakGuests, leftovers: itemsOn, walkaway, ...(brief ? { brief } : {}) });
     const left: CvTableState = { ...st, leftAt, finalStayMs: stayMs, guests: 0, awayFrom: null };
     if (itemsOn) return { ...go(left, "NEEDS_CLEANING", now), cleaningSince: now, clearSince: null };
-    const turn = turnOf(left, 0);
+    const turn = turnOf(left, 0, cfg.minWalkawayMs);
     if (turn) events.push({ kind: "TURN", turn });
     return endSession(left, now);
   };
@@ -322,7 +333,7 @@ export function stepCv(prev: CvTableState, input: CvInput, now: number, cfg: CvC
         if (now - s.clearSince >= cfg.cleanClearMs) {
           const cleaningMs = now - (s.cleaningSince ?? now);
           events.push({ kind: "CLEANED", cleaningMs });
-          const turn = turnOf(s, cleaningMs);
+          const turn = turnOf(s, cleaningMs, cfg.minWalkawayMs);
           if (turn) events.push({ kind: "TURN", turn });
           s = endSession(s, now);
           break;
@@ -334,7 +345,7 @@ export function stepCv(prev: CvTableState, input: CvInput, now: number, cfg: CvC
         s.guests = Math.max(s.guests, input.seated);
         if (now - s.pendingSince >= cfg.seatConfirmMs) {
           const cleaningMs = now - (s.cleaningSince ?? now);
-          const turn = turnOf(s, cleaningMs);
+          const turn = turnOf(s, cleaningMs, cfg.minWalkawayMs);
           if (turn) events.push({ kind: "TURN", turn });
           const pendingSince = s.pendingSince;
           const guests = s.guests;
@@ -440,7 +451,7 @@ export function applyCvManual(prev: CvTableState, event: "seat" | "serve" | "lea
   } else if (event === "clean" && s.phase === "NEEDS_CLEANING") {
     const ms = now - (s.cleaningSince ?? now);
     events.push({ kind: "CLEANED", cleaningMs: ms });
-    const turn = turnOf(s, ms);
+    const turn = turnOf(s, ms, CV_CONFIG.minWalkawayMs);
     if (turn) events.push({ kind: "TURN", turn });
     // What was on the table was cleared by hand: sightings start over.
     s = { ...endSession(s, now), dishSince: null, dishLastSeen: null, itemsLastSeen: null };

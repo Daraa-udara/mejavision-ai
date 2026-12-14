@@ -460,9 +460,20 @@ export interface SeatRules {
   standingHoldMs: number;
   /** ...and, without a chair under them, this long. */
   standingNoChairMs: number;
+  /** Added to minConf for a box cut off by the picture's edge (default 0.1). */
+  edgeConfBoost?: number;
 }
 
-export const SEAT_RULES: SeatRules = { minApron: 0.3, minConf: 0.42, standingHoldMs: 4_000, standingNoChairMs: 10_000 };
+export const SEAT_RULES: SeatRules = { minApron: 0.3, minConf: 0.42, standingHoldMs: 4_000, standingNoChairMs: 10_000, edgeConfBoost: 0.1 };
+
+/**
+ * The fallback detector (COCO-SSD, when D-FINE cannot load) scores the same
+ * people lower: an unobstructed seated guest at about 0.49, a guest cut off by
+ * the picture's edge around 0.45. Its bars are scaled down to match, so a
+ * foreground diner at the edge is not held to a 0.52 bar it can never reach.
+ */
+export const FALLBACK_SCORE_SCALE = 0.85;
+export const FALLBACK_SEAT_RULES: SeatRules = { ...SEAT_RULES, minConf: 0.36, edgeConfBoost: 0.04 };
 
 /** The box is cut off by the picture's edge: its shape says nothing about posture. */
 const atEdge = (r: ROI) => r.x <= 0.005 || r.x + r.w >= 0.995 || r.y + r.h >= 0.995;
@@ -592,7 +603,7 @@ export function associate(
     t.quietSince = still ? (t.quietSince ?? now) : null;
     // Behind a table the chair is hidden: a chair box there is someone else's.
     // A box cut off by the picture's edge is a partial view: it needs to be surer.
-    const minConf = rules.minConf + (atEdge(t.box) ? 0.1 : 0);
+    const minConf = rules.minConf + (atEdge(t.box) ? (rules.edgeConfBoost ?? 0.1) : 0);
     let seated = (still || (seat.chair === 1 && !best.farSide)) && t.conf >= (t.seated ? minConf - 0.05 : minConf);
     // Only someone whose hip or feet are confirmed inside the table's seating
     // zone sits there (3 frames running, also for people already in view when

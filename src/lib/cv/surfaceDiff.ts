@@ -189,6 +189,35 @@ export function compareSurface(ref: Float32Array, cur: Float32Array, mask: Uint8
   return { score, blob: best, lighting: false, visible, gain };
 }
 
+/**
+ * How busy the visible part of a table patch is: the mean gradient (grey
+ * levels per patch pixel) where the table top is visible. Plates, bowls and
+ * cutlery add strong edges to a table top.
+ */
+export function patchClutter(cur: Float32Array, mask: Uint8Array): number {
+  let sum = 0,
+    n = 0;
+  for (let y = 1; y < PATCH - 1; y++)
+    for (let x = 1; x < PATCH - 1; x++) {
+      const i = y * PATCH + x;
+      if (!mask[i] || !mask[i - 1] || !mask[i + 1] || !mask[i - PATCH] || !mask[i + PATCH]) continue;
+      sum += Math.hypot(cur[i + 1] - cur[i - 1], cur[i + PATCH] - cur[i - PATCH]) / 2;
+      n++;
+    }
+  return n >= 200 ? sum / n : Infinity; // too little of the table visible to judge: not "plain"
+}
+
+/**
+ * The first empty reference is taken automatically only from a plain-looking
+ * table top. Measured on the two demo clips: every empty table top (bare,
+ * or with a menu or napkin holder) was at or under 11.8; the plated ones of
+ * guests the detector can miss (the foreground and wall diners) 12.7 to 21.
+ * Some plated tables (a cup, a glass) are calmer than that, so this guard
+ * stops the worst case, a table full of plates, not every case: the manual
+ * "Calibrate empty table" is never refused.
+ */
+export const MAX_AUTO_CLUTTER = 12.5;
+
 export interface SurfaceContext {
   /** The table is EMPTY (no party, nothing confirmed on it). */
   empty: boolean;
@@ -204,6 +233,8 @@ export interface SurfaceVerdict {
   blobSeconds: number;
   result: SurfaceResult | null;
   hasReference: boolean;
+  /** No reference yet and the table top looks too busy to be empty (see MAX_AUTO_CLUTTER). */
+  cluttered?: boolean;
 }
 
 /** Per-table surface state: the empty reference, its slow adaptation, blob persistence. */
@@ -216,11 +247,14 @@ export class SurfaceMonitor {
   last: SurfaceResult | null = null;
   /** A VLM check said the current blob is personal items only: ignore it until it goes. */
   suppressed = false;
+  /** patchClutter of the latest patch seen while there was no reference (null: not measured). */
+  clutter: number | null = null;
 
   constructor(
     public persistMs = 2_000,
     public autoCaptureMs = 10_000,
     public alpha = 0.015,
+    public maxAutoClutter = MAX_AUTO_CLUTTER,
   ) {}
 
   /** "Calibrate empty table": this is what the table looks like empty. */
@@ -237,17 +271,22 @@ export class SurfaceMonitor {
     this.quietSince = this.blobSince = this.blobLast = null;
     this.last = null;
     this.suppressed = false;
+    this.clutter = null;
   }
 
   update(cur: Float32Array, mask: Uint8Array, now: number, ctx: SurfaceContext): SurfaceVerdict {
     const quiet = ctx.empty && !ctx.motion;
     if (!this.ref) {
-      // First reference: once the table has been empty and still for 10 s.
-      if (quiet) {
+      // First reference: once the table has been empty, still and plain for 10 s.
+      // A table nobody was detected at but covered in plates (diners the
+      // detector misses) must not become "what this table looks like empty".
+      this.clutter = patchClutter(cur, mask);
+      const plain = this.clutter <= this.maxAutoClutter;
+      if (quiet && plain) {
         this.quietSince ??= now;
         if (now - this.quietSince >= this.autoCaptureMs) this.capture(cur, now);
       } else this.quietSince = null;
-      return { dirty: false, blobSeconds: 0, result: null, hasReference: !!this.ref };
+      return { dirty: false, blobSeconds: 0, result: null, hasReference: !!this.ref, ...(plain ? {} : { cluttered: true }) };
     }
     const r = compareSurface(this.ref, cur, mask, ctx.sensitivity);
     this.last = r;

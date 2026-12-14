@@ -198,6 +198,25 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const liveUiRef = useRef<LiveUi>(DEFAULT_LIVE_UI);
   liveUiRef.current = liveUi;
   const [calOpen, setCalOpen] = useState(false);
+  // Dev / calibration only: `await __mejavisionInspect()` in the console logs
+  // every raw stage-1 and stage-2 box on the frame on screen (pause the video
+  // first), with its score and why it was kept or dropped. Not exposed in a
+  // production page unless the calibration panel is open or ?debug=1 is set.
+  useEffect(() => {
+    const allowed = process.env.NODE_ENV !== "production" || calOpen || new URLSearchParams(window.location.search).has("debug");
+    if (!allowed) return;
+    const w = window as Window & { __mejavisionInspect?: () => Promise<unknown> };
+    w.__mejavisionInspect = async () => {
+      const eng = engineRef.current;
+      if (!eng) throw new Error("no vision engine running");
+      const rows = await eng.inspectFrame();
+      console.table(rows.map((r) => ({ ...r, bbox: r.bbox.join(",") })));
+      return rows;
+    };
+    return () => {
+      delete w.__mejavisionInspect;
+    };
+  }, [calOpen]);
   // Picture health (live camera only)
   const healthMon = useRef(new CameraHealth());
   const healthRef = useRef<HealthReport>(HEALTHY);
@@ -288,7 +307,8 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         onLoop: () => {
           const replay = ++replayRef.current;
           floorEngine.resetTableStates(
-            mode === "demo" ? `demo clip replay ${replay}: tables start fresh` : `video looped (replay ${replay}): tables start fresh`,
+            mode === "demo" ? `demo clip replay ${replay}: tables, turns and KPIs start fresh` : `video looped (replay ${replay}): tables, turns and KPIs start fresh`,
+            true,
           );
           setClip((c) => ({ ...c, replay }));
         },
@@ -453,7 +473,7 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     replayRef.current = 1;
     setClip({ t: 0, dur: 0, replay: 1, paused: false, loop: true });
     // Reloading restarts the clip at 0:00: the tables start fresh with it.
-    if (getState().tables.length) floorEngine.resetTableStates("café CCTV reloaded: tables start fresh");
+    if (getState().tables.length) floorEngine.resetTableStates("café CCTV reloaded: tables, turns and KPIs start fresh", true);
     const v = videoRef.current!;
     v.loop = true;
     v.src = DEMO_SRC;
@@ -1044,9 +1064,13 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
 
   const statusChip =
     vision.modelStatus === "ready" ? (
-      <span className="chip border border-emerald-300 bg-emerald-50 text-emerald-800" title={diag?.fallback ? "Fallback model: the main model could not load on this device" : undefined}>
-        <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+      <span
+        className={`chip border ${diag?.fallback ? "border-amber-300 bg-amber-50 text-amber-800" : "border-emerald-300 bg-emerald-50 text-emerald-800"}`}
+        title={diag?.fallback ? `Fallback model: D-FINE could not load on this device. ${diag.fallbackReason ?? ""}`.trim() : diag?.fallbackReason}
+      >
+        <span className={`h-1.5 w-1.5 rounded-full ${diag?.fallback ? "bg-amber-500" : "bg-emerald-600"}`} />
         {diag?.model || "Detector"} · {diag?.backend || vision.backend}
+        {diag?.fallback ? " · fallback" : ""}
       </span>
     ) : vision.modelStatus === "loading" ? (
       <span className="chip border border-amber-300 bg-amber-50 text-amber-800">
@@ -1502,13 +1526,18 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
               <span>{diag.fps.toFixed(1)} fps</span>
               <span>{diag.tracks} tracks</span>
               {diag.tableCheck && diag.tableCheck !== "off" && (
-                <span className={diag.tableCheck === "failed" ? "text-zinc-400" : undefined}>
-                  table check {diag.tableCheck === "ready" ? (diag.tableCheckMs ? `${diag.tableCheckMs}ms` : "on") : diag.tableCheck === "loading" ? "loading…" : "off"}
+                <span className={diag.tableCheck === "failed" ? "text-amber-700" : undefined} title={diag.tableCheckError}>
+                  table check {diag.tableCheck === "ready" ? (diag.tableCheckMs ? `${diag.tableCheckMs}ms` : "on") : diag.tableCheck === "loading" ? "loading…" : "failed to load"}
+                </span>
+              )}
+              {diag.fallbackReason && (
+                <span className="max-w-[28ch] truncate text-amber-700" title={diag.fallbackReason}>
+                  {diag.fallback ? "fallback" : "model retry"}: {diag.fallbackReason}
                 </span>
               )}
               {selTable && (
                 <span>
-                  {selTable.name} surface {selSurface?.hasReference ? `${Math.round(selSurface.score * 100)}%` : "–"}
+                  {selTable.name} surface {selSurface?.hasReference ? `${Math.round(selSurface.score * 100)}%` : selSurface?.cluttered ? "– (top looks busy: calibrate it empty by hand)" : "–"}
                   {selSurface?.lighting ? " (light change)" : ""}
                 </span>
               )}
