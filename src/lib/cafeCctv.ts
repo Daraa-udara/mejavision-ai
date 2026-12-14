@@ -20,7 +20,9 @@ export const DEMO_H = 360;
  */
 const CALIBRATED: { key: string; px: [number, number][] }[] = [
   { key: "front-right", px: [[477, 254], [579, 215], [639, 256], [540, 326]] }, // foreground table, bottom right
-  { key: "mid-right", px: [[354, 154], [421, 140], [518, 166], [400, 195]] }, // middle table against the wall
+  // Two tables pushed together: the light front one and the darker one by the
+  // wall (its cup and bottle). The top corner is the back table's, by the plant.
+  { key: "mid-right", px: [[354, 154], [465, 136], [518, 168], [400, 195]] }, // middle table against the wall
   { key: "upper-mid", px: [[277, 91], [367, 84], [395, 98], [288, 116]] }, // 4-seat table behind it
   { key: "far-back", px: [[260, 46], [333, 41], [337, 51], [262, 54]] }, // far table by the rear shop shelves
 ];
@@ -33,3 +35,26 @@ export const DEMO_QUADS: Quad[] = CALIBRATED.map((c) => c.px.map(([x, y]) => ({ 
 
 /** Their bounding boxes. */
 export const DEMO_ZONES: ROI[] = DEMO_QUADS.map(polyBounds);
+
+/**
+ * Earlier calibrations. A browser saves the demo's zones on every visit, so
+ * one of these coming back means nobody edited them: the current calibration
+ * replaces it (2026-12-15: Meja 2 only covered the front of its two tables).
+ */
+const PREVIOUS_CALIBRATIONS: [number, number][][][] = [
+  [
+    [[477, 254], [579, 215], [639, 256], [540, 326]],
+    [[354, 154], [421, 140], [518, 166], [400, 195]],
+    [[277, 91], [367, 84], [395, 98], [288, 116]],
+    [[260, 46], [333, 41], [337, 51], [262, 54]],
+  ],
+];
+
+const samePx = (a: Quad[], b: [number, number][][]) =>
+  a.length === b.length && a.every((q, i) => q.every((p, j) => Math.abs(p.x * DEMO_W - b[i][j][0]) < 1 && Math.abs(p.y * DEMO_H - b[i][j][1]) < 1));
+
+/** The demo's zones: the ones saved on this device, unless they are an old calibration nobody edited. */
+export function demoZones(saved: Quad[] | null): { quads: Quad[]; restored: boolean } {
+  if (!saved || PREVIOUS_CALIBRATIONS.some((c) => samePx(saved, c))) return { quads: DEMO_QUADS, restored: false };
+  return { quads: saved, restored: true };
+}

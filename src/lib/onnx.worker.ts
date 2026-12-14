@@ -4,6 +4,7 @@
 
 /// <reference lib="webworker" />
 import * as ort from "onnxruntime-web/wasm";
+import { fetchModel } from "./modelFetch";
 
 let session: ort.InferenceSession | null = null;
 
@@ -17,7 +18,7 @@ self.onmessage = async (e: MessageEvent<In>) => {
     if (m.type === "init") {
       ort.env.wasm.wasmPaths = m.wasmPaths;
       ort.env.wasm.numThreads = 1;
-      session = await ort.InferenceSession.create(m.url, { executionProviders: ["wasm"], graphOptimizationLevel: "all", logSeverityLevel: 3 /* errors only: its warnings print as console errors */ });
+      session = await ort.InferenceSession.create(await fetchModel(m.url), { executionProviders: ["wasm"], graphOptimizationLevel: "all", logSeverityLevel: 3 /* errors only: its warnings print as console errors */ });
       self.postMessage({ type: "ready" });
     } else if (m.type === "run") {
       if (!session) throw new Error("model not loaded");

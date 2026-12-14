@@ -16,6 +16,7 @@
 /// <reference lib="webworker" />
 import { withRetries } from "./readiness";
 import * as ort from "onnxruntime-web/webgpu";
+import { fetchModel } from "../modelFetch";
 import { COCO80 } from "../visionClasses";
 import { MIN_SCORE_STAGE1, MIN_SCORE_STAGE2, dropReason, filterDetections } from "./workerFilter";
 import type { CropRequest, FromWorker, RawDet, ToWorker, WorkerDet } from "./cvProtocol";
@@ -53,6 +54,7 @@ type DfineKey = keyof typeof DFINE;
  * for WebGPU) are printed with console.error and looked like failures.
  */
 const QUIET = 3;
+// Downloaded with fetchModel (no referrer: Hugging Face refuses the live site's).
 const modelUrl = (tier: DfineKey, file: string) => `https://huggingface.co/${DFINE[tier].repo}/resolve/${DFINE[tier].rev}/onnx/${file}`;
 
 /** Debug passes: candidates down to this score are returned, with the reason each was dropped. */
@@ -92,7 +94,7 @@ async function onnxDetector(tier: DfineKey, gpuOnly = false): Promise<Detector> 
         // Half-precision weights need the shader-f16 feature; otherwise full precision.
         const file = adapter.features.has("shader-f16") ? "model_fp16.onnx" : "model.onnx";
         post({ type: "progress", text: `Loading ${DFINE[tier].name} (WebGPU)…` });
-        session = await ort.InferenceSession.create(modelUrl(tier, file), { executionProviders: ["webgpu"], graphOptimizationLevel: "all", logSeverityLevel: QUIET });
+        session = await ort.InferenceSession.create(await fetchModel(modelUrl(tier, file)), { executionProviders: ["webgpu"], graphOptimizationLevel: "all", logSeverityLevel: QUIET });
         backend = "Worker · ONNX WebGPU";
       }
     } catch (e) {
@@ -106,10 +108,10 @@ async function onnxDetector(tier: DfineKey, gpuOnly = false): Promise<Detector> 
     post({ type: "progress", text: `Loading ${DFINE[tier].name} (WebAssembly)…` });
     // Half-precision weights first (half the download); full precision if this browser's WASM build rejects them.
     try {
-      session = await ort.InferenceSession.create(modelUrl(tier, "model_fp16.onnx"), { executionProviders: ["wasm"], graphOptimizationLevel: "all", logSeverityLevel: QUIET });
+      session = await ort.InferenceSession.create(await fetchModel(modelUrl(tier, "model_fp16.onnx")), { executionProviders: ["wasm"], graphOptimizationLevel: "all", logSeverityLevel: QUIET });
     } catch (e) {
       console.warn("[cv worker] fp16 model failed on WebAssembly, trying fp32:", e);
-      session = await ort.InferenceSession.create(modelUrl(tier, "model.onnx"), { executionProviders: ["wasm"], graphOptimizationLevel: "all", logSeverityLevel: QUIET });
+      session = await ort.InferenceSession.create(await fetchModel(modelUrl(tier, "model.onnx")), { executionProviders: ["wasm"], graphOptimizationLevel: "all", logSeverityLevel: QUIET });
     }
     backend = `Worker · ONNX WASM ×${threads}${self.crossOriginIsolated ? "" : " (not isolated)"}`;
   }

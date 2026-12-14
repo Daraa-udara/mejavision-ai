@@ -35,7 +35,7 @@ import {
 import { floorEngine } from "@/lib/floorEngine";
 import { getState, setState, useStore } from "@/lib/store";
 import { EVENT_TEXT } from "@/lib/eventText";
-import { DEMO_H, DEMO_QUADS, DEMO_SRC, DEMO_W } from "@/lib/cafeCctv";
+import { DEMO_H, DEMO_QUADS, DEMO_SRC, DEMO_W, demoZones } from "@/lib/cafeCctv";
 import { CvEngine, type EngineDiagnostics } from "@/lib/cv/cvEngine";
 import { aiVerifyNote, verifyConfigured, verifyTable } from "@/lib/cv/verifyClient";
 import { inPoly, polyBounds, type Quad } from "@/lib/cv/geometry";
@@ -373,10 +373,9 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
       // The demo clip's zones: the ones saved for THIS clip on this device, or
       // its calibration. A floor left over from another clip (or the showcase
       // floor) is replaced, so its zones never sit on the wrong tables.
-      const saved = loadZones(zoneScope(mode));
-      const want = saved ?? DEMO_QUADS;
+      const { quads: want, restored } = demoZones(loadZones(zoneScope(mode)));
       if (!sameZones(getState().tables.map(quadOf), want))
-        floorEngine.setQuads(want, saved ? "zones restored on this device" : DEMO_CALIBRATION);
+        floorEngine.setQuads(want, restored ? "zones restored on this device" : DEMO_CALIBRATION);
     } else if (getState().tables.length === 0) {
       const saved = loadZones(zoneScope(mode));
       if (saved) floorEngine.setQuads(saved, "zones restored on this device");
