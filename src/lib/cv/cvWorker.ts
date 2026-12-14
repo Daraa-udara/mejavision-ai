@@ -47,6 +47,12 @@ const DFINE = {
   },
 } as const;
 type DfineKey = keyof typeof DFINE;
+/**
+ * ONNX Runtime's own log level for a session: errors only. Its warnings (e.g.
+ * "some nodes were not assigned to the preferred execution provider", normal
+ * for WebGPU) are printed with console.error and looked like failures.
+ */
+const QUIET = 3;
 const modelUrl = (tier: DfineKey, file: string) => `https://huggingface.co/${DFINE[tier].repo}/resolve/${DFINE[tier].rev}/onnx/${file}`;
 
 /** Debug passes: candidates down to this score are returned, with the reason each was dropped. */
@@ -75,31 +81,35 @@ async function onnxDetector(tier: DfineKey, gpuOnly = false): Promise<Detector> 
 
   let session: ort.InferenceSession | null = null;
   let backend = "";
+  // Why WebGPU was not used: no adapter, or the model itself failed (a download that broke off reads "Load failed").
+  let gpuWhy = "WebGPU unavailable";
   const gpu = (self.navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ features: Set<string> } | null> } }).gpu;
   if (gpu) {
     try {
       const adapter = await gpu.requestAdapter();
+      if (!adapter) gpuWhy = "WebGPU unavailable (no adapter)";
       if (adapter) {
         // Half-precision weights need the shader-f16 feature; otherwise full precision.
         const file = adapter.features.has("shader-f16") ? "model_fp16.onnx" : "model.onnx";
         post({ type: "progress", text: `Loading ${DFINE[tier].name} (WebGPU)…` });
-        session = await ort.InferenceSession.create(modelUrl(tier, file), { executionProviders: ["webgpu"], graphOptimizationLevel: "all" });
+        session = await ort.InferenceSession.create(modelUrl(tier, file), { executionProviders: ["webgpu"], graphOptimizationLevel: "all", logSeverityLevel: QUIET });
         backend = "Worker · ONNX WebGPU";
       }
     } catch (e) {
-      console.warn("[cv worker] WebGPU unavailable, using WebAssembly:", e);
+      gpuWhy = `${DFINE[tier].name} failed on WebGPU: ${e instanceof Error ? e.message : String(e)}`;
+      console.warn(`[cv worker] ${gpuWhy}; trying WebAssembly`);
       session = null;
     }
   }
   if (!session) {
-    if (gpuOnly) throw new Error("WebGPU unavailable");
+    if (gpuOnly) throw new Error(gpuWhy);
     post({ type: "progress", text: `Loading ${DFINE[tier].name} (WebAssembly)…` });
     // Half-precision weights first (half the download); full precision if this browser's WASM build rejects them.
     try {
-      session = await ort.InferenceSession.create(modelUrl(tier, "model_fp16.onnx"), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+      session = await ort.InferenceSession.create(modelUrl(tier, "model_fp16.onnx"), { executionProviders: ["wasm"], graphOptimizationLevel: "all", logSeverityLevel: QUIET });
     } catch (e) {
       console.warn("[cv worker] fp16 model failed on WebAssembly, trying fp32:", e);
-      session = await ort.InferenceSession.create(modelUrl(tier, "model.onnx"), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+      session = await ort.InferenceSession.create(modelUrl(tier, "model.onnx"), { executionProviders: ["wasm"], graphOptimizationLevel: "all", logSeverityLevel: QUIET });
     }
     backend = `Worker · ONNX WASM ×${threads}${self.crossOriginIsolated ? "" : " (not isolated)"}`;
   }

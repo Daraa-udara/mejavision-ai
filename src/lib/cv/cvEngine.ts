@@ -25,6 +25,7 @@ import { AiVerifyLedger, type VerifyReason, type VerifyRequest, type VerifyResul
 import { ChairMemory, FALLBACK_SCORE_SCALE, FALLBACK_SEAT_RULES, PersonTracker, SEAT_RULES, TRACKER_CONFIG, associate, leavingTables, type Association, type SeatTable, type Track } from "./cvTracker";
 import { itemsOn, tableEvidence } from "./evidence";
 import { apronOf, boxInPoly, inPoly, iou, mapPoint, nms, polyBounds, quadGrid, squareCrop, squareToQuad, type Pt, type Quad } from "./geometry";
+import { tablesSeen } from "./zones";
 import { analyzePlate, isPlatePositive, sameCircle, type PlateResult } from "../plateAnalyzer";
 import { loadTableClassifier, type TableClassifier } from "../tableClassifier";
 import { MAX_AUTO_CLUTTER, PATCH, SurfaceMonitor, surfaceMask, type SurfaceVerdict } from "./surfaceDiff";
@@ -194,6 +195,8 @@ export class CvEngine {
   /** Small items each table's last zoomed crops found (down to a faint floor), newest last. */
   private cropHist = new Map<string, { t: number; dets: WorkerDet[] }[]>();
   private seenTables: { box: ROI; score: number; t: number }[] = [];
+  /** When each detector pass of the last 10 s ran (a table's share of frames counts the passes that missed it). */
+  private tablePasses: number[] = [];
   private lastVideoTime = 0;
   private busyEma = 0;
   private cropsPerPass = 1;
@@ -331,7 +334,8 @@ export class CvEngine {
   recentTables(): { box: ROI; score: number }[] {
     const now = performance.now();
     this.seenTables = this.seenTables.filter((s) => now - s.t < 10_000);
-    return nms(this.seenTables.map((s) => ({ ...s.box, score: s.score, label: "dining table" })), 0.4).map((b) => ({ box: { x: b.x, y: b.y, w: b.w, h: b.h }, score: b.score }));
+    // One entry per table with the share of passes it was in: a box seen for a moment is not a table (zones.ts).
+    return tablesSeen(this.seenTables, now, 10_000, this.tablePasses);
   }
 
   surfaceOf(id: string): SurfaceView | undefined {
@@ -821,6 +825,8 @@ export class CvEngine {
     const liveChairs = dets.filter((d) => groupOf(d.label) === "chair");
     const personal = dets.filter((d) => groupOf(d.label) === "personal");
     this.seenTables = this.seenTables.filter((x) => now - x.t < 10_000 && x.t <= now);
+    this.tablePasses = this.tablePasses.filter((t) => now - t < 10_000 && t <= now);
+    this.tablePasses.push(now);
     for (const d of dets) if (d.label === "dining table") this.seenTables.push({ box: { x: d.x, y: d.y, w: d.w, h: d.h }, score: d.score, t: now });
 
     // The fallback detector scores people lower: its bars are scaled to match.

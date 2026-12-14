@@ -128,12 +128,19 @@ function PlaceItems({ x, y, stage, look, face }: { x: number; y: number; stage: 
   }
 }
 
+/**
+ * Trig results rounded to 2 decimals: the server (Node) and the browser can
+ * differ in the last digit of Math.sin / Math.cos, which React reports as a
+ * hydration mismatch.
+ */
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
 function Plant({ x, y, r = 16 }: { x: number; y: number; r?: number }) {
   return (
     <g>
       <circle cx={x} cy={y} r={r * 0.75} fill="#A8A29E" />
       {[0, 60, 120, 180, 240, 300].map((a) => (
-        <circle key={a} cx={x + Math.cos((a * Math.PI) / 180) * r * 0.45} cy={y + Math.sin((a * Math.PI) / 180) * r * 0.45} r={r * 0.55} fill="#4D7C0F" opacity={0.9} />
+        <circle key={a} cx={r2(x + Math.cos((a * Math.PI) / 180) * r * 0.45)} cy={r2(y + Math.sin((a * Math.PI) / 180) * r * 0.45)} r={r * 0.55} fill="#4D7C0F" opacity={0.9} />
       ))}
       <circle cx={x} cy={y} r={r * 0.42} fill="#65A30D" />
     </g>
@@ -264,7 +271,7 @@ function FloorScene({ tables, scene, queueDepth, aiMode, selected, onTable }: Pr
               <path d="M-4 -5 L0 7 L4 -5" fill="none" stroke="#CBD5E1" strokeWidth={1} />
               {/* Chef's hat from above: a puffy white crown */}
               {[0, 72, 144, 216, 288].map((a) => (
-                <circle key={a} cx={Math.cos((a * Math.PI) / 180) * 4.2} cy={Math.sin((a * Math.PI) / 180) * 4.2} r={4.3} fill="#FFFFFF" stroke="#94A3B8" strokeWidth={1} />
+                <circle key={a} cx={r2(Math.cos((a * Math.PI) / 180) * 4.2)} cy={r2(Math.sin((a * Math.PI) / 180) * 4.2)} r={4.3} fill="#FFFFFF" stroke="#94A3B8" strokeWidth={1} />
               ))}
               <circle cx={0} cy={0} r={4.6} fill="#FFFFFF" />
             </g>

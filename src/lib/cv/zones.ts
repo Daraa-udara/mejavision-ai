@@ -3,7 +3,7 @@
 // desktop, a split screen or a phone.
 
 import type { ROI } from "../types";
-import { clamp01, isValidQuad, nms, quadFromRoi, type Pt, type Quad } from "./geometry";
+import { clamp01, iou, isValidQuad, nms, quadFromRoi, type Pt, type Quad } from "./geometry";
 
 export const MAX_ZONES = 8;
 const key = (mode: string) => `mejavision-zones-v1:${mode}`;
@@ -35,13 +35,84 @@ export function saveZones(mode: string, quads: Quad[]) {
   }
 }
 
-/** Detected dining tables → table-top quads (best first, at most 8, in reading order). */
-export function quadsFromTables(found: { box: ROI; score: number }[], max = MAX_ZONES): Quad[] {
-  const kept = nms(found.map((f) => ({ ...f.box, score: f.score, label: "t" })), 0.3)
+/**
+ * A table the detector reported in fewer than this share of the recent
+ * frames is not one: a passer-by, a chair or a shelf seen for a moment
+ * (on the demo café clip the real tables are in 97-100% of frames, the box
+ * that became a zone over the chairs in 32%).
+ */
+export const MIN_SEEN_SHARE = 0.5;
+
+/**
+ * The same table reported twice: its top, and a taller box from the same top
+ * edge that adds its legs and the floor under it (D-FINE does both for most
+ * tables seen from above). `top` is the shorter box.
+ */
+function sameTable(top: ROI, tall: ROI): boolean {
+  const w = Math.max(top.w, tall.w);
+  return (
+    Math.abs(top.x - tall.x) <= 0.15 * w &&
+    Math.abs(top.w - tall.w) <= 0.15 * w &&
+    Math.abs(top.y - tall.y) <= Math.max(0.01, 0.5 * top.h) &&
+    top.y + top.h <= tall.y + tall.h + 0.01
+  );
+}
+
+/**
+ * The far strip of a detected table's box left out of its zone. The box is
+ * upright while a table top seen from above at an angle is slanted: the box's
+ * top corners are the floor or the shop behind the table, where cups and
+ * bottles on a shelf stood inside the zone (an empty table turned "Dirty").
+ */
+export const FAR_EDGE_INSET = 0.15;
+
+/** A detected table's box → its zone (the box without its far strip). */
+export function quadFromTableBox(b: ROI): Quad {
+  const cut = b.h * FAR_EDGE_INSET;
+  return quadFromRoi({ x: b.x, y: b.y + cut, w: b.w, h: b.h - cut });
+}
+
+/**
+ * Detected dining tables → table-top quads (best first, at most 8, in reading
+ * order). `share`: of the recent frames, how many the table was in (tablesSeen).
+ */
+export function quadsFromTables(found: { box: ROI; score: number; share?: number }[], max = MAX_ZONES): Quad[] {
+  // Shortest first, so each table keeps its top; the taller box only lends its score.
+  const steady = found.filter((f) => (f.share ?? 1) >= MIN_SEEN_SHARE).sort((a, b) => a.box.h - b.box.h);
+  const tables: { box: ROI; score: number }[] = [];
+  for (const f of steady) {
+    const same = tables.find((k) => sameTable(k.box, f.box));
+    if (same) same.score = Math.max(same.score, f.score);
+    else tables.push({ box: f.box, score: f.score });
+  }
+  const kept = nms(tables.map((f) => ({ ...f.box, score: f.score, label: "t" })), 0.3)
     .filter((b) => b.w > 0.02 && b.h > 0.02 && b.w < 0.95)
     .slice(0, max);
   kept.sort((a, b) => (Math.abs(a.y - b.y) > 0.08 ? a.y - b.y : a.x - b.x));
-  return kept.map((b) => quadFromRoi({ x: b.x, y: b.y, w: b.w, h: b.h }));
+  return kept.map((b) => quadFromTableBox(b));
+}
+
+/**
+ * Table sightings of the last `windowMs` → one entry per table: its best box
+ * and score, and the share of frames it was in. `frames`: the times of every
+ * detector pass in the window (passes that saw no table count too); without
+ * them, the passes that saw any table.
+ */
+export function tablesSeen(
+  sightings: { box: ROI; score: number; t: number }[],
+  now: number,
+  windowMs: number,
+  frames?: number[],
+): { box: ROI; score: number; share: number }[] {
+  const recent = sightings.filter((s) => now - s.t < windowMs && s.t <= now).sort((a, b) => b.score - a.score);
+  const passes = new Set((frames ?? recent.map((s) => s.t)).filter((t) => now - t < windowMs && t <= now)).size;
+  const groups: { box: ROI; score: number; times: Set<number> }[] = [];
+  for (const s of recent) {
+    const g = groups.find((k) => iou(k.box, s.box) > 0.5);
+    if (g) g.times.add(s.t);
+    else groups.push({ box: s.box, score: s.score, times: new Set([s.t]) });
+  }
+  return groups.map((g) => ({ box: g.box, score: g.score, share: passes ? Math.min(1, g.times.size / passes) : 0 }));
 }
 
 /** One corner dragged to `p`; null if that would fold the table top over. */

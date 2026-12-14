@@ -7,6 +7,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { DEMO_QUADS, DEMO_SRC, DEMO_ZONES, DEMO_ZONE_KEYS } from "@/lib/cafeCctv";
+import { quadFromTableBox } from "@/lib/cv/zones";
 import { cameraConfig, createTable, defaultConfig, stepTable } from "@/lib/stateMachine";
 import { VisionPipeline, loadModel } from "@/lib/visionEngine";
 import { loadTableClassifier, type TableClassifier } from "@/lib/tableClassifier";
@@ -241,7 +242,9 @@ async function runCvEval(
   }[] = [];
   let clipT = 0;
   (window as Window & { __evalAi?: unknown }).__evalAi = aiLog;
-  const zones = DEMO_QUADS.map((quad, i) => ({ id: `T${i + 1}`, name: `Meja ${i + 1}`, quad, key: DEMO_ZONE_KEYS[i] }));
+  // ?zones=box: zones from the tables' upright boxes, as the live camera's auto-scan makes them.
+  const quads = qs.get("zones") === "box" ? DEMO_ZONES.map(quadFromTableBox) : DEMO_QUADS;
+  const zones = quads.map((quad, i) => ({ id: `T${i + 1}`, name: `Meja ${i + 1}`, quad, key: DEMO_ZONE_KEYS[i] }));
   const cv = new Map<string, CvTableState>(zones.map((z) => [z.id, createCvState(0)]));
   let obs: Record<string, CvObservation> = {};
   const engine = new CvEngine({
