@@ -22,6 +22,7 @@ import { floorEngine } from "@/lib/floorEngine";
 import { lastRemoteSnapshotAt, useFloorStore } from "@/store/useFloorStore";
 import { AuthProvider, useAuth } from "./AuthProvider";
 import SettingsModal from "./SettingsModal";
+import LandingSplashScreen from "./ui/LandingSplashScreen";
 
 const DASHBOARD_LINKS = [
   { href: "/dashboard", label: "Command Center", icon: LayoutDashboard },
@@ -354,6 +355,7 @@ function ShellRouter({ children }: { children: React.ReactNode }) {
   if (isLanding || isLogin) {
     return (
       <div className="min-h-screen bg-[#F6F6F4] text-zinc-900">
+        {isLanding && <LandingSplashScreen />}
         <PublicLandingHeader isLogin={isLogin} />
         <main className="relative z-10">{children}</main>
       </div>
