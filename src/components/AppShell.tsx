@@ -30,6 +30,7 @@ const DASHBOARD_LINKS = [
 
 const LANDING_ANCHORS = [
   { href: "/#tour", label: "3D Tour" },
+  { href: "/#scroll-guide", label: "Floor Guide" },
   { href: "/#capabilities", label: "Capabilities" },
   { href: "/#how-it-works", label: "How It Works" },
   { href: "/#roi", label: "ROI Model" },

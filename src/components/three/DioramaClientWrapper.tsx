@@ -650,12 +650,12 @@ export default function DioramaClientWrapper() {
         </div>
       </div>
 
-      {/* Bottom-Center Scroll Prompt to System Details (solid bg, zero backdrop-blur) */}
+      {/* Bottom-Center Scroll Prompt into the Zoom-Into-Restaurant Guided Scroll */}
       <a
-        href="#capabilities"
+        href="#scroll-guide"
         className="absolute bottom-5 left-1/2 z-20 hidden -translate-x-1/2 items-center rounded-full border border-[#DFDAD2] bg-white px-4 py-2 text-xs font-semibold text-[#262321] transition-colors hover:border-[#EA580C] hover:text-[#EA580C] xl:inline-flex"
       >
-        See Live Dashboard Preview
+        Zoom Inside the Restaurant
       </a>
 
       {/* Bottom-Right Micro Controls (solid bg, 1px borders, zero shadow stacks) */}

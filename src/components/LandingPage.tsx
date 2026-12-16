@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   Activity,
@@ -13,6 +14,20 @@ import {
 import DioramaClientWrapper from "@/components/three/DioramaClientWrapper";
 import GoogleSignInButton from "@/components/GoogleSignInButton";
 import { useAuth } from "@/components/AuthProvider";
+
+const RestaurantScrollGuide = dynamic(
+  () => import("@/components/three/RestaurantScrollGuide"),
+  {
+    ssr: false,
+    loading: () => (
+      <section
+        id="scroll-guide"
+        aria-label="Inside MejaVision AI Guided Restaurant Scroll"
+        className="h-[600vh] w-full border-b border-[#DFDAD2] bg-[#F6F6F4]"
+      />
+    ),
+  },
+);
 import {
   AI,
   MANUAL,
@@ -157,7 +172,10 @@ export default function LandingPage() {
       {/* 1. Interactive 3D Architectural Tour Hero */}
       <DioramaClientWrapper />
 
-      {/* 2. Real Product Preview + Capabilities (replaces icon-card grid with real screenshot & callouts) */}
+      {/* 2. 6-Chapter Zoom-Into-Restaurant Guided Scroll Animation */}
+      <RestaurantScrollGuide />
+
+      {/* 3. Real Product Preview + Capabilities (replaces icon-card grid with real screenshot & callouts) */}
       <section id="capabilities" className="scroll-mt-16 border-b border-[#DFDAD2] bg-white py-16 sm:py-22">
         <div className="mx-auto max-w-[1280px] px-4 sm:px-6">
           <div className="grid gap-6 lg:grid-cols-[1.15fr_0.85fr] lg:items-end">
@@ -567,6 +585,9 @@ export default function LandingPage() {
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 [&>a]:inline-flex [&>a]:min-h-[40px] [&>a]:items-center sm:[&>a]:min-h-0">
             <a href="#tour" className="hover:text-[#18181B]">
               3D Tour
+            </a>
+            <a href="#scroll-guide" className="hover:text-[#18181B]">
+              Floor Guide
             </a>
             <a href="#capabilities" className="hover:text-[#18181B]">
               Capabilities
