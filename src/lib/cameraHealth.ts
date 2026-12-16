@@ -49,10 +49,50 @@ export function meanStd(l: Float32Array): { mean: number; std: number } {
 }
 
 /**
- * Mean absolute Laplacian divided by the picture's contrast. Contrast-free,
- * so a dim but sharp picture is not called blurry.
+ * Sharpness of the picture's most textured parts: the frame is cut into
+ * 8×6 tiles, and only the top quarter by contrast count (each scored like
+ * globalSharpness). A plain wall, a ceiling or a close-up shirt has no detail
+ * to be sharp with; averaged in, it made a sharp webcam picture of a person
+ * in front of a wall read as "blurry".
  */
-export function sharpness(l: Float32Array, w: number, h: number): number {
+export function sharpness(l: Float32Array, w: number, h: number, cols = 8, rows = 6): number {
+  const tw = Math.floor(w / cols),
+    th = Math.floor(h / rows);
+  if (tw < 4 || th < 4) return globalSharpness(l, w, h);
+  const tiles: { lap: number; std: number }[] = [];
+  for (let r = 0; r < rows; r++)
+    for (let c = 0; c < cols; c++) {
+      const x0 = c * tw,
+        y0 = r * th;
+      let s = 0,
+        n = 0,
+        sum = 0,
+        sum2 = 0,
+        m = 0;
+      for (let y = y0; y < y0 + th; y++)
+        for (let x = x0; x < x0 + tw; x++) {
+          const v = l[y * w + x];
+          sum += v;
+          sum2 += v * v;
+          m++;
+          if (y < 1 || y >= h - 1 || x < 1 || x >= w - 1) continue;
+          const i = y * w + x;
+          s += Math.abs(4 * v - l[i - 1] - l[i + 1] - l[i - w] - l[i + w]);
+          n++;
+        }
+      const mean = sum / m;
+      tiles.push({ lap: n ? s / n : 0, std: Math.sqrt(Math.max(0, sum2 / m - mean * mean)) });
+    }
+  tiles.sort((a, b) => b.std - a.std);
+  const top = tiles.slice(0, Math.max(1, Math.round(tiles.length / 4)));
+  return top.reduce((a, t) => a + t.lap / Math.max(t.std, 4), 0) / top.length;
+}
+
+/**
+ * Mean absolute Laplacian over the whole frame divided by its contrast.
+ * Contrast-free, so a dim but sharp picture is not called blurry.
+ */
+export function globalSharpness(l: Float32Array, w: number, h: number): number {
   let s = 0;
   let n = 0;
   for (let y = 1; y < h - 1; y++)
@@ -113,8 +153,15 @@ const COVERED_MEAN = 18;
 const COVERED_STD = 7;
 /** Below this mean luminance the picture is dark: frames are brightened before detection. */
 const DARK_MEAN = 70;
-/** Below this the picture is out of focus or smeared. */
-export const BLURRY_SHARPNESS = 0.4;
+/**
+ * Below this the picture is out of focus or smeared. Textured-tile sharpness
+ * (sharpness()) on 192×108 thumbnails of the café clip: sharp 0.91-0.98,
+ * Gaussian blur σ1 0.74-0.80, σ2 0.48-0.55 (still detects fine), σ3
+ * 0.32-0.36, σ4 0.24-0.28. A sharp person in front of a plain wall: 0.85-1.02
+ * (the whole-frame score gave it 0.19-0.21, a false "blurry"). A 1080p webcam
+ * scaled down to the thumbnail only reads sharper.
+ */
+export const BLURRY_SHARPNESS = 0.3;
 /** Thumbnails that differ by less than this are the same picture (a real sensor always has some noise). */
 const FROZEN_DIFF = 0.04;
 

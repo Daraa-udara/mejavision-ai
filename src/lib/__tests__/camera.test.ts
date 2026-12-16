@@ -165,3 +165,12 @@ test("an address with a secret in it is never remembered", () => {
   assert.equal(safeToRemember("https://cam.example/video.cgi?user=a&pwd=b"), false);
   assert.equal(safeToRemember("https://u:p@cam.example/x"), false);
 });
+
+test("a sharp picture that is mostly plain wall is not called blurry", () => {
+  const sharp = picture(SHARP_W, SHARP_H);
+  const wall = new Float32Array(SHARP_W * SHARP_H);
+  for (let y = 0; y < SHARP_H; y++)
+    for (let x = 0; x < SHARP_W; x++) wall[y * SHARP_W + x] = x >= 130 && y >= 60 ? sharp[y * SHARP_W + x] : 190 - y * 0.4 + ((x * 7 + y * 13) % 3) - 1;
+  assert.ok(sharpness(wall, SHARP_W, SHARP_H) > BLURRY_SHARPNESS);
+  assert.ok(sharpness(blur(wall, SHARP_W, SHARP_H, 4), SHARP_W, SHARP_H) < sharpness(wall, SHARP_W, SHARP_H));
+});

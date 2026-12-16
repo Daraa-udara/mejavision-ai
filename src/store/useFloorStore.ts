@@ -319,12 +319,12 @@ export function verifyAuditChain(entries: AuditEntry[]): boolean {
   return true;
 }
 
-function createInitialAudit(): AuditEntry[] {
+function createInitialAudit(zones: number): AuditEntry[] {
   const e1 = buildAuditEntry(
     undefined,
     "system",
     "floor_bootstrapped",
-    "Edge CV telemetry online · 8 table zones mapped (Privacy-by-Design local mode)",
+    `Edge CV telemetry online · ${zones} table zone${zones === 1 ? "" : "s"} mapped (Privacy-by-Design local mode)`,
     1733720000000,
   );
   const e2 = buildAuditEntry(
@@ -349,7 +349,7 @@ function initialStateData(): AppState {
     staff: INITIAL_STAFF,
     events: [],
     ledger: [],
-    audit: createInitialAudit(),
+    audit: createInitialAudit(tables.length),
     kpis: {
       revenueIdr: 3_094_000,
       lostRevenueIdr: 255_000,

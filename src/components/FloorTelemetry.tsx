@@ -11,6 +11,7 @@ import {
   tableDwellMinutes,
 } from "@/lib/status";
 import { activeTimerMs } from "@/lib/stateMachine";
+import { guestsNow } from "@/lib/tableSnapshot";
 import { LIMITS, formatMinutes, isResetOverdue } from "@/lib/timing";
 import { formatClock, formatIdrShort } from "@/lib/economics";
 import type { ManualEvent, Settings, TableState } from "@/lib/types";
@@ -117,7 +118,7 @@ const TableCard = memo(function TableCard({
             <div className="font-semibold text-zinc-700">Zone {t.zone}</div>
             <div className="mt-0.5 flex items-center justify-end gap-1 font-mono">
               <Users className="h-3 w-3 text-zinc-400" />
-              {t.guests || "-"}/{t.seats}
+              {guestsNow(t) || "-"}/{t.seats}
             </div>
           </div>
         </div>

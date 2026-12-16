@@ -7,6 +7,7 @@ import { apronOf, centroid, quadFromRoi, type Quad } from "@/lib/cv/geometry";
 import { STATUS_META } from "@/lib/status";
 import type { LiveTableInfo, TableState } from "@/lib/types";
 import { GROUP_META, displayLabel, type VisionGroup } from "@/lib/visionClasses";
+import { CLEAN_HEX, cleanLabel, isCleanGuest, placeLabel, type Rect, type ViewMode } from "./cleanView";
 
 export const PHASE_TEXT: Record<LiveTableInfo["phase"], string> = {
   EMPTY: "Empty",
@@ -28,10 +29,10 @@ export const mmss = (sec: number) => {
 };
 
 /** "2 Guests • Food • 3 Utensils" (or "Stay 18:40 • 2 Utensils" while it needs cleaning). */
-export function liveCounts(l: LiveTableInfo): string {
+export function liveCounts(l: LiveTableInfo, guests = l.occupantCount): string {
   const parts: (string | null)[] = [];
   if (l.phase === "NEEDS_CLEANING") parts.push(l.finalStaySeconds !== null ? `Stay ${mmss(l.finalStaySeconds)}` : null);
-  else parts.push(l.occupantCount ? `${l.occupantCount} ${l.occupantCount === 1 ? "Guest" : "Guests"}` : null);
+  else parts.push(guests ? `${guests} ${guests === 1 ? "Guest" : "Guests"}` : null);
   parts.push(l.hasFood ? (l.plated && !l.utensilCount ? "Dish" : "Food") : null);
   parts.push(l.utensilCount ? `${l.utensilCount} ${l.utensilCount === 1 ? "Utensil" : "Utensils"}` : null);
   parts.push(l.personalCount ? `${l.personalCount} Personal` : null);
@@ -47,9 +48,12 @@ export interface OverlayArgs {
   tables: TableState[];
   dets: OverlayDet[];
   show: Record<VisionGroup, boolean>;
-  showBoxes: boolean;
+  /** Clean View (zones, one label per table, guest brackets) or Debug CV (every raw detection with its score). */
+  view: ViewMode;
   selected: string | null;
   editing: boolean;
+  /** + Add Table: the rectangle being dragged out. */
+  draft?: Quad | null;
   coarse: boolean;
   surface: (id: string) => SurfaceView | undefined;
 }
@@ -63,8 +67,24 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, a: OverlayArgs) {
   const Y = (y: number) => cr.y + y * cr.h;
   const narrow = cr.w < 640;
 
+  if (a.draft) {
+    const q = a.draft;
+    ctx.save();
+    ctx.beginPath();
+    q.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
+    ctx.closePath();
+    ctx.fillStyle = "rgba(250,250,250,0.12)";
+    ctx.fill();
+    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = "#FAFAFA";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (a.view === "clean" && !a.editing) return drawClean(ctx, a, X, RX, Y, narrow);
+
   // ---- detections ----
-  if (a.showBoxes) {
+  if (a.view === "debug") {
     ctx.font = "600 10px ui-sans-serif, system-ui";
     for (const d of a.dets) {
       if (!a.show[d.group]) continue;
@@ -178,6 +198,105 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, a: OverlayArgs) {
     const l = t.live;
     if (l && !many) drawPill(ctx, cr, t.name, l, (left + right) / 2, top, narrow);
     else drawTag(ctx, cr, t, l, left, top, narrow);
+  }
+}
+
+/** Clean View: status-coloured zones, a one-line label per table, brackets for seated guests, a dot for food. */
+function drawClean(
+  ctx: CanvasRenderingContext2D,
+  a: OverlayArgs,
+  X: (x: number) => number,
+  RX: (x: number, w: number) => number,
+  Y: (y: number) => number,
+  narrow: boolean,
+) {
+  const { cr } = a;
+  const zones = a.tables.map((t) => {
+    const q = quadOf(t);
+    const xs = q.map((p) => X(p.x)),
+      ys = q.map((p) => Y(p.y));
+    const box: Rect = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+    return { t, q, box, hex: CLEAN_HEX[t.status] };
+  });
+
+  // Zones: a thin border in the status colour over a light tint, so the table and guests stay visible.
+  for (const { t, q, hex } of zones) {
+    const sel = t.id === a.selected;
+    ctx.save();
+    ctx.beginPath();
+    q.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
+    ctx.closePath();
+    ctx.fillStyle = hex + "1F"; // ~12%
+    ctx.fill();
+    ctx.strokeStyle = hex;
+    ctx.lineWidth = sel ? 2.5 : 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Seated guests: corner brackets only, no text.
+  ctx.save();
+  ctx.strokeStyle = GROUP_META.person.hex;
+  ctx.lineWidth = 1.5;
+  for (const d of a.dets) {
+    if (!isCleanGuest(d)) continue;
+    const bx = RX(d.x, d.w),
+      by = Y(d.y),
+      bw = d.w * cr.w,
+      bh = d.h * cr.h;
+    const k = Math.max(4, Math.min(10, Math.min(bw, bh) * 0.25));
+    ctx.globalAlpha = d.coasting ? 0.45 : 0.9;
+    ctx.beginPath();
+    for (const [cx, cy, sx, sy] of [
+      [bx, by, 1, 1],
+      [bx + bw, by, -1, 1],
+      [bx, by + bh, 1, -1],
+      [bx + bw, by + bh, -1, -1],
+    ]) {
+      ctx.moveTo(cx + sx * k, cy);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx, cy + sy * k);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Food on a table: one small dot in the middle of its zone.
+  for (const { t, q } of zones) {
+    if (!t.live?.hasFood || t.live.phase === "EMPTY") continue;
+    const c = centroid(q);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(X(c.x), Y(c.y), 4, 0, Math.PI * 2);
+    ctx.fillStyle = GROUP_META.food.hex;
+    ctx.fill();
+    ctx.strokeStyle = "#FAFAFA";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Labels last, on top; upper tables first, and none on top of another.
+  const taken: Rect[] = [];
+  ctx.font = "600 11px ui-sans-serif, system-ui";
+  for (const { t, box, hex } of [...zones].sort((p, q) => p.box.y - q.box.y)) {
+    const text = cleanLabel(t, narrow);
+    const w = ctx.measureText(text).width + 22,
+      h = 18;
+    const r = placeLabel(box, w, h, cr, taken);
+    taken.push(r);
+    ctx.save();
+    ctx.fillStyle = "rgba(9,9,11,0.78)";
+    ctx.beginPath();
+    ctx.roundRect(r.x, r.y, r.w, r.h, 9);
+    ctx.fill();
+    ctx.fillStyle = hex;
+    ctx.beginPath();
+    ctx.arc(r.x + 9, r.y + h / 2, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#FAFAFA";
+    ctx.fillText(text, r.x + 16, r.y + 12.5);
+    ctx.restore();
   }
 }
 

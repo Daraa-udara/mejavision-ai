@@ -25,7 +25,8 @@ import { AiVerifyLedger, type VerifyReason, type VerifyRequest, type VerifyResul
 import { ChairMemory, FALLBACK_SCORE_SCALE, FALLBACK_SEAT_RULES, PersonTracker, SEAT_RULES, TRACKER_CONFIG, associate, leavingTables, type Association, type SeatTable, type Track } from "./cvTracker";
 import { itemsOn, tableEvidence } from "./evidence";
 import { apronOf, boxInPoly, inPoly, iou, mapPoint, nms, polyBounds, quadGrid, squareCrop, squareToQuad, type Pt, type Quad } from "./geometry";
-import { tablesSeen } from "./zones";
+import { CALIBRATE_MAX_PERSON_COVER, personCover, steadyTables, tablesSeen } from "./zones";
+import { PERSON_NEW_TRACK_MIN, dedupePersons, insideShare } from "./workerFilter";
 import { analyzePlate, isPlatePositive, sameCircle, type PlateResult } from "../plateAnalyzer";
 import { loadTableClassifier, type TableClassifier } from "../tableClassifier";
 import { MAX_AUTO_CLUTTER, PATCH, SurfaceMonitor, surfaceMask, type SurfaceVerdict } from "./surfaceDiff";
@@ -146,6 +147,8 @@ export interface EngineDeps {
   onLoop?: () => void;
   /** Optional AI dish check (rate-limited here, silent on failure). */
   verify?: (req: VerifyRequest) => Promise<VerifyResult | null>;
+  /** False once the server is known to have no vision AI key: no check is sent. */
+  aiAvailable?: () => boolean;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -210,6 +213,7 @@ export class CvEngine {
     (id) => {
       this.monitor(id).suppressed = true;
     },
+    () => this.deps.aiAvailable?.() ?? true,
   );
   /** Each zone's look when its empty reference was taken (sent beside the current look). */
   private refJpeg = new Map<string, string>();
@@ -311,13 +315,24 @@ export class CvEngine {
     this.pendingVerify = null;
   }
 
-  /** "Calibrate empty table": the current look of these table tops is their empty reference. */
-  calibrateEmpty(ids: string[]): string[] {
+  /**
+   * "Calibrate empty table": the current look of these table tops is their
+   * empty reference. A table with someone over more than 30% of it is
+   * skipped (`busy`): their arm or plate would become "empty".
+   */
+  calibrateEmpty(ids: string[]): { done: string[]; busy: string[] } {
     const done: string[] = [];
+    const busy: string[] = [];
     const now = performance.now();
+    const people = this.tracker.tracks.filter((tr) => !tr.coasting).map((tr) => tr.box);
     for (const id of ids) {
       const p = this.lastPatch.get(id);
       if (!p) continue;
+      const zone = this.deps.getTables().find((x) => x.id === id);
+      if (zone && personCover(zone.quad, people) > CALIBRATE_MAX_PERSON_COVER) {
+        busy.push(id);
+        continue;
+      }
       this.monitor(id).capture(p, now);
       // Marked empty: an earlier AI "food here" no longer holds, and the next party starts its checks afresh.
       this.ai.markEmpty(id);
@@ -327,7 +342,7 @@ export class CvEngine {
       if (jpeg && key) this.refJpeg.set(key, jpeg);
       done.push(id);
     }
-    return done;
+    return { done, busy };
   }
 
   /** Dining tables the detector saw in the last few seconds (for Auto-Snap). */
@@ -336,6 +351,11 @@ export class CvEngine {
     this.seenTables = this.seenTables.filter((s) => now - s.t < 10_000);
     // One entry per table with the share of passes it was in: a box seen for a moment is not a table (zones.ts).
     return tablesSeen(this.seenTables, now, 10_000, this.tablePasses);
+  }
+
+  /** Dining tables seen steadily over the last ~1.5 s, boxes averaged (adaptive snap while scanning). */
+  steadyTables(): { box: ROI; score: number; share: number }[] {
+    return steadyTables(this.seenTables, this.tablePasses, performance.now());
   }
 
   surfaceOf(id: string): SurfaceView | undefined {
@@ -821,7 +841,8 @@ export class CvEngine {
     const dets = raw.filter((d) => d.score >= (isSmall(d.label) ? st.small : st.large));
     // People down to the tracker's low score: the unsure ones only keep seated
     // guests' tracks alive (ByteTrack's second stage); new people still need st.large.
-    const persons = raw.filter((d) => d.label === "person" && d.score >= Math.min(st.large, TRACKER_CONFIG.lowScore));
+    // One box per person before any track id is given out (no shoulder or torso duplicates).
+    const persons = dedupePersons(raw.filter((d) => d.label === "person" && d.score >= Math.min(st.large, TRACKER_CONFIG.lowScore)));
     const liveChairs = dets.filter((d) => groupOf(d.label) === "chair");
     const personal = dets.filter((d) => groupOf(d.label) === "personal");
     this.seenTables = this.seenTables.filter((x) => now - x.t < 10_000 && x.t <= now);
@@ -831,7 +852,9 @@ export class CvEngine {
 
     // The fallback detector scores people lower: its bars are scaled to match.
     const fallback = this.diag.fallback;
-    const tracks = this.tracker.update(persons, now, fallback ? st.large * FALLBACK_SCORE_SCALE : st.large);
+    const scale = fallback ? FALLBACK_SCORE_SCALE : 1;
+    // A new person needs a sure box; a known one is matched down to the person-confidence setting.
+    const tracks = this.tracker.update(persons, now, st.large * scale, Math.max(st.large, PERSON_NEW_TRACK_MIN) * scale);
     this.chairs.update(liveChairs, now);
     const seatTables: SeatTable[] = tables.map((t) => ({
       id: t.id,
@@ -852,6 +875,13 @@ export class CvEngine {
     this.lastAssoc = assoc;
     const byTrack = new Map<string, Association>(assoc.map((a) => [a.trackId, a]));
     const held = this.tracker.heldSeats(now);
+    // A held seat (a guest lost behind a waiter) is not counted again once
+    // someone is seen where they sat: that is them, under a new track id.
+    const lostBox = new Map(this.tracker.lostTracks().map((l) => [l.id, l.box]));
+    const heldNow = held.filter((h) => {
+      const b = lostBox.get(h.trackId);
+      return !b || !tracks.some((tr) => iou(tr.box, b) > 0.2 || insideShare(tr.box, b) > 0.5);
+    });
     const trackById = new Map([...tracks, ...this.tracker.lostTracks()].map((tr) => [tr.id, tr]));
     const leaving = leavingTables(tracks, assoc, now);
     const small = dets.filter((d) => isSmall(d.label));
@@ -862,7 +892,7 @@ export class CvEngine {
     const itemTable = new Map<WorkerDet, string>();
     for (const t of tables) {
       const g = this.geo.get(t.id);
-      const seated = [...assoc.filter((a) => a.tableId === t.id && a.seated), ...held.filter((h) => h.tableId === t.id)];
+      const seated = [...assoc.filter((a) => a.tableId === t.id && a.seated), ...heldNow.filter((h) => h.tableId === t.id)];
       const arrived = seated.map((a) => a.arrivedAt ?? now);
       // Already seated when the camera started (joined mid-service), and settled.
       const boot = this.bootAt ?? now;
@@ -1047,7 +1077,7 @@ export class CvEngine {
     // A new seating starts with no checks asked.
     this.ai.syncPhase(t.id, phase);
     if (!verdict || (verdict.blobSeconds === 0 && this.blobAsked.has(t.id))) this.blobAsked.delete(t.id);
-    if (!st.aiVerify || !this.deps.verify) return;
+    if (!st.aiVerify || !this.deps.verify || !this.ai.usable) return;
 
     const v = this.deps.video;
     const far = isLowResTable(polyBounds(t.quad), v.videoWidth, v.videoHeight);

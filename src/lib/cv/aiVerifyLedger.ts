@@ -38,8 +38,10 @@ export interface VerifyResult {
   cached?: boolean;
   /** Every model tried, in order (failover and second opinion). */
   attempts?: { model: string; status: number; ms: number; ok: boolean }[];
-  /** No verdict: why (signed out, rate limited, no key on the server, every model failed, offline). */
+  /** No verdict: why (signed out, rate limited, no key on the server, every model failed, offline). Kept for diagnostics, never shown on a table. */
   error?: string;
+  /** The server cannot run the check at all (no vision AI key): stop asking. */
+  unavailable?: boolean;
 }
 
 export type VerifySender = (q: VerifyRequest) => Promise<VerifyResult | null>;
@@ -58,12 +60,27 @@ export class AiVerifyLedger {
   /** Per table: bumped when a seating ends, so a late answer about the party that left is dropped. */
   private seating = new Map<string, number>();
   private phases = new Map<string, CvPhase>();
+  /** The server said it has no AI key: nothing more is sent this session. */
+  private off = false;
+  /** Last failure per table (diagnostics only: raw server text never goes on a table card). */
+  private errors = new Map<string, string>();
 
   constructor(
     private send: VerifySender,
     /** The AI saw only guests' things here: the table-top change check stands down for this table. */
     private onPersonalItems: (tableId: string) => void = () => {},
+    /** Whether the check may run at all (setting on, server known to have a key). */
+    private available: () => boolean = () => true,
   ) {}
+
+  /** The check can be asked (not switched off, and the server has not said it has no key). */
+  get usable(): boolean {
+    return !this.off && this.available();
+  }
+
+  lastError(tableId: string): string | undefined {
+    return this.errors.get(tableId);
+  }
 
   hasDish(tableId: string): boolean {
     return this.dish.has(tableId);
@@ -125,6 +142,8 @@ export class AiVerifyLedger {
    */
   ask(q: Omit<VerifyRequest, "signal">, now: number): Promise<void> {
     const { tableId, reason, far, blind } = q;
+    // No key on the server (or the setting off): nothing is sent and nothing is noted.
+    if (!this.usable) return Promise.resolve();
     const waitCheck = isWaitReason(reason);
     const checks = this.checksFor(tableId);
     if (waitCheck) {
@@ -143,6 +162,12 @@ export class AiVerifyLedger {
         if (gen !== this.gen) return;
         // The party it was about has left: its dish would go to the next one.
         const sameParty = (this.seating.get(tableId) ?? 0) === seat;
+        if (r?.unavailable) {
+          this.off = true;
+          for (const [id, n] of this.notes) if (n === CHECKING) this.notes.delete(id);
+          if (waitCheck) checks.count = Math.max(0, checks.count - 1);
+          return;
+        }
         if (!r?.verdict) {
           // No answer at all (every model busy, offline): it does not use up a check, and is asked again sooner.
           if (waitCheck && sameParty) {
@@ -150,8 +175,9 @@ export class AiVerifyLedger {
             checks.failures++;
             checks.lastFailed = true;
           }
-          // Said on the table instead of nothing (cancelled requests answer null and say nothing).
-          if (r?.error && sameParty) this.notes.set(tableId, `AI check failed: ${r.error}`);
+          // Kept for diagnostics only. The table's note just loses its "checking…".
+          if (r?.error && sameParty) this.errors.set(tableId, r.error);
+          if (this.notes.get(tableId) === CHECKING) this.notes.delete(tableId);
           return;
         }
         if (waitCheck) checks.lastFailed = false;

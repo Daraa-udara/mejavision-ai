@@ -3,7 +3,7 @@
 // 10 Hz. Synced directly with the shared Zustand store (`useFloorStore`).
 
 import { SimWorld, floorLayout, type SimPhase, type SimTable } from "./simulation";
-import { applyManualEvent, createTable, defaultConfig, rezone, simConfig, stepTable, type SMEvent, cameraConfig } from "./stateMachine";
+import { applyManualEvent, cameraZones, createTable, defaultConfig, rezone, simConfig, stepTable, type SMEvent, cameraConfig } from "./stateMachine";
 import {
   CV_CONFIG,
   applyCvManual,
@@ -36,6 +36,7 @@ import { isTableLowYield, tableDwellMinutes, tableOpportunityCostIdr } from "./s
 import type { AgentAction, FloorSnapshot } from "./agent/protocol";
 import type { CvObservation, FloorEvent, LiveTableInfo, ManualEvent, PosItem, ROI, RushAssumptions, SimSample, SlaAlert, SourceMode, TableObservation, TableStatus, TableState, TableTurnEvent, Zone } from "./types";
 import { formatIdr } from "./economics";
+import { clampGuests } from "./tableSnapshot";
 
 const TICK_MS = 100;
 /**
@@ -285,7 +286,7 @@ class FloorEngine {
    */
   setQuads(quads: Quad[], reason: string) {
     const s = getState();
-    const tables = rezone(s.tables, quads.map(polyBounds), s.clock).map((t, i) => ({ ...t, quad: quads[i] }));
+    const tables = cameraZones(rezone(s.tables, quads.map(polyBounds), s.clock).map((t, i) => ({ ...t, quad: quads[i] })));
     // Observations are keyed by table id, and the ids were just renumbered.
     this.clearVision();
     setState({ tables });
@@ -300,7 +301,7 @@ class FloorEngine {
   updateQuad(id: string, quad: Quad) {
     const roi = polyBounds(quad);
     setState((s) => ({
-      tables: s.tables.map((t) => (t.id === id ? { ...t, quad, roi, zone: roi.x + roi.w / 2 < 0.5 ? "A" : "B" } : t)),
+      tables: cameraZones(s.tables.map((t) => (t.id === id ? { ...t, quad, roi } : t))),
     }));
   }
 
@@ -311,12 +312,12 @@ class FloorEngine {
     let n = 1;
     while (used.has(n)) n++;
     const t = { ...createTable(`T${n}`, `Meja ${n}`, roi.x + roi.w / 2 < 0.5 ? "A" : "B", roi, s.clock), quad };
-    setState({ tables: [...s.tables, t].sort((a, b) => (Number(a.id.slice(1)) || 0) - (Number(b.id.slice(1)) || 0)) });
+    setState({ tables: cameraZones([...s.tables, t].sort((a, b) => (Number(a.id.slice(1)) || 0) - (Number(b.id.slice(1)) || 0))) });
     audit("manager", "zone_added", `${t.name} drawn manually`);
   }
 
   removeZone(id: string) {
-    setState((s) => ({ tables: s.tables.filter((t) => t.id !== id) }));
+    setState((s) => ({ tables: cameraZones(s.tables.filter((t) => t.id !== id)) }));
   }
 
   /**
@@ -368,8 +369,10 @@ class FloorEngine {
     const status: TableStatus =
       shown === "WAITING" ? (waitingMs(cv, clock) > slaMs ? "URGENT" : "WAITING") : shown === "DINING" ? "DINING" : shown === "NEEDS_CLEANING" ? "DIRTY" : "AVAILABLE";
     if (status === "URGENT" && t.status === "WAITING") sm.push({ kind: "SLA_ESCALATED", waitMs: waitingMs(cv, clock) });
-    const inSession = cv.seatedAt !== null && (shown === "WAITING" || shown === "DINING");
     const o = this.cvObs[t.id];
+    // Guests now (not the most seen this visit), held to the table's seats:
+    // the same number goes to the telemetry panel, the cards and the video.
+    const guestsNow = this.occupancy(t, cv);
     let next: TableState = {
       ...t,
       cv,
@@ -380,7 +383,7 @@ class FloorEngine {
       waitStart: shown === "WAITING" ? cv.seatedAt : null,
       diningStart: shown === "DINING" ? cv.diningAt : null,
       dirtySince: shown === "NEEDS_CLEANING" ? cv.cleaningSince : null,
-      guests: inSession ? Math.max(1, cv.peakGuests, cv.guests) : status === "DIRTY" ? t.guests : 0,
+      guests: guestsNow,
       seatedAt: cv.seatedAt,
       lastDwellMs: cv.finalStayMs,
       personSince: cv.pendingSince ?? cv.seatedAt,
@@ -408,6 +411,18 @@ class FloorEngine {
     return { ...next, live: this.cvInfo(next, cv, clock) };
   }
 
+  /**
+   * Guests at a camera table now: the deduplicated seated people at it this
+   * pass (or, while the party is briefly away, the party's size), held to
+   * 0..seats. Never an accumulation of track ids over the visit.
+   */
+  private occupancy(t: TableState, cv: CvTableState): number {
+    const o = this.cvObs[t.id];
+    const phase = cv.phase;
+    const n = phase === "EMPTY" || phase === "NEEDS_CLEANING" ? 0 : phase === "AWAY_GRACE" ? cv.peakGuests : Math.max(o?.seated ?? 0, cv.guests, 1);
+    return clampGuests(n, t.seats);
+  }
+
   /** Live camera summary of one table: phase, people, both timers, what is on it. */
   private cvInfo(t: TableState, cv: CvTableState, clock: number): LiveTableInfo {
     const settings = getState().settings;
@@ -415,8 +430,7 @@ class FloorEngine {
     const phase = cv.phase;
     return {
       phase,
-      occupantCount:
-        phase === "EMPTY" || phase === "NEEDS_CLEANING" ? 0 : phase === "AWAY_GRACE" ? cv.peakGuests : Math.max(o?.seated ?? 0, cv.guests, phase === "SEATING_PENDING" ? 1 : 0),
+      occupantCount: this.occupancy(t, cv),
       dwellSeconds: Math.floor(stayMs(cv, clock) / 1000),
       cleaningSeconds: Math.floor(cleaningMs(cv, clock) / 1000),
       finalStaySeconds: cv.finalStayMs !== null ? Math.floor(cv.finalStayMs / 1000) : null,
@@ -525,14 +539,15 @@ class FloorEngine {
    * start (the demo clip looping) also starts a new session, so its turns,
    * alerts and KPIs are not counted twice.
    */
-  resetTableStates(reason: string, session = false) {
+  resetTableStates(reason: string, session = false, log = true) {
     const s = getState();
     this.clearVision();
     setState({
       tables: s.tables.map((t) => freshTable(t, s.clock)),
       ...(session ? { kpis: emptyKpis(), events: [], turns: s.turns.filter((t) => t.source !== s.source), alerts: [] } : {}),
     });
-    audit("system", "tables_reset", reason);
+    // An automatic reset (a recording looping) is not a decision: it stays out of the hash-chained audit log.
+    if (log) audit("system", "tables_reset", reason);
   }
 
   setVisionObservations(obs: Record<string, TableObservation>) {

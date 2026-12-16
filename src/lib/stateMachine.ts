@@ -103,6 +103,21 @@ function zoneOverlap(a: ROI, b: ROI): number {
  * position gave a new zone the guests and timers of whichever table used to
  * be first, e.g. the whole-frame Instant zone inherited Meja 1's diners.
  */
+/**
+ * Zone A / Zone B for camera tables: the left half of the picture is A, the
+ * right half B. A camera that sees tables on one side only is one zone, A
+ * (the first table found or drawn is always in Zone A, which the copilot's
+ * prompts talk about).
+ */
+export function cameraZones<T extends { roi: ROI; zone: Zone }>(tables: T[]): T[] {
+  const side = tables.map((t): Zone => (t.roi.x + t.roi.w / 2 < 0.5 ? "A" : "B"));
+  const anyA = side.includes("A");
+  return tables.map((t, i) => {
+    const zone: Zone = anyA ? side[i] : "A";
+    return t.zone === zone ? t : { ...t, zone };
+  });
+}
+
 export function rezone(old: TableState[], rois: ROI[], now: number): TableState[] {
   const taken = new Set<string>();
   return rois.map((roi, i) => {

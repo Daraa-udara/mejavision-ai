@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bug,
   Camera,
   CameraOff,
   Crosshair,
   Eye,
-  EyeOff,
   Film,
   FileVideo,
   Gauge,
@@ -22,9 +22,11 @@ import {
   Loader2,
   Plus,
   RefreshCcw,
+  ChevronDown,
   ScanSearch,
   ShieldCheck,
   Activity,
+  Settings2,
   SlidersHorizontal,
   Timer,
   SwitchCamera,
@@ -39,12 +41,15 @@ import { DEMO_H, DEMO_QUADS, DEMO_SRC, DEMO_W, demoZones } from "@/lib/cafeCctv"
 import { CvEngine, type EngineDiagnostics } from "@/lib/cv/cvEngine";
 import { aiVerifyNote, verifyConfigured, verifyTable } from "@/lib/cv/verifyClient";
 import { inPoly, polyBounds, type Quad } from "@/lib/cv/geometry";
-import { DEFAULT_QUAD, MAX_ZONES, loadZones, moveQuad, moveVertex, quadAt, quadsFromTables, saveZones } from "@/lib/cv/zones";
+import { MAX_ZONES, loadZones, moveQuad, moveVertex, quadAt, quadFromRect, quadsFromTables, saveZones } from "@/lib/cv/zones";
 import { PHASE_TEXT, drawOverlay, liveCounts, mainSeconds, mmss, quadOf } from "@/components/vision/drawOverlay";
 import SlaAlerts from "@/components/SlaAlerts";
+import { useViewMode } from "@/components/vision/useViewMode";
 import { useFloorStore } from "@/store/useFloorStore";
 import { STATUS_META } from "@/lib/status";
 import { activeTimerMs } from "@/lib/stateMachine";
+import { guestsNow } from "@/lib/tableSnapshot";
+import { formatWallTime } from "@/lib/wallTime";
 import { formatClock } from "@/lib/economics";
 import type { TableState } from "@/lib/types";
 import { DEFAULT_LIVE_OPTIONS, GROUPS, GROUP_META, type LiveVisionOptions, type VisionGroup } from "@/lib/visionClasses";
@@ -124,7 +129,9 @@ const DEFAULT_LIVE_UI: LiveUi = { ...DEFAULT_LIVE_OPTIONS, show: { person: true,
 
 type Drag =
   | { kind: "vertex"; id: string; i: number }
-  | { kind: "move"; id: string; start: { x: number; y: number }; quad: Quad };
+  | { kind: "move"; id: string; start: { x: number; y: number }; quad: Quad }
+  /** + Add Table: a rectangle dragged out on the video. */
+  | { kind: "draw"; start: { x: number; y: number } };
 
 const ZONE_KEY_SEP = "|";
 const DEMO_CALIBRATION = "restaurant camera calibration (fixed mount)";
@@ -153,6 +160,12 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const [editing, setEditing] = useState(false);
   const editingRef = useRef(false);
   editingRef.current = editing;
+  /** + Add Table armed: the next drag on the video draws a new table zone. */
+  const [drawing, setDrawing] = useState(false);
+  /** The rectangle being dragged out (drawn by the overlay loop). */
+  const draftRef = useRef<Quad | null>(null);
+  /** The "picture is blurry" pill was closed (until the picture is sharp again). */
+  const [blurDismissed, setBlurDismissed] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [facing, setFacing] = useState<"environment" | "user">("environment");
   const [camError, setCamError] = useState<string | null>(null);
@@ -221,14 +234,24 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const healthMon = useRef(new CameraHealth());
   const healthRef = useRef<HealthReport>(HEALTHY);
   const [health, setHealth] = useState<HealthReport>(HEALTHY);
-  const [showBoxes, setShowBoxes] = useState(true);
+  /** Clean View (default, for judges and managers) or Debug CV (raw detections, scores, latency, calibration). */
+  const [view, setView] = useViewMode();
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const debug = view === "debug";
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  /** Live Camera: the Input Source dropdown (camera, IP stream, screen, file, quality). */
+  const [srcOpen, setSrcOpen] = useState(false);
+  const srcRef = useRef<HTMLDivElement>(null);
+  useDismiss(srcOpen, srcRef, () => setSrcOpen(false));
   const [clip, setClip] = useState({ t: 0, dur: 0, replay: 1, paused: false, loop: true });
   /** Whether the server has a vision AI key (null until asked, or unknown). */
   const [aiKeyConfigured, setAiKeyConfigured] = useState<boolean | null>(null);
+  const aiKeyRef = useRef<boolean | null>(null);
+  aiKeyRef.current = aiKeyConfigured;
   const [needsPlay, setNeedsPlay] = useState(false);
   const replayRef = useRef(1);
-  const showBoxesRef = useRef(true);
-  showBoxesRef.current = showBoxes;
   const vision = useStore((s) => s.vision);
   const tableCount = useStore((s) => s.tables.length);
   const tables = useStore((s) => s.tables);
@@ -258,6 +281,8 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
       mountedRef.current = false;
     };
   }, []);
+
+  useDismiss(menuOpen, menuRef, () => setMenuOpen(false));
 
   // ---- CV engine ------------------------------------------------------------
   const startEngine = useCallback(() => {
@@ -309,10 +334,13 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
           floorEngine.resetTableStates(
             mode === "demo" ? `demo clip replay ${replay}: tables, turns and KPIs start fresh` : `video looped (replay ${replay}): tables, turns and KPIs start fresh`,
             true,
+            false, // automatic: not written to the audit log
           );
           setClip((c) => ({ ...c, replay }));
         },
         verify: verifyTable,
+        // No key on the server: the engine never sends a check (and never shows an error for it).
+        aiAvailable: () => aiKeyRef.current !== false,
       });
       engineRef.current = eng;
     }
@@ -333,6 +361,8 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     };
   }, [liveUi.aiVerify, aiKeyConfigured]);
   const aiNote = aiVerifyNote(liveUi.aiVerify, aiKeyConfigured);
+  /** Whether anything can leave this device: AI Dish Verify on, and the server not known to lack a key. */
+  const cloudAssist = liveUi.aiVerify && aiKeyConfigured !== false;
 
   // The worker ends with the view.
   useEffect(() => () => engineRef.current?.dispose(), []);
@@ -383,17 +413,25 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     startEngine();
   }, [startEngine, mode]);
 
-  // No zones yet on a live picture: snap to the tables the model finds in
-  // the first seconds; if it finds none, one centred Meja 1 so the timer
-  // works right away.
+  // Scanning: no zones on a live picture. Nothing is made up: a table seen
+  // steadily for ~1.5 s (10-15 passes) is snapped, its outline averaged over
+  // those passes, and locked (guests and dishes never move it afterwards).
+  // Until then the view stays at 0 zones and offers + Add Table.
+  const scanning = mode === "webcam" && hasVideo && tables.length === 0;
   useEffect(() => {
-    if (!hasVideo || diag?.status !== "ready" || tables.length > 0) return;
-    const id = window.setTimeout(() => {
-      if (getState().tables.length > 0) return;
-      if (!autoSnap(true)) floorEngine.setQuads([DEFAULT_QUAD], "no table detected: Meja 1 in the centre of the view");
-    }, 4000);
-    return () => window.clearTimeout(id);
-  }, [hasVideo, diag?.status, tables.length, autoSnap]);
+    if (!scanning || drawing || diag?.status !== "ready") return;
+    const id = window.setInterval(() => {
+      const eng = engineRef.current;
+      if (!eng || getState().tables.length > 0) return;
+      const quads = quadsFromTables(eng.steadyTables());
+      if (!quads.length) return;
+      eng.resetEvidence();
+      floorEngine.setQuads(quads, `auto-snap: ${quads.length} table${quads.length === 1 ? "" : "s"} seen steadily for 1.5 s, locked`);
+      flash(`Found ${quads.length} table${quads.length === 1 ? "" : "s"}: zone${quads.length === 1 ? "" : "s"} locked. Edit Zones to adjust.`);
+    }, 300);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanning, drawing, diag?.status]);
 
   // Zones are remembered on this device for this view.
   useEffect(() => {
@@ -759,6 +797,11 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         .catch(() => {});
   };
 
+  // Cameras already allowed on this site are listed before Start camera, so the picker shows only on a device with 2+.
+  useEffect(() => {
+    if (mode === "webcam") void refreshCameras();
+  }, [mode, refreshCameras]);
+
   // A stream that dropped is retried every 10 s.
   useEffect(() => {
     if (mode !== "webcam" || camState !== "lost" || kind !== "url") return;
@@ -845,6 +888,11 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     return () => window.clearInterval(id);
   }, [mode, hasVideo]);
 
+  // The blur pill comes back if the picture goes soft again after being sharp.
+  useEffect(() => {
+    if (health.issue !== "blurry") setBlurDismissed(false);
+  }, [health.issue]);
+
   // Zones drawn or moved: the current view is the one they belong to.
   useEffect(() => {
     healthMon.current.resetReference();
@@ -911,23 +959,55 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     if (!eng) return;
     const t = targetTable();
     const ids = t ? [t.id] : getState().tables.filter((x) => !x.cv || x.cv.phase === "EMPTY").map((x) => x.id);
-    const done = eng.calibrateEmpty(ids);
-    if (!done.length) return flash("The table tops have not been seen yet: wait a second and try again.");
+    const { done, busy } = eng.calibrateEmpty(ids);
+    const busyNames = getState().tables.filter((x) => busy.includes(x.id)).map((x) => x.name);
+    if (!done.length)
+      return flash(busyNames.length ? `${busyNames.join(", ")}: someone is at the table. Calibrate once it is clear.` : "The table tops have not been seen yet: wait a second and try again.");
     const names = getState().tables.filter((x) => done.includes(x.id)).map((x) => x.name);
     flash(`${names.length > 3 ? `${names.length} tables` : names.join(", ")}: empty table top recorded.`);
   };
 
+  /** + Add Table: the next drag on the video draws the table top (a tap drops a default-size one there). */
   const addZone = () => {
+    if (getState().tables.length >= MAX_ZONES) return flash(`At most ${MAX_ZONES} table zones on one camera.`);
+    setMenuOpen(false);
+    setSelected(null);
+    setEditing(true);
+    setDrawing(true);
+  };
+
+  /** The drawn rectangle (or a tap) becomes a new table zone, selected for adjusting. */
+  const finishDraw = (start: { x: number; y: number }, end: { x: number; y: number }) => {
     const ts = getState().tables;
-    if (ts.length >= MAX_ZONES) return flash(`At most ${MAX_ZONES} table zones on one camera.`);
-    // Next to the others, so it does not land on top of one.
-    const spots = [0.5, 0.3, 0.7, 0.2, 0.8].flatMap((y) => [0.5, 0.25, 0.75].map((x) => ({ x, y: 0.35 + (y - 0.5) * 0.5 })));
-    const spot = spots.find((p) => !ts.some((t) => inPoly(p.x, p.y, quadOf(t)))) ?? { x: 0.5, y: 0.5 };
-    const q = quadAt(spot.x, spot.y);
+    const q = quadFromRect(start, end) ?? quadAt(end.x, end.y);
     floorEngine.addZone(polyBounds(q), q);
     const added = getState().tables.find((t) => !ts.some((o) => o.id === t.id));
     if (added) setSelected(added.id);
-    setEditing(true);
+    setDrawing(false);
+  };
+
+  // Esc cancels + Add Table.
+  useEffect(() => {
+    if (!drawing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      draftRef.current = null;
+      dragRef.current = null;
+      setDrawing(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [drawing]);
+
+  /** The camera view changed: unlock every zone and scan for the tables again (no made-up zone). */
+  const resnap = () => {
+    engineRef.current?.resetEvidence();
+    floorEngine.setQuads([], "camera view changed: zones unlocked, scanning for tables");
+    saveZones(zoneScope(mode), []);
+    setSelected(null);
+    setEditing(false);
+    setDrawing(false);
+    keepZones();
   };
 
   /** The view changed but the zones are still right (or were fixed by hand): accept the current view. */
@@ -976,9 +1056,10 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         tables: getState().tables,
         dets: eng?.overlay ?? [],
         show: liveUiRef.current.show,
-        showBoxes: showBoxesRef.current,
+        view: viewRef.current,
         selected: selectedRef.current,
         editing: editingRef.current,
+        draft: draftRef.current,
         coarse: coarseRef.current,
         surface: (id) => eng?.surfaceOf(id),
       });
@@ -1006,6 +1087,12 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const onPointerDown = (e: React.PointerEvent) => {
     if (!hasVideo) return;
     const p = toNorm(e);
+    if (drawing) {
+      (e.target as HTMLElement).setPointerCapture(e.pointerId);
+      dragRef.current = { kind: "draw", start: { x: p.x, y: p.y } };
+      draftRef.current = null;
+      return;
+    }
     const ts = getState().tables;
     // A finger needs a bigger target than a mouse pointer.
     const tol = e.pointerType === "touch" ? 24 : 12;
@@ -1040,6 +1127,10 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     const d = dragRef.current;
     if (!d) return;
     const p = toNorm(e);
+    if (d.kind === "draw") {
+      draftRef.current = quadFromRect(d.start, p);
+      return;
+    }
     if (d.kind === "vertex") {
       const t = getState().tables.find((x) => x.id === d.id);
       const q = t && moveVertex(quadOf(t), d.i, p);
@@ -1050,11 +1141,19 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   /** The browser took the gesture over (e.g. to scroll): drop the drag. */
   const onPointerCancel = () => {
     dragRef.current = null;
+    draftRef.current = null;
   };
 
-  const onPointerUp = () => {
-    if (dragRef.current) engineRef.current?.resetEvidence();
+  const onPointerUp = (e: React.PointerEvent) => {
+    const d = dragRef.current;
     dragRef.current = null;
+    draftRef.current = null;
+    if (d?.kind === "draw") {
+      const p = toNorm(e);
+      finishDraw(d.start, { x: p.x, y: p.y });
+      return;
+    }
+    if (d) engineRef.current?.resetEvidence();
   };
 
   const shownIssue = health.issue === "moved" && tables.length === 0 ? null : health.issue;
@@ -1092,6 +1191,23 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
       </span>
     ) : null;
 
+  // Clean View's one status line. Detection runs in this browser; the
+  // tooltip says what (if anything) leaves the device.
+  const edgeChip = (
+    <span
+      className="chip border border-emerald-300 bg-emerald-50 text-emerald-800"
+      title={`${diag?.model ?? "Detector"} · ${diag?.backend ?? vision.backend}. Detection runs in this browser; no video is uploaded.${
+        cloudAssist ? " AI Dish Verify may send a small picture of one table to the server to check for a dish." : " Nothing leaves this device."
+      }${diag?.fallback ? " Running the fallback detector on this device." : ""}`}
+    >
+      <span className="relative flex h-1.5 w-1.5">
+        <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${diag?.fallback ? "bg-amber-500" : "bg-emerald-500"}`} />
+        <span className={`relative inline-flex h-1.5 w-1.5 rounded-full ${diag?.fallback ? "bg-amber-500" : "bg-emerald-600"}`} />
+      </span>
+      Edge AI Active · AI {Math.round(diag?.fps ?? vision.loopFps ?? 0)} FPS · {cloudAssist ? "On-Device + Cloud Dish Check" : "On-Device"}
+    </span>
+  );
+
   const v = videoRef.current;
   const isFile = mode === "webcam" && kind === "file" && hasVideo;
 
@@ -1099,36 +1215,6 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     <div className="space-y-3">
       {mode === "webcam" && (
         <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <div role="tablist" aria-label="Video source" className="flex flex-wrap gap-1 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-1">
-              {SOURCE_TABS.filter((t) => t.kind !== "screen" || caps.screen).map((t) => {
-                const Icon = t.icon;
-                return (
-                  <button
-                    key={t.kind}
-                    role="tab"
-                    aria-selected={kind === t.kind}
-                    onClick={() => chooseKind(t.kind)}
-                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition sm:text-sm ${
-                      kind === t.kind ? "bg-[#18181B] text-white shadow-sm" : "text-zinc-600 hover:text-zinc-900"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {t.label}
-                  </button>
-                );
-              })}
-            </div>
-            <label className="ml-auto flex items-center gap-1.5 rounded-lg border border-black/10 bg-white px-2 py-1 text-xs text-zinc-700" title="Lite: the small detector (D-FINE-N), 720p, up to 5 passes/s (phones, slow networks). Full: D-FINE-S, 1080p, up to 10 passes/s.">
-              <Gauge className="h-3.5 w-3.5" />
-              Quality
-              <select className="bg-transparent font-medium outline-none" value={perf} onChange={(e) => choosePerf(e.target.value as PerfMode)}>
-                <option value="auto">Auto ({autoTier === "lite" ? "Lite" : "Full"})</option>
-                <option value="lite">Lite</option>
-                <option value="full">Full</option>
-              </select>
-            </label>
-          </div>
           {kind === "url" && (
             <form
               className="flex flex-wrap items-center gap-2"
@@ -1195,14 +1281,67 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {mode === "demo" && (
-          <button className="btn-ghost !py-1.5 text-xs sm:text-sm" onClick={loadDemo}>
-            <Film className="h-4 w-4 text-emerald-300" />
-            Reload Café CCTV
-          </button>
-        )}
         {mode === "webcam" && (
           <>
+            <div ref={srcRef} className="relative">
+              <button
+                className={`btn-ghost !py-1.5 text-xs sm:text-sm ${srcOpen ? "!border-black/30" : ""}`}
+                aria-haspopup="menu"
+                aria-expanded={srcOpen}
+                onClick={() => setSrcOpen(!srcOpen)}
+                title="Where the picture comes from, and how hard to work on it"
+              >
+                {(() => {
+                  const cur = SOURCE_TABS.find((t) => t.kind === kind) ?? SOURCE_TABS[0];
+                  const Icon = cur.icon;
+                  return (
+                    <>
+                      <Icon className="h-4 w-4" />
+                      <span className="text-zinc-500">Input:</span> {cur.label}
+                      <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+                    </>
+                  );
+                })()}
+              </button>
+              {srcOpen && (
+                <div role="menu" className="absolute left-0 top-full z-30 mt-1 w-64 rounded-xl border border-black/10 bg-white p-1 shadow-lg">
+                  <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">Input source</div>
+                  {SOURCE_TABS.filter((t) => t.kind !== "screen" || caps.screen).map((t) => {
+                    const Icon = t.icon;
+                    return (
+                      <button
+                        key={t.kind}
+                        role="menuitemradio"
+                        aria-checked={kind === t.kind}
+                        onClick={() => {
+                          setSrcOpen(false);
+                          chooseKind(t.kind);
+                        }}
+                        className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-zinc-100 sm:text-sm ${
+                          kind === t.kind ? "font-semibold text-zinc-900" : "text-zinc-700"
+                        }`}
+                      >
+                        <Icon className="h-4 w-4" />
+                        {t.label}
+                        {kind === t.kind && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-emerald-600" />}
+                      </button>
+                    );
+                  })}
+                  <label
+                    className="mt-1 flex items-center gap-1.5 border-t border-black/[0.06] px-2.5 pb-1 pt-2 text-xs text-zinc-700"
+                    title="Lite: the small detector (D-FINE-N), 720p, up to 5 passes/s (phones, slow networks). Full: D-FINE-S, 1080p, up to 10 passes/s."
+                  >
+                    <Gauge className="h-3.5 w-3.5" />
+                    Quality
+                    <select className="ml-auto bg-transparent font-medium outline-none" value={perf} onChange={(e) => choosePerf(e.target.value as PerfMode)}>
+                      <option value="auto">Auto ({autoTier === "lite" ? "Lite" : "Full"})</option>
+                      <option value="lite">Lite</option>
+                      <option value="full">Full</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+            </div>
             {hasVideo || camState === "starting" ? (
               <button
                 className="btn-ghost !py-1.5 text-xs sm:text-sm"
@@ -1230,8 +1369,9 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
                 Open video
               </button>
             ) : null}
+            {/* A camera picker only when this device has more than one camera. */}
             {kind === "camera" &&
-              (cams.length > 1 ? (
+              cams.length > 1 && (
                 <label className="flex items-center gap-1.5 rounded-lg border border-black/10 bg-white px-2 py-1 text-xs text-zinc-700 sm:text-sm">
                   <SwitchCamera className="h-4 w-4 shrink-0" />
                   <span className="sr-only">Camera</span>
@@ -1247,20 +1387,7 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
                     ))}
                   </select>
                 </label>
-              ) : (
-                <button
-                  className="btn-ghost !py-1.5 text-xs sm:text-sm"
-                  disabled={!caps.camera}
-                  onClick={() => {
-                    const f = facing === "environment" ? "user" : "environment";
-                    setFacing(f);
-                    void startCamera({ face: f });
-                  }}
-                >
-                  <SwitchCamera className="h-4 w-4" />
-                  {facing === "environment" ? "Back" : "Front"} camera
-                </button>
-              ))}
+              )}
             {kind === "file" && fileName && hasVideo && (
               <span className="max-w-[12rem] truncate text-xs text-zinc-600" title={fileName}>
                 {fileName}
@@ -1295,26 +1422,81 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
             )}
           </>
         )}
-        {mode === "demo" && (
-          <button className="btn-ghost !py-1.5 text-xs sm:text-sm" disabled={!hasVideo} onClick={applyCalibratedZones} title="The 4 table outlines drawn for this fixed restaurant camera">
-            <LayoutGrid className="h-4 w-4 text-emerald-500" />
-            Calibrated Zones
+        <div ref={menuRef} className="relative">
+          <button
+            className={`btn-ghost !py-1.5 text-xs sm:text-sm ${menuOpen ? "!border-black/30" : ""}`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen(!menuOpen)}
+            title="Zones and video settings"
+          >
+            <Settings2 className="h-4 w-4" />
+            Camera settings
           </button>
-        )}
-        <button
-          className={editing ? "btn-primary !py-1.5 text-xs sm:text-sm" : "btn-ghost !py-1.5 text-xs sm:text-sm"}
-          disabled={!hasVideo}
-          aria-pressed={editing}
-          onClick={() => setEditing(!editing)}
-        >
-          <PenLine className="h-4 w-4" />
-          {editing ? "Done editing" : "Edit Zones"}
-        </button>
+          {menuOpen && (
+            <div role="menu" className="absolute left-0 top-full z-30 mt-1 w-60 rounded-xl border border-black/10 bg-white p-1 shadow-lg">
+              {mode === "demo" && (
+                <MenuItem
+                  icon={<Film className="h-4 w-4 text-emerald-500" />}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    loadDemo();
+                  }}
+                >
+                  Reload Café CCTV
+                </MenuItem>
+              )}
+              {mode === "demo" && (
+                <MenuItem
+                  icon={<LayoutGrid className="h-4 w-4 text-emerald-500" />}
+                  disabled={!hasVideo}
+                  title="The 4 table outlines drawn for this fixed restaurant camera"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    applyCalibratedZones();
+                  }}
+                >
+                  Calibrated Zones
+                </MenuItem>
+              )}
+              <MenuItem
+                icon={<PenLine className="h-4 w-4" />}
+                disabled={!hasVideo}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setEditing(!editing);
+                }}
+              >
+                {editing ? "Done editing" : "Edit Zones"}
+              </MenuItem>
+              <MenuItem icon={<Plus className="h-4 w-4" />} disabled={!hasVideo || tables.length >= MAX_ZONES} onClick={addZone}>
+                Add Table
+              </MenuItem>
+            </div>
+          )}
+        </div>
         {editing && (
           <>
-            <button className="btn-ghost !py-1.5 text-xs sm:text-sm" disabled={tables.length >= MAX_ZONES} onClick={addZone}>
+            <button
+              className="btn-primary !py-1.5 text-xs sm:text-sm"
+              aria-pressed
+              onClick={() => {
+                setEditing(false);
+                setDrawing(false);
+              }}
+            >
+              <PenLine className="h-4 w-4" />
+              Done editing
+            </button>
+            <button
+              className={`${drawing ? "btn-primary" : "btn-ghost"} !py-1.5 text-xs sm:text-sm`}
+              aria-pressed={drawing}
+              disabled={tables.length >= MAX_ZONES}
+              onClick={() => (drawing ? setDrawing(false) : addZone())}
+              title="Drag a rectangle over the table top (any surface: a desk or a counter works too)"
+            >
               <Plus className="h-4 w-4" />
-              Add zone
+              {drawing ? "Cancel Add Table" : "Add Table"}
             </button>
             <button className="btn-ghost !py-1.5 text-xs sm:text-sm" disabled={diag?.status !== "ready"} onClick={() => autoSnap()}>
               <ScanSearch className="h-4 w-4 text-cyan-500" />
@@ -1335,20 +1517,42 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
           </button>
         )}
 
-        <button className="btn-ghost !py-1.5 text-xs sm:text-sm" onClick={() => setShowBoxes(!showBoxes)} aria-pressed={showBoxes}>
-          {showBoxes ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-          {showBoxes ? "AI boxes on" : "AI boxes off"}
-        </button>
+        <div role="radiogroup" aria-label="Overlay view" className="flex rounded-lg border border-black/[0.08] bg-[#F6F6F4] p-0.5">
+          {(
+            [
+              ["clean", "Clean View", Eye, "Table status at a glance: zones, one label per table, seated guests"],
+              ["debug", "Debug CV", Bug, "Every raw detection with its confidence, chairs, model latency and calibration"],
+            ] as const
+          ).map(([id, label, Icon, hint]) => (
+            <button
+              key={id}
+              role="radio"
+              aria-checked={view === id}
+              title={hint}
+              onClick={() => setView(id)}
+              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition sm:text-sm ${
+                view === id ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-500 hover:text-zinc-900"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          {statusChip}
-          <span className="chip border border-black/[0.08] bg-[#F6F6F4] font-mono text-zinc-700">
-            {tableCount} zones
-          </span>
-          {mode === "webcam" && hasVideo && camInfo && camInfo.w > 0 && (
-            <span className="chip border border-black/[0.08] bg-[#F6F6F4] font-mono text-zinc-700" title="Camera resolution and frame rate">
-              {camInfo.w}×{camInfo.h}
-              {camInfo.fps ? ` · ${camInfo.fps} fps` : ""}
+          {debug || vision.modelStatus !== "ready" ? statusChip : edgeChip}
+          {(debug || scanning) && (
+            <span className="chip border border-black/[0.08] bg-[#F6F6F4] font-mono text-zinc-700">
+              {tableCount} zones{scanning ? " · scanning" : ""}
+            </span>
+          )}
+          {debug && mode === "webcam" && hasVideo && camInfo && camInfo.w > 0 && (
+            <span
+              className="chip border border-black/[0.08] bg-[#F6F6F4] font-mono text-zinc-700"
+              title={`Camera input ${camInfo.w}×${camInfo.h}${camInfo.fps ? ` at ${camInfo.fps} fps` : ""}. The AI analyses ${diag?.fps ? diag.fps.toFixed(1) : "–"} frames per second of it.`}
+            >
+              {Math.min(camInfo.w, camInfo.h)}p Input · AI {diag?.fps ? diag.fps.toFixed(1) : "–"} FPS
             </span>
           )}
           {mode === "webcam" && hasVideo && <PictureChip issue={shownIssue} muted={muted} gain={health.gain} />}
@@ -1401,13 +1605,14 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         <canvas
           ref={canvasRef}
           // Touch: while drawing or editing a zone the finger draws instead of scrolling the page.
-          className={`absolute inset-0 h-full w-full ${editing ? "cursor-move touch-none" : "cursor-default"}`}
+          className={`absolute inset-0 h-full w-full ${drawing ? "cursor-crosshair touch-none" : editing ? "cursor-move touch-none" : "cursor-default"}`}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerCancel}
         />
-        {mode === "webcam" && hasVideo && (muted || (shownIssue && shownIssue !== "dark")) && (
+        {/* Only a picture that cannot be used gets a banner; the rest are small pills below. */}
+        {mode === "webcam" && hasVideo && (muted || shownIssue === "covered" || shownIssue === "frozen") && (
           <div
             role="status"
             className={`absolute inset-x-2 top-2 z-10 rounded-lg border px-3 py-2 text-xs shadow-lg backdrop-blur ${
@@ -1423,18 +1628,60 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
                 <div className="opacity-90">
                   {muted ? "Another app, a call or the system paused the camera. Tables are held until the picture returns." : ISSUE_TEXT[shownIssue!].hint}
                 </div>
-                {!muted && shownIssue === "moved" && (
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    <button className="rounded-md bg-white px-2 py-1 font-semibold text-zinc-900" onClick={() => autoSnap()}>
-                      Re-snap zones
-                    </button>
-                    <button className="rounded-md border border-white/40 px-2 py-1 font-semibold text-white" onClick={keepZones}>
-                      Zones are still right
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
+          </div>
+        )}
+        {mode === "webcam" && hasVideo && !muted && (shownIssue === "moved" || (shownIssue === "blurry" && !blurDismissed)) && (
+          <div
+            role="status"
+            className="absolute right-2 top-2 z-10 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full border border-amber-300/50 bg-zinc-950/80 py-1 pl-2.5 pr-1 text-[11px] text-amber-50 shadow-lg backdrop-blur"
+            title={ISSUE_TEXT[shownIssue].hint}
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            {shownIssue === "moved" ? (
+              <>
+                <span className="truncate font-medium">View changed</span>
+                <button className="rounded-full bg-white px-2 py-0.5 font-semibold text-zinc-900" onClick={resnap}>
+                  Re-snap zones
+                </button>
+                <button className="rounded-full border border-white/30 px-2 py-0.5 font-semibold text-white" onClick={keepZones}>
+                  Zones are still right
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="truncate font-medium">Picture looks soft: clean the lens or refocus</span>
+                <button className="rounded-full px-1.5 py-0.5 text-zinc-300 hover:text-white" aria-label="Dismiss" onClick={() => setBlurDismissed(true)}>
+                  ✕
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {scanning && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-3">
+            <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-2xl border border-white/15 bg-zinc-950/80 px-3 py-2 text-center text-xs text-zinc-100 shadow-xl backdrop-blur">
+              {drawing ? (
+                <span>Drag over the table top to draw it · Esc to cancel</span>
+              ) : (
+                <>
+                  <span className="flex items-center gap-1.5 font-semibold">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                    Scanning for tables…
+                  </span>
+                  <span className="text-zinc-300">Point the camera at a table to auto-snap, or</span>
+                  <button className="rounded-full bg-white px-2.5 py-0.5 font-semibold text-zinc-900" onClick={addZone}>
+                    + Add Table
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+        {drawing && !scanning && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
+            <span className="rounded-full bg-zinc-950/80 px-3 py-1.5 text-xs text-zinc-100 shadow-xl">Drag over the table top to draw it · Esc to cancel</span>
           </div>
         )}
         {!hasVideo && (
@@ -1501,6 +1748,7 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         )}
       </div>
 
+      {debug && (
       <div className="rounded-lg border border-black/10 bg-white text-[11px] shadow-xs">
         <div className="flex w-full flex-wrap items-center gap-2 px-2.5 py-1.5">
           <button
@@ -1658,8 +1906,9 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
           </div>
         )}
       </div>
+      )}
       <SlaAlerts />
-      {hasVideo && tables.length > 0 && (
+      {debug && hasVideo && tables.length > 0 && (
         <TableEvidence
           tables={tables}
           clock={clock}
@@ -1672,7 +1921,9 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
 
       <p className="flex items-center gap-1.5 text-[11px] text-zinc-500">
         <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-        Privacy-by-design: frames are analysed in this browser (a background worker). No face recognition, no video upload. Edit Zones: drag a corner to fit the table top, drag inside to move it.
+        {cloudAssist
+          ? "Privacy-by-design: detection runs on this device. No face recognition, no video upload. Optional cloud check: AI Dish Verify sends a small picture of one table to the server when the camera cannot see a dish (turn it off under Debug CV → Calibration)."
+          : "Privacy-by-design: 100% on this device. Frames are analysed in this browser; no picture leaves it. No face recognition, no video upload."}
       </p>
     </div>
   );
@@ -1739,7 +1990,7 @@ function TableEvidence({
         {tables.map((t) => {
           const m = STATUS_META[t.status];
           const o = t.lastObs;
-          const people = t.live ? t.live.occupantCount : (o?.personCount ?? 0);
+          const people = guestsNow(t);
           const ware = o?.tablewareLabels ?? [];
           return (
             <button
@@ -1807,7 +2058,7 @@ function ChangeFeed() {
         <ul className="space-y-0.5">
           {recent.map((e) => (
             <li key={e.id} className="flex gap-2 text-zinc-700">
-              <span className="shrink-0 font-mono text-zinc-400">{new Date(e.wall).toLocaleTimeString([], { hour12: false })}</span>
+              <span className="shrink-0 font-mono text-zinc-400">{formatWallTime(e.wall)}</span>
               <span className="font-semibold text-zinc-900">{e.tableName}</span>
               <span>{EVENT_TEXT[e.kind](e)}</span>
             </li>
@@ -1816,4 +2067,53 @@ function ChangeFeed() {
       )}
     </div>
   );
+}
+
+/** One row of the Settings menu. */
+function MenuItem({
+  icon,
+  children,
+  onClick,
+  disabled,
+  title,
+}: {
+  icon: React.ReactNode;
+  children: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  title?: string;
+}) {
+  return (
+    <button
+      role="menuitem"
+      disabled={disabled}
+      title={title}
+      onClick={onClick}
+      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-700 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
+    >
+      {icon}
+      {children}
+    </button>
+  );
+}
+
+/** Closes a dropdown on a tap outside it, or on Escape. */
+function useDismiss(open: boolean, ref: React.RefObject<HTMLElement | null>, close: () => void) {
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) closeRef.current();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeRef.current();
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, ref]);
 }

@@ -10,6 +10,9 @@ export function verifyBody(q: VerifyRequest, evalRun = false) {
   return JSON.stringify({ tableId: q.tableId, reason: q.reason, image: q.jpeg, reference: q.reference, far: q.far, ...(evalRun ? { eval: true } : {}) });
 }
 
+/** The server has no vision AI key: AI Dish Verify stays off for the rest of the session. */
+const NOT_CONFIGURED: VerifyResult = { verdict: null, error: "not_configured", unavailable: true };
+
 /** Live camera: no cache, cancelled with the request's signal. */
 export const verifyTable = (q: VerifyRequest) => postVerify(q, false);
 
@@ -24,6 +27,10 @@ async function postVerify(q: VerifyRequest, evalRun: boolean): Promise<VerifyRes
       body: verifyBody(q, evalRun),
       signal: q.signal,
     });
+    if (r.status === 503) {
+      const j = (await r.json().catch(() => null)) as { code?: unknown } | null;
+      if (j?.code === "not_configured") return NOT_CONFIGURED;
+    }
     if (!r.ok) return { verdict: null, error: httpError(r.status, r.headers.get("Retry-After")) };
     const j = (await r.json()) as VerifyResult;
     if (!j.verdict && !j.error) return { ...j, error: attemptsError(j.attempts) };

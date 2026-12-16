@@ -57,3 +57,50 @@ export function filterDetections(cands: WorkerDet[], fallback: boolean): WorkerD
   }
   return [...dets.filter((d) => d.label !== "person"), ...people];
 }
+
+// ---- one box per person (every detector) ------------------------------------
+//
+// D-FINE often reports one seated guest two or three times: the whole person,
+// and their head-and-shoulders or torso as a second, smaller box. Each box
+// became its own track, and the ones the seat check could not place showed
+// as "Passerby / Staff" ghosts on top of a seated guest.
+
+/** Person boxes that overlap at least this much (IoU) are one person. */
+export const PERSON_NMS_IOU = 0.45;
+/** A person box with at least this share of its area inside another is a part of that person (shoulders, torso). */
+export const PERSON_PART_INSIDE = 0.7;
+/** Least score that may start a new person track (weaker boxes only keep a known guest's track alive). */
+export const PERSON_NEW_TRACK_MIN = 0.55;
+
+type Box = { x: number; y: number; w: number; h: number; score: number };
+
+/** Share of `a`'s area inside `b`. */
+export function insideShare(a: Omit<Box, "score">, b: Omit<Box, "score">): number {
+  const w = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const h = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  return a.w * a.h > 0 ? (w * h) / (a.w * a.h) : 0;
+}
+
+function iouOf(a: Omit<Box, "score">, b: Omit<Box, "score">): number {
+  const w = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const h = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const i = w * h;
+  const u = a.w * a.h + b.w * b.h - i;
+  return u > 0 ? i / u : 0;
+}
+
+/**
+ * Person boxes → one box per person, before any track id is given out:
+ * NMS at IoU 0.45, then a box mostly inside another person's box is merged
+ * into it. The kept box is the fuller one (the seat check needs the hips),
+ * with the better of the two scores.
+ */
+export function dedupePersons<T extends Box>(dets: T[]): T[] {
+  const kept: T[] = [];
+  for (const d of [...dets].sort((a, b) => b.score - a.score)) {
+    const i = kept.findIndex((k) => iouOf(k, d) >= PERSON_NMS_IOU || insideShare(d, k) >= PERSON_PART_INSIDE || insideShare(k, d) >= PERSON_PART_INSIDE);
+    if (i < 0) kept.push(d);
+    else if (d.w * d.h > kept[i].w * kept[i].h) kept[i] = { ...d, score: Math.max(d.score, kept[i].score) };
+  }
+  return kept;
+}

@@ -145,3 +145,75 @@ export function quadAt(x: number, y: number): Quad {
     { x: cx - w / 2, y: cy + h / 2 },
   ];
 }
+
+/** Scanning: a table counts once it was seen over this window... */
+export const SNAP_WINDOW_MS = 1_500;
+/** ...in at least this many detector passes (10–15 frames at full speed, 7 on a slow device)... */
+export const SNAP_MIN_PASSES = 7;
+/** ...and in this share of them. */
+export const SNAP_MIN_SHARE = 0.8;
+
+/**
+ * Adaptive snap: the dining tables seen steadily over the last ~1.5 s, each
+ * with its box averaged over the passes it was in (one jumpy frame does not
+ * set the zone). Empty until enough passes have run. The quads made from
+ * these are then locked: guests and dishes on the table never move them.
+ */
+export function steadyTables(
+  sightings: { box: ROI; score: number; t: number }[],
+  frames: number[],
+  now: number,
+  windowMs = SNAP_WINDOW_MS,
+  minPasses = SNAP_MIN_PASSES,
+  minShare = SNAP_MIN_SHARE,
+): { box: ROI; score: number; share: number }[] {
+  const passes = new Set(frames.filter((t) => now - t < windowMs && t <= now)).size;
+  if (passes < minPasses) return [];
+  const recent = sightings.filter((s) => now - s.t < windowMs && s.t <= now).sort((a, b) => b.score - a.score);
+  const groups: { lead: ROI; score: number; boxes: ROI[]; times: Set<number> }[] = [];
+  for (const s of recent) {
+    const g = groups.find((k) => iou(k.lead, s.box) > 0.5);
+    if (g) {
+      if (!g.times.has(s.t)) g.boxes.push(s.box);
+      g.times.add(s.t);
+    } else groups.push({ lead: s.box, score: s.score, boxes: [s.box], times: new Set([s.t]) });
+  }
+  const mean = (bs: ROI[], k: keyof ROI) => bs.reduce((a, b) => a + b[k], 0) / bs.length;
+  return groups
+    .map((g) => ({ box: { x: mean(g.boxes, "x"), y: mean(g.boxes, "y"), w: mean(g.boxes, "w"), h: mean(g.boxes, "h") }, score: g.score, share: Math.min(1, g.times.size / passes) }))
+    .filter((g) => g.share >= minShare);
+}
+
+/** Someone covering more than this share of a zone: its table top is not taken as "empty". */
+export const CALIBRATE_MAX_PERSON_COVER = 0.3;
+
+/** The largest share of the zone (its bounding box) that any one person box covers. */
+export function personCover(q: Quad, people: ROI[]): number {
+  const xs = q.map((p) => p.x),
+    ys = q.map((p) => p.y);
+  const z = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+  const area = z.w * z.h;
+  if (area <= 0) return 0;
+  let best = 0;
+  for (const b of people) {
+    const w = Math.max(0, Math.min(b.x + b.w, z.x + z.w) - Math.max(b.x, z.x));
+    const h = Math.max(0, Math.min(b.y + b.h, z.y + z.h) - Math.max(b.y, z.y));
+    best = Math.max(best, (w * h) / area);
+  }
+  return best;
+}
+
+/** + Add Table: a dragged rectangle → a table zone; null when it is too small to be one (a tap). */
+export function quadFromRect(a: Pt, b: Pt, minSide = 0.03): Quad | null {
+  const x0 = clamp01(Math.min(a.x, b.x)),
+    x1 = clamp01(Math.max(a.x, b.x));
+  const y0 = clamp01(Math.min(a.y, b.y)),
+    y1 = clamp01(Math.max(a.y, b.y));
+  if (x1 - x0 < minSide || y1 - y0 < minSide) return null;
+  return [
+    { x: x0, y: y0 },
+    { x: x1, y: y0 },
+    { x: x1, y: y1 },
+    { x: x0, y: y1 },
+  ];
+}

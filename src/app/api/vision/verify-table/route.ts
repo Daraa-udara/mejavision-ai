@@ -97,7 +97,8 @@ export async function POST(req: Request) {
   const sessionUser = await verifySession(readCookieFromHeader(req.headers.get("cookie"), SESSION_COOKIE));
   if (!sessionUser) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   const which = provider();
-  if (!which) return none("no vision AI key on the server");
+  // No key: a plain "not configured" the client recognises, so it stops asking (never shown to anyone).
+  if (!which) return NextResponse.json({ verdict: null, error: "not_configured", code: "not_configured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
 
   if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return NextResponse.json({ error: "Request too large" }, { status: 413 });
   let image: string;

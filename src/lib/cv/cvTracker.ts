@@ -12,6 +12,7 @@
 
 import type { ROI } from "../types";
 import { apronOf, clamp01, iou, polyBounds, quadFromRoi, type Pt, type Quad } from "./geometry";
+import { PERSON_NMS_IOU, PERSON_PART_INSIDE, insideShare } from "./workerFilter";
 import { ZONE_RULES, anchorsInside, freshZone, stepZone, timeInZone, type ZoneRules, type ZoneState } from "./zoneDwell";
 
 export interface TrackBox extends ROI {
@@ -95,6 +96,25 @@ export const TRACKER_CONFIG: TrackerConfig = {
   lowMatchIou: 0.5,
 };
 
+/**
+ * Two tracks seen on the same body this frame are one person (a duplicate
+ * box that got its own id): the seated one, else the older one, keeps its id
+ * and the other is dropped, never shown as a "Passerby / Staff" beside them.
+ * Coasting tracks (not seen this frame) are left alone.
+ */
+export function oneTrackPerPerson<T extends { box: ROI; seated: boolean; firstSeen: number; coasting: boolean }>(tracks: T[]): T[] {
+  const order = [...tracks].sort((a, b) => Number(b.seated) - Number(a.seated) || a.firstSeen - b.firstSeen);
+  const drop = new Set<T>();
+  const kept: T[] = [];
+  for (const t of order) {
+    if (t.coasting) continue;
+    const same = kept.some((k) => iou(k.box, t.box) >= PERSON_NMS_IOU || insideShare(t.box, k.box) >= PERSON_PART_INSIDE || insideShare(k.box, t.box) >= PERSON_PART_INSIDE);
+    if (same) drop.add(t);
+    else kept.push(t);
+  }
+  return drop.size ? tracks.filter((t) => !drop.has(t)) : tracks;
+}
+
 /** Faster than this (own box sizes per second, raw) a box has jumped to another person: people walk at about 3, standing up moves it about 1. */
 const JUMP_BOXES_PER_S = 4.5;
 /** Walking off is believed only once someone has been away from their seat this long without a break. */
@@ -152,7 +172,7 @@ export class PersonTracker {
    * guest sat must not take their track from the detection of them standing
    * up. Tracks start from the usable detections left over.
    */
-  update(dets: TrackBox[], now: number, minNew = 0): Track[] {
+  update(dets: TrackBox[], now: number, minNew = 0, minStart = minNew): Track[] {
     const { alpha, coastMs, highScore, lowScore, lowMatchIou } = this.cfg;
     const used = new Set<number>();
     const matched = new Set<Track>();
@@ -190,6 +210,8 @@ export class PersonTracker {
     });
     dets.forEach((d, i) => {
       if (used.has(i) || d.score < minNew) return;
+      // Not sure enough to be a new person (a guest found again where they sat is still revived below).
+      const fresh = d.score >= minStart;
       // A seated guest found again where they were lost keeps their id,
       // seat and arrival time (no new "guest" flickers in at the table).
       const back = this.lost.find((l) => iou(l.box, d) >= 0.3 && sameSize(l, d));
@@ -200,6 +222,7 @@ export class PersonTracker {
         this.tracks.push(back);
         return;
       }
+      if (!fresh) return;
       const c = this.center(d);
       this.tracks.push({
         id: `P${this.next++}`,
@@ -229,6 +252,7 @@ export class PersonTracker {
         zone: freshZone(),
       });
     });
+    this.tracks = oneTrackPerPerson(this.tracks);
     return this.tracks;
   }
 

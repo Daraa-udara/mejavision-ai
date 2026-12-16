@@ -5,6 +5,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Link2, ShieldCheck, ShieldX } from "lucide-react";
 import { useFloorStore, verifyAuditChain } from "@/store/useFloorStore";
 import { formatClock, formatIdr } from "@/lib/economics";
+import { formatWallTime } from "@/lib/wallTime";
 
 const ACTOR_TONE: Record<string, string> = {
   agent: "border border-violet-300 bg-violet-50 text-violet-800",
@@ -96,7 +97,7 @@ export default function AuditLedger() {
                     <span className={`chip ${ACTOR_TONE[e.actor]}`}>{e.actor}</span>
                     <span className="truncate font-semibold text-zinc-800">{e.action}</span>
                     <span className="ml-auto shrink-0 font-mono text-[10px] text-zinc-400">
-                      {new Date(e.wall).toLocaleTimeString("id-ID")}
+                      {formatWallTime(e.wall)}
                     </span>
                   </div>
                   <div className="mt-1 text-zinc-700">{e.detail}</div>
