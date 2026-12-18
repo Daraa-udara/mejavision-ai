@@ -310,6 +310,25 @@ export default function RestaurantScrollGuide() {
 
   const [activeChapter, setActiveChapter] = useState(0);
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [nearViewport, setNearViewport] = useState(false);
+
+  // Defer allocating the second WebGLRenderer until user approaches #scroll-guide
+  // so ONLY ONE WebGL context exists in GPU VRAM during the #tour 3D scroll!
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track || nearViewport) return;
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setNearViewport(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "500px 0px" },
+    );
+    io.observe(track);
+    return () => io.disconnect();
+  }, [nearViewport]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -345,9 +364,9 @@ export default function RestaurantScrollGuide() {
     }
   }, []);
 
-  // Main Three.js Guided Restaurant Fly-In Engine (paused off-screen via IntersectionObserver)
+  // Main Three.js Guided Restaurant Fly-In Engine (lazy-initialized near viewport & paused off-screen)
   useEffect(() => {
-    if (reducedMotion) return;
+    if (reducedMotion || !nearViewport) return;
     const host = canvasHostRef.current;
     const track = trackRef.current;
     if (!host || !track) return;
@@ -1478,7 +1497,7 @@ export default function RestaurantScrollGuide() {
         host.removeChild(renderer.domElement);
       }
     };
-  }, [reducedMotion]);
+  }, [reducedMotion, nearViewport]);
 
   if (reducedMotion) {
     return <ReducedMotionScrollGuide onSkip={skipGuide} dashboardHref={dashboardHref} />;

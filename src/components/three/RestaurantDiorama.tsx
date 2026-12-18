@@ -176,29 +176,32 @@ function ShadowBaker({
 
 /**
  * Smooth adaptive DPR controller: keeps DPR capped at <= 1.25 and steps down
- * to 1.0 if sustained frame delta exceeds 16.6ms (60 FPS budget).
+ * smoothly (1.25 -> 1.0 -> 0.85) if sustained frame delta exceeds 18ms,
+ * restoring automatically when frame times stay comfortably under 13ms.
  */
 function AdaptiveDpr() {
   const setDpr = useThree((st) => st.setDpr);
   const highFramesRef = useRef(0);
   const lowFramesRef = useRef(0);
-  const currentTierRef = useRef<1 | 1.25>(1.25);
+  const tierRef = useRef<0 | 1 | 2>(2); // 2 = 1.25, 1 = 1.0, 0 = 0.85
 
   useFrame((_, delta) => {
     const ms = Math.min(delta, 0.1) * 1000;
-    if (ms > 17.5) {
+    if (ms > 18.0) {
       highFramesRef.current++;
       lowFramesRef.current = 0;
-      if (highFramesRef.current > 20 && currentTierRef.current > 1) {
-        currentTierRef.current = 1;
-        setDpr(1);
+      if (highFramesRef.current > 12 && tierRef.current > 0) {
+        highFramesRef.current = 0;
+        tierRef.current = (tierRef.current - 1) as 0 | 1;
+        setDpr(tierRef.current === 1 ? 1 : 0.85);
       }
     } else if (ms < 13.0) {
       lowFramesRef.current++;
       highFramesRef.current = 0;
-      if (lowFramesRef.current > 90 && currentTierRef.current < 1.25) {
-        currentTierRef.current = 1.25;
-        setDpr(Math.min(window.devicePixelRatio || 1, 1.25));
+      if (lowFramesRef.current > 90 && tierRef.current < 2) {
+        lowFramesRef.current = 0;
+        tierRef.current = (tierRef.current + 1) as 1 | 2;
+        setDpr(tierRef.current === 2 ? Math.min(window.devicePixelRatio || 1, 1.25) : 1);
       }
     }
   });
@@ -256,6 +259,7 @@ function CameraRig({
   station,
   resetTick,
   focusTableId,
+  scrollActive,
   scrollProgressRef,
   dampedProgressRef,
   reducedMotionRef,
@@ -265,6 +269,7 @@ function CameraRig({
   station: number;
   resetTick: number;
   focusTableId: string | null;
+  scrollActive: boolean;
   scrollProgressRef?: MutableRefObject<number>;
   dampedProgressRef?: MutableRefObject<number>;
   reducedMotionRef?: MutableRefObject<boolean>;
@@ -314,11 +319,12 @@ function CameraRig({
     const cam = camera as THREE.PerspectiveCamera;
     const controls = controlsRef.current;
 
-    // 1. Frame-rate-independent exponential damping of raw scroll progress
+    // 1. Single crisp frame-rate-independent exponential damping of raw scroll progress (zero double-lag!)
     const rawP = scrollProgressRef?.current ?? 0;
     let p = dampedProgressRef?.current ?? 0;
-    const dampAlpha = 1 - Math.exp(-7.8 * dt);
+    const dampAlpha = 1 - Math.exp(-12.5 * dt);
     p += (rawP - p) * dampAlpha;
+    if (Math.abs(rawP - p) < 0.00015) p = rawP;
     if (rawP <= 0.0005 && p < 0.001) p = 0;
     if (dampedProgressRef) dampedProgressRef.current = p;
 
@@ -338,13 +344,14 @@ function CameraRig({
       }
     }
 
-    // 2. Dynamic Entry Capture & Clean OrbitControls Yield / Restore
+    // 2. Dynamic Entry Capture & Clean OrbitControls Yield / Restore (disable damping too so OrbitControls NEVER fights scroll!)
     if (inScroll && !wasInScrollRef.current) {
       wasInScrollRef.current = true;
       _handoffPos.copy(camera.position);
       if (controls) {
         _handoffTarget.copy(controls.target);
         controls.enabled = false;
+        controls.enableDamping = false;
       } else {
         _handoffTarget.copy(_currentLookAt);
       }
@@ -355,6 +362,7 @@ function CameraRig({
       userOrbitedRef.current = false;
       if (controls) {
         controls.target.copy(_currentLookAt);
+        controls.enableDamping = true;
         controls.enabled = true;
         controls.update();
       }
@@ -380,20 +388,22 @@ function CameraRig({
         }
       }
 
-      const followAlpha = 1 - Math.exp(-(reduced ? 6.0 : 10.5) * dt);
-      camera.position.lerp(_targetPos, followAlpha);
-      _currentLookAt.lerp(_targetLookAt, followAlpha);
+      // Direct placement onto damped spline (eliminates rubbery double exponential lag)
+      if (reduced) {
+        const redAlpha = 1 - Math.exp(-7.0 * dt);
+        camera.position.lerp(_targetPos, redAlpha);
+        _currentLookAt.lerp(_targetLookAt, redAlpha);
+      } else {
+        camera.position.copy(_targetPos);
+        _currentLookAt.copy(_targetLookAt);
+      }
       camera.lookAt(_currentLookAt);
 
-      // Keep OrbitControls target silently aligned so returning to p = 0 never jumps
-      if (controls) controls.target.copy(_currentLookAt);
-
-      // Subtle dynamic FOV breathing (only rebuild projection matrix when delta > 0.01 deg)
+      // Subtle dynamic FOV breathing (only rebuild projection matrix when delta > 0.04 deg)
       if (cam.isPerspectiveCamera) {
         const targetFov = THREE.MathUtils.lerp(handoffFovRef.current, splineFov, entryBlend);
-        const nextFov = THREE.MathUtils.lerp(cam.fov, targetFov, followAlpha);
-        if (Math.abs(cam.fov - nextFov) > 0.01) {
-          cam.fov = nextFov;
+        if (Math.abs(cam.fov - targetFov) > 0.04) {
+          cam.fov = targetFov;
           cam.updateProjectionMatrix();
         }
       }
@@ -466,9 +476,10 @@ function CameraRig({
     <OrbitControls
       ref={controlsRef}
       makeDefault
+      enabled={!scrollActive}
       enableZoom={false}
       enablePan={false}
-      enableDamping
+      enableDamping={!scrollActive}
       dampingFactor={0.07}
       rotateSpeed={0.62}
       minPolarAngle={0.28}
@@ -610,8 +621,8 @@ function RestaurantDiorama({
 
   return (
     <Canvas
-      shadows
-      dpr={[1, 1.25]}
+      shadows="percentage"
+      dpr={[0.85, 1.25]}
       camera={{ fov: 28, near: 0.1, far: 220, position: STATION_CAMERAS[0].position }}
       gl={{
         antialias: true,
@@ -632,6 +643,7 @@ function RestaurantDiorama({
         station={station}
         resetTick={resetTick}
         focusTableId={focusTableId}
+        scrollActive={scrollActive}
         scrollProgressRef={scrollProgressRef}
         dampedProgressRef={dampedProgressRef}
         reducedMotionRef={reducedMotionRef}

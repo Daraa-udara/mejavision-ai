@@ -201,6 +201,7 @@ export function SculptedCutawayRoof({
   const steelRef = useRef<THREE.InstancedMesh>(null);
   const bushRef = useRef<THREE.InstancedMesh>(null);
   const opacityRef = useRef(1);
+  const lastAppliedFactorRef = useRef(-1);
   const trackedMatsRef = useRef<{ mat: THREE.Material; baseOpacity: number }[]>([]);
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const signTex = useMemo(() => createSignTexture(), []);
@@ -277,10 +278,16 @@ export function SculptedCutawayRoof({
       factor = opacityRef.current;
     }
 
+    if (Math.abs(factor - lastAppliedFactorRef.current) < 0.002) return;
+    lastAppliedFactorRef.current = factor;
+
     for (const { mat, baseOpacity } of trackedMatsRef.current) {
       mat.opacity = baseOpacity * factor;
-      mat.transparent = baseOpacity < 0.99 || factor < 0.99;
-      mat.depthWrite = factor >= 0.99 && baseOpacity >= 0.99;
+      const wantTransparent = baseOpacity < 0.99 || factor < 0.99;
+      if (mat.transparent !== wantTransparent) {
+        mat.transparent = wantTransparent;
+      }
+      mat.depthWrite = !wantTransparent;
     }
   });
 
@@ -565,7 +572,10 @@ export function CafeExteriorFacade({
     }
   }, [dummy]);
 
-  // Deterministic sliding entrance doors + storefront glass fade (100% reversible when scrolling back to 0)
+  const lastDoorRef = useRef(-1);
+  const lastGlassRef = useRef(-1);
+
+  // Deterministic sliding entrance doors + storefront glass fade (dirty-checked for zero idle work)
   useFrame(() => {
     const p = dampedProgressRef?.current ?? 0;
     let doorOffset = 0;
@@ -576,21 +586,27 @@ export function CafeExteriorFacade({
       glassFactor = 1 - _archChoreo.glassFade;
     }
 
-    if (leftDoorLeafRef.current) leftDoorLeafRef.current.position.x = -doorOffset;
-    if (rightDoorLeafRef.current) rightDoorLeafRef.current.position.x = doorOffset;
+    if (Math.abs(doorOffset - lastDoorRef.current) >= 0.001) {
+      lastDoorRef.current = doorOffset;
+      if (leftDoorLeafRef.current) leftDoorLeafRef.current.position.x = -doorOffset;
+      if (rightDoorLeafRef.current) rightDoorLeafRef.current.position.x = doorOffset;
+    }
 
-    const applyGlass = (mesh: THREE.Mesh | THREE.InstancedMesh | null, baseOpacity: number) => {
-      if (!mesh) return;
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      const nextOp = baseOpacity * glassFactor;
-      mat.opacity = nextOp;
-      mat.depthWrite = false;
-      mesh.visible = nextOp >= 0.01;
-    };
+    if (Math.abs(glassFactor - lastGlassRef.current) >= 0.002) {
+      lastGlassRef.current = glassFactor;
+      const applyGlass = (mesh: THREE.Mesh | THREE.InstancedMesh | null, baseOpacity: number) => {
+        if (!mesh) return;
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        const nextOp = baseOpacity * glassFactor;
+        mat.opacity = nextOp;
+        mat.depthWrite = false;
+        mesh.visible = nextOp >= 0.01;
+      };
 
-    applyGlass(storefrontGlassRef.current, 0.22);
-    applyGlass(leftDoorGlassMeshRef.current, 0.28);
-    applyGlass(rightDoorGlassMeshRef.current, 0.28);
+      applyGlass(storefrontGlassRef.current, 0.22);
+      applyGlass(leftDoorGlassMeshRef.current, 0.28);
+      applyGlass(rightDoorGlassMeshRef.current, 0.28);
+    }
   });
 
   return (

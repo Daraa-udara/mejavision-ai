@@ -35,7 +35,7 @@ function configureTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = 4;
+  tex.anisotropy = 1;
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.needsUpdate = true;
   return tex;
@@ -45,7 +45,7 @@ function buildTerrazzoTextures(): {
   color: THREE.CanvasTexture;
   roughness: THREE.CanvasTexture;
 } {
-  const size = 512;
+  const size = 256;
   const cCanvas = document.createElement("canvas");
   cCanvas.width = size;
   cCanvas.height = size;
@@ -133,7 +133,7 @@ function buildConcreteTextures(): {
   color: THREE.CanvasTexture;
   roughness: THREE.CanvasTexture;
 } {
-  const size = 512;
+  const size = 256;
   const cCanvas = document.createElement("canvas");
   cCanvas.width = size;
   cCanvas.height = size;
@@ -207,7 +207,7 @@ function buildOakTextures(): {
   color: THREE.CanvasTexture;
   roughness: THREE.CanvasTexture;
 } {
-  const size = 512;
+  const size = 256;
   const cCanvas = document.createElement("canvas");
   cCanvas.width = size;
   cCanvas.height = size;

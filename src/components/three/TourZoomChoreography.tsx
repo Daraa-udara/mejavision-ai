@@ -1,6 +1,6 @@
 "use client";
 
-import type { MutableRefObject } from "react";
+import { memo, type MutableRefObject } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowRight } from "lucide-react";
 
@@ -219,29 +219,31 @@ export function scrollProgressToStation(p: number): number {
 }
 
 // ---------------------------------------------------------------------------
-// Guided Scroll Chapter HUD Overlay (zero per-frame React state; DOM ref opacity)
+// Guided Scroll Chapter HUD Overlay (LITERAL ZERO React re-renders during scroll!)
 // ---------------------------------------------------------------------------
-export function ScrollGuideHud({
-  activeChapter,
+export const ScrollGuideHud = memo(function ScrollGuideHud({
   dashboardHref,
   authenticated,
   guideContainerRef,
   progressBarRef,
   chapterCardRefs,
+  chapterDotRefs,
+  chapterNumRef,
+  chapterNameRef,
   onJumpToProgress,
   onSkipGuide,
 }: {
-  activeChapter: number;
   dashboardHref: string;
   authenticated: boolean;
   guideContainerRef: MutableRefObject<HTMLDivElement | null>;
   progressBarRef: MutableRefObject<HTMLDivElement | null>;
   chapterCardRefs: MutableRefObject<(HTMLDivElement | null)[]>;
+  chapterDotRefs: MutableRefObject<(HTMLSpanElement | null)[]>;
+  chapterNumRef: MutableRefObject<HTMLSpanElement | null>;
+  chapterNameRef: MutableRefObject<HTMLSpanElement | null>;
   onJumpToProgress: (progress: number) => void;
   onSkipGuide: () => void;
 }) {
-  const current = SCROLL_CHAPTERS[activeChapter] ?? SCROLL_CHAPTERS[0];
-
   return (
     <div
       ref={guideContainerRef}
@@ -259,51 +261,50 @@ export function ScrollGuideHud({
               className="h-full w-full origin-left bg-[#EA580C] will-change-transform"
             />
             <div className="absolute inset-0 flex items-center justify-between">
-              {SCROLL_CHAPTERS.map((ch) => {
-                const isCurrent = activeChapter === ch.id;
-                const isPassed = activeChapter > ch.id;
-                return (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    onClick={() => onJumpToProgress(ch.midpoint)}
-                    title={`Jump to ${ch.shortName}`}
-                    aria-label={`Jump to chapter ${ch.id + 1}: ${ch.shortName}`}
-                    className="group relative -my-2 flex items-center justify-center p-2"
+              {SCROLL_CHAPTERS.map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => onJumpToProgress(ch.midpoint)}
+                  title={`Jump to ${ch.shortName}`}
+                  aria-label={`Jump to chapter ${ch.id + 1}: ${ch.shortName}`}
+                  className="group relative -my-2 flex items-center justify-center p-2"
+                >
+                  <span
+                    ref={(el) => {
+                      chapterDotRefs.current[ch.id] = el;
+                    }}
+                    className={`block rounded-full transition-transform duration-150 ${
+                      ch.id === 0
+                        ? "h-2.5 w-2.5 bg-[#EA580C] ring-4 ring-[#EA580C]/20"
+                        : "h-1.5 w-1.5 bg-[#8C847D] group-hover:scale-125 group-hover:bg-[#18181B]"
+                    }`}
+                  />
+                  <span
+                    className={`pointer-events-none absolute top-5 hidden whitespace-nowrap rounded-md border border-[#DFDAD2] bg-white/95 px-2 py-0.5 text-[10px] font-semibold text-[#18181B] opacity-0 transition-opacity group-hover:opacity-100 sm:block ${
+                      ch.id === 0
+                        ? "left-0"
+                        : ch.id === SCROLL_CHAPTERS.length - 1
+                          ? "right-0"
+                          : "left-1/2 -translate-x-1/2"
+                    }`}
                   >
-                    <span
-                      className={`block rounded-full transition-all duration-200 ${
-                        isCurrent
-                          ? "h-2.5 w-2.5 bg-[#EA580C] ring-4 ring-[#EA580C]/20"
-                          : isPassed
-                            ? "h-2 w-2 bg-[#18181B] group-hover:scale-125"
-                            : "h-1.5 w-1.5 bg-[#8C847D] group-hover:scale-125 group-hover:bg-[#18181B]"
-                      }`}
-                    />
-                    <span
-                      className={`pointer-events-none absolute top-5 hidden whitespace-nowrap rounded-md border border-[#DFDAD2] bg-white/95 px-2 py-0.5 text-[10px] font-semibold text-[#18181B] opacity-0 transition-opacity group-hover:opacity-100 sm:block ${
-                        ch.id === 0
-                          ? "left-0"
-                          : ch.id === SCROLL_CHAPTERS.length - 1
-                            ? "right-0"
-                            : "left-1/2 -translate-x-1/2"
-                      }`}
-                    >
-                      {ch.id + 1}. {ch.shortName}
-                    </span>
-                  </button>
-                );
-              })}
+                    {ch.id + 1}. {ch.shortName}
+                  </span>
+                </button>
+              ))}
             </div>
           </div>
 
           <div className="mt-2.5 flex items-center justify-end">
             <div className="inline-flex items-center gap-2 rounded-full border border-[#DFDAD2] bg-white/92 px-3 py-1 text-[11px] font-semibold text-[#4E4844]">
-              <span className="font-mono font-bold tabular-nums text-[#EA580C]">
-                {current.id + 1}/{SCROLL_CHAPTERS.length}
+              <span ref={chapterNumRef} className="font-mono font-bold tabular-nums text-[#EA580C]">
+                1/{SCROLL_CHAPTERS.length}
               </span>
               <span className="h-3 w-px bg-[#DFDAD2]" aria-hidden />
-              <span className="text-[#18181B]">{current.shortName}</span>
+              <span ref={chapterNameRef} className="text-[#18181B]">
+                {SCROLL_CHAPTERS[0].shortName}
+              </span>
             </div>
           </div>
         </div>
@@ -371,4 +372,4 @@ export function ScrollGuideHud({
       </div>
     </div>
   );
-}
+});

@@ -491,7 +491,13 @@ function createCctvDomeGeometry(): THREE.BufferGeometry {
   return merged;
 }
 
-function InstancedCctvDomes() {
+function InstancedCctvDomes({
+  roofOpen,
+  dampedProgressRef,
+}: {
+  roofOpen: boolean;
+  dampedProgressRef?: MutableRefObject<number>;
+}) {
   const ref = useRef<THREE.InstancedMesh>(null);
   const domeGeo = useMemo(() => createCctvDomeGeometry(), []);
   const dummy = useMemo(() => new THREE.Object3D(), []);
@@ -510,8 +516,14 @@ function InstancedCctvDomes() {
     ref.current.instanceMatrix.needsUpdate = true;
   }, [dummy]);
 
+  useFrame(() => {
+    if (!ref.current) return;
+    const p = dampedProgressRef?.current ?? 0;
+    ref.current.visible = p > 0.001 ? p > 0.25 : roofOpen;
+  });
+
   return (
-    <instancedMesh ref={ref} args={[domeGeo, undefined, CCTV_DOMES.length]} castShadow={false}>
+    <instancedMesh ref={ref} args={[domeGeo, undefined, CCTV_DOMES.length]} visible={roofOpen} castShadow={false}>
       <meshStandardMaterial vertexColors roughness={0.42} metalness={0.18} />
     </instancedMesh>
   );
@@ -610,7 +622,7 @@ export default function TelemetryOverlays({
   }, [tableEntries, dummy, maxSegments]);
 
   const firstLowYield = tableEntries.find((e) => e.display === "LOW_YIELD");
-  const effectiveInside = scrollActive ? scrollOverlaysVisible : roofOpen && station !== 0;
+  const effectiveInside = scrollActive || (roofOpen && station !== 0);
 
   const haloEntries = useMemo(() => {
     const out: { id: string; x: number; z: number; color: string; urgent: boolean }[] = [];
@@ -668,8 +680,8 @@ export default function TelemetryOverlays({
       {/* 2. Instanced Pulsing Floor Halos (1 draw call) */}
       <InstancedPulsingHalos entries={haloEntries} dampedProgressRef={dampedProgressRef} />
 
-      {/* 3. Merged Instanced Ceiling CCTV Domes (1 draw call) */}
-      {(roofOpen || scrollOverlaysVisible) && <InstancedCctvDomes />}
+      {/* 3. Pre-warmed Instanced Ceiling CCTV Domes (1 draw call, visibility gated via ref — zero mid-scroll mount!) */}
+      <InstancedCctvDomes roofOpen={roofOpen} dampedProgressRef={dampedProgressRef} />
 
       {/* 4. Instanced Subtle Downward Scan Pulses (1 draw call) */}
       <InstancedScanPulses entries={scanEntries} dampedProgressRef={dampedProgressRef} />

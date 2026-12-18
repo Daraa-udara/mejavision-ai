@@ -17,34 +17,36 @@ const _lightChoreo: ScrollChoreography = {
 };
 
 /**
- * High-FPS zero-network studio lighting + single tight-frustum directional sun rig.
- * - Procedural <Environment resolution={128} frames={1}> with ONLY <Lightformer> children
- * - Single shadow-casting directionalLight with 1024x1024 map over tight [-13, 13] frustum
- * - Warm interior pointLight pools with castShadow={false}, boosted subtly (+14%) upon entering interior
+ * Ultra-fast laptop-GPU-friendly studio lighting rig:
+ * - Zero dynamic PointLights (eliminates 3x per-fragment PBR specular + attenuation passes!)
+ * - Low-overhead 64px PMREM procedural <Environment> with <Lightformer> panels
+ * - Single tight-frustum directional sun caster (baked statically via ShadowBaker)
+ * - Smooth warm hemisphere + bounce fill boost (+16%) upon entering the cafe interior
  */
 export default function LightingRig({
   dampedProgressRef,
 }: {
   dampedProgressRef?: MutableRefObject<number>;
 }) {
-  const centerFillRef = useRef<THREE.PointLight>(null);
-  const espressoFillRef = useRef<THREE.PointLight>(null);
-  const cashierFillRef = useRef<THREE.PointLight>(null);
+  const hemiRef = useRef<THREE.HemisphereLight>(null);
+  const fillDirRef = useRef<THREE.DirectionalLight>(null);
+  const lastBoostRef = useRef(1);
 
   useFrame(() => {
     const p = dampedProgressRef?.current ?? 0;
     const boost = p > 0.001 ? computeScrollChoreography(p, _lightChoreo).interiorLightBoost : 1;
-    if (centerFillRef.current) centerFillRef.current.intensity = 1.8 * boost;
-    if (espressoFillRef.current) espressoFillRef.current.intensity = 2.2 * boost;
-    if (cashierFillRef.current) cashierFillRef.current.intensity = 1.4 * boost;
+    if (Math.abs(boost - lastBoostRef.current) < 0.002) return;
+    lastBoostRef.current = boost;
+    if (hemiRef.current) hemiRef.current.intensity = 0.98 * boost;
+    if (fillDirRef.current) fillDirRef.current.intensity = 0.52 * boost;
   });
 
   return (
     <>
-      <Environment resolution={128} frames={1}>
+      <Environment resolution={64} frames={1}>
         <Lightformer
           form="rect"
-          intensity={2.2}
+          intensity={2.3}
           color="#FFF8EC"
           position={[0, 12, 2]}
           rotation={[Math.PI / 2, 0, 0]}
@@ -52,7 +54,7 @@ export default function LightingRig({
         />
         <Lightformer
           form="rect"
-          intensity={1.45}
+          intensity={1.5}
           color="#FFE8C8"
           position={[14, 6, 8]}
           rotation={[0, -Math.PI / 2.6, 0]}
@@ -68,7 +70,7 @@ export default function LightingRig({
         />
         <Lightformer
           form="ring"
-          intensity={0.65}
+          intensity={0.7}
           color="#F5EFE6"
           position={[0, -6, 0]}
           rotation={[-Math.PI / 2, 0, 0]}
@@ -76,12 +78,12 @@ export default function LightingRig({
         />
       </Environment>
 
-      <hemisphereLight args={["#FAF7F2", "#D6D1C7", 0.75]} />
+      <hemisphereLight ref={hemiRef} args={["#FFF9F0", "#D9D2C5", 0.98]} />
 
       <directionalLight
         castShadow
         position={[15, 22, 13]}
-        intensity={1.75}
+        intensity={1.8}
         color="#FFF6E5"
         shadow-mapSize={[1024, 1024]}
         shadow-camera-left={-14.5}
@@ -94,34 +96,11 @@ export default function LightingRig({
         shadow-normalBias={0.03}
       />
 
-      <directionalLight position={[-12, 10, -10]} intensity={0.38} color="#DCE8F8" />
-
-      <pointLight
-        ref={centerFillRef}
-        castShadow={false}
-        position={[0, 3.1, 0.2]}
-        intensity={1.8}
-        distance={12}
-        decay={2}
-        color="#FFE9C7"
-      />
-      <pointLight
-        ref={espressoFillRef}
-        castShadow={false}
-        position={[3.4, 2.7, -3.5]}
-        intensity={2.2}
-        distance={9}
-        decay={2}
-        color="#FFDFA8"
-      />
-      <pointLight
-        ref={cashierFillRef}
-        castShadow={false}
-        position={[-3.7, 3.1, -3.6]}
-        intensity={1.4}
-        distance={8}
-        decay={2}
-        color="#FFEBD2"
+      <directionalLight
+        ref={fillDirRef}
+        position={[-12, 11, -10]}
+        intensity={0.52}
+        color="#FFE8CC"
       />
     </>
   );

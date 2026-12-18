@@ -30,8 +30,6 @@ import {
 } from "@/lib/status";
 import { formatIdr, formatIdrShort, summarize } from "@/lib/economics";
 import { floorEngine } from "@/lib/floorEngine";
-import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { RushControl, StatusLegend, TableInspector, TourEventFeed } from "./TourPanels";
 import { reportWebglVisibility, subscribeWebglActive } from "./webglCoordinator";
 import {
@@ -40,12 +38,10 @@ import {
   ScrollGuideHud,
   activeScrollChapter,
   chapterOpacity,
+  clamp01,
   computeScrollChoreography,
-  scrollProgressToStation,
   type ScrollChoreography,
 } from "./TourZoomChoreography";
-
-gsap.registerPlugin(ScrollTrigger);
 
 const _hudChoreo: ScrollChoreography = {
   doorOpen: 0,
@@ -427,23 +423,26 @@ export default function DioramaClientWrapper() {
   const [selected, setSelected] = useState<string | null>(null);
   /** The tour is on screen and the tab is visible (otherwise nothing renders or advances). */
   const [visible, setVisible] = useState(true);
-  /** Discrete state flags for guided scroll mode (only flip at chapter/threshold crossings — zero per-frame setState). */
+  /** Discrete state flag for guided scroll mode (only flips when entering/exiting scroll — ZERO mid-scroll re-renders!). */
   const [scrollActive, setScrollActive] = useState(false);
-  const [scrollOverlaysVisible, setScrollOverlaysVisible] = useState(false);
-  const [scrollChapter, setScrollChapter] = useState(0);
 
   const trackRef = useRef<HTMLDivElement>(null);
   const heroHudRef = useRef<HTMLDivElement>(null);
   const guideContainerRef = useRef<HTMLDivElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const chapterCardRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const chapterDotRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const chapterNumRef = useRef<HTMLSpanElement | null>(null);
+  const chapterNameRef = useRef<HTMLSpanElement | null>(null);
 
   const scrollProgressRef = useRef(0);
   const dampedProgressRef = useRef(0);
   const reducedMotionRef = useRef(false);
+  const lastDomPRef = useRef(-1);
+  const lastHeroVisRef = useRef(true);
+  const lastGuideVisRef = useRef(false);
   const lastScrollChapterRef = useRef(0);
-  const lastScrollStationRef = useRef(0);
-  const lastOverlaysVisRef = useRef(false);
+  const trackGeomRef = useRef({ startY: 0, scrollable: 1 });
 
   useEffect(() => {
     setWebglOk(detectWebGL());
@@ -459,42 +458,66 @@ export default function DioramaClientWrapper() {
     return () => mq.removeEventListener("change", onMq);
   }, []);
 
-  // GSAP ScrollTrigger — writes raw progress strictly into scrollProgressRef (zero React setState on scroll!)
+  // Zero-reflow cached-geometry passive scroll tracker (ZERO GSAP ticker rAF, ZERO getBoundingClientRect on scroll!)
   useEffect(() => {
     const track = trackRef.current;
     if (!track) return;
-    const ctx = gsap.context(() => {
-      const st = ScrollTrigger.create({
-        trigger: track,
-        start: "top top+=56",
-        end: "bottom bottom",
-        scrub: true,
-        invalidateOnRefresh: true,
-        onUpdate: (self) => {
-          scrollProgressRef.current = self.progress;
-        },
-      });
-      scrollProgressRef.current = st.progress;
-    }, track);
-    return () => ctx.revert();
+
+    const headerOffset = 56;
+    const measure = () => {
+      const rect = track.getBoundingClientRect();
+      trackGeomRef.current.startY = window.scrollY + rect.top - headerOffset;
+      trackGeomRef.current.scrollable = Math.max(1, rect.height - (window.innerHeight - headerOffset));
+      scrollProgressRef.current = clamp01(
+        (window.scrollY - trackGeomRef.current.startY) / trackGeomRef.current.scrollable,
+      );
+    };
+
+    const onScroll = () => {
+      const { startY, scrollable } = trackGeomRef.current;
+      scrollProgressRef.current = clamp01((window.scrollY - startY) / scrollable);
+    };
+
+    measure();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", measure, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(track);
+
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", measure);
+      ro?.disconnect();
+    };
   }, []);
 
-  // Direct DOM HUD choreography synced 1:1 with damped WebGL progress (zero per-frame React re-renders)
+  // Direct DOM HUD choreography synced 1:1 with damped WebGL progress (dirty-checked: ZERO idle DOM writes, ZERO mid-scroll React re-renders!)
   const handleDampedFrame = useCallback((p: number) => {
+    if (Math.abs(p - lastDomPRef.current) < 0.0004) return;
+    lastDomPRef.current = p;
+
     computeScrollChoreography(p, _hudChoreo);
 
     if (heroHudRef.current) {
+      const heroVis = _hudChoreo.heroHudOpacity > 0.02;
       heroHudRef.current.style.opacity = _hudChoreo.heroHudOpacity.toFixed(3);
-      heroHudRef.current.style.visibility = _hudChoreo.heroHudOpacity > 0.02 ? "visible" : "hidden";
+      if (heroVis !== lastHeroVisRef.current) {
+        lastHeroVisRef.current = heroVis;
+        heroHudRef.current.style.visibility = heroVis ? "visible" : "hidden";
+      }
     }
 
     if (guideContainerRef.current) {
+      const guideVis = _hudChoreo.guideHudOpacity > 0.02;
       guideContainerRef.current.style.opacity = _hudChoreo.guideHudOpacity.toFixed(3);
-      guideContainerRef.current.style.visibility = _hudChoreo.guideHudOpacity > 0.02 ? "visible" : "hidden";
+      if (guideVis !== lastGuideVisRef.current) {
+        lastGuideVisRef.current = guideVis;
+        guideContainerRef.current.style.visibility = guideVis ? "visible" : "hidden";
+      }
     }
 
     if (progressBarRef.current) {
-      const interiorSpan = Math.max(0, Math.min(1, (p - 0.28) / 0.72));
+      const interiorSpan = clamp01((p - 0.28) / 0.72);
       progressBarRef.current.style.transform = `scaleX(${interiorSpan.toFixed(4)})`;
     }
 
@@ -503,28 +526,37 @@ export default function DioramaClientWrapper() {
       if (!el) continue;
       const [st, fi, fo, en] = SCROLL_CHAPTERS[i].window;
       const op = chapterOpacity(p, st, fi, fo, en);
-      el.style.opacity = op.toFixed(3);
-      el.style.transform = `translate3d(0, ${((1 - op) * 10).toFixed(1)}px, 0)`;
-      el.style.pointerEvents = op > 0.5 ? "auto" : "none";
+      if (op <= 0.002) {
+        if (el.style.opacity !== "0") {
+          el.style.opacity = "0";
+          el.style.pointerEvents = "none";
+        }
+      } else {
+        el.style.opacity = op.toFixed(3);
+        el.style.transform = `translate3d(0, ${((1 - op) * 10).toFixed(1)}px, 0)`;
+        el.style.pointerEvents = op > 0.5 ? "auto" : "none";
+      }
     }
 
-    // Discrete threshold updates only (never continuous)
-    const nextOverlays = p > 0.28;
-    if (nextOverlays !== lastOverlaysVisRef.current) {
-      lastOverlaysVisRef.current = nextOverlays;
-      setScrollOverlaysVisible(nextOverlays);
-    }
-
+    // Update top chapter indicator + 6 dots directly via DOM refs (ZERO React setState mid-scroll!)
     if (p > 0.001) {
       const nextCh = activeScrollChapter(p);
       if (nextCh !== lastScrollChapterRef.current) {
         lastScrollChapterRef.current = nextCh;
-        setScrollChapter(nextCh);
-      }
-      const nextSt = scrollProgressToStation(p);
-      if (nextSt !== lastScrollStationRef.current) {
-        lastScrollStationRef.current = nextSt;
-        setStation(nextSt);
+        const ch = SCROLL_CHAPTERS[nextCh] ?? SCROLL_CHAPTERS[0];
+        if (chapterNumRef.current) chapterNumRef.current.textContent = `${ch.id + 1}/${SCROLL_CHAPTERS.length}`;
+        if (chapterNameRef.current) chapterNameRef.current.textContent = ch.shortName;
+        for (let i = 0; i < SCROLL_CHAPTERS.length; i++) {
+          const dot = chapterDotRefs.current[i];
+          if (!dot) continue;
+          if (i === nextCh) {
+            dot.className = "block h-2.5 w-2.5 rounded-full bg-[#EA580C] ring-4 ring-[#EA580C]/20 transition-transform duration-150";
+          } else if (i < nextCh) {
+            dot.className = "block h-2 w-2 rounded-full bg-[#18181B] transition-transform duration-150 group-hover:scale-125";
+          } else {
+            dot.className = "block h-1.5 w-1.5 rounded-full bg-[#8C847D] transition-transform duration-150 group-hover:scale-125 group-hover:bg-[#18181B]";
+          }
+        }
       }
     }
   }, []);
@@ -536,19 +568,12 @@ export default function DioramaClientWrapper() {
       setSelected(null);
       setRoofOverride(null);
     } else {
-      lastScrollStationRef.current = 0;
       lastScrollChapterRef.current = 0;
-      setStation(0);
     }
   }, []);
 
   const scrollToProgress = useCallback((targetProgress: number) => {
-    const track = trackRef.current;
-    if (!track) return;
-    const rect = track.getBoundingClientRect();
-    const headerOffset = 56;
-    const startY = window.scrollY + rect.top - headerOffset;
-    const scrollable = Math.max(1, rect.height - (window.innerHeight - headerOffset));
+    const { startY, scrollable } = trackGeomRef.current;
     const destY = Math.max(0, startY + targetProgress * scrollable);
     window.scrollTo({
       top: destY,
@@ -646,12 +671,13 @@ export default function DioramaClientWrapper() {
       if (!r || r.top > window.innerHeight * 0.5 || r.bottom < window.innerHeight * 0.5) return;
 
       if (scrollActive) {
+        const curCh = lastScrollChapterRef.current;
         if (e.key === "ArrowRight") {
-          const next = Math.min(SCROLL_CHAPTERS.length - 1, scrollChapter + 1);
+          const next = Math.min(SCROLL_CHAPTERS.length - 1, curCh + 1);
           scrollToProgress(SCROLL_CHAPTERS[next].midpoint);
         } else if (e.key === "ArrowLeft") {
-          if (scrollChapter === 0) scrollToProgress(0);
-          else scrollToProgress(SCROLL_CHAPTERS[scrollChapter - 1].midpoint);
+          if (curCh === 0) scrollToProgress(0);
+          else scrollToProgress(SCROLL_CHAPTERS[curCh - 1].midpoint);
         } else return;
         e.preventDefault();
         return;
@@ -666,7 +692,7 @@ export default function DioramaClientWrapper() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, station, goStation, closeTable, scrollActive, scrollChapter, scrollToProgress]);
+  }, [visible, station, goStation, closeTable, scrollActive, scrollToProgress]);
 
   const dashboardHref = authenticated ? "/dashboard" : "/login?callbackUrl=/dashboard";
 
@@ -696,7 +722,6 @@ export default function DioramaClientWrapper() {
                 dampedProgressRef={dampedProgressRef}
                 reducedMotionRef={reducedMotionRef}
                 scrollActive={scrollActive}
-                scrollOverlaysVisible={scrollOverlaysVisible}
                 onScrollModeChange={handleScrollModeChange}
                 onDampedFrame={handleDampedFrame}
               />
@@ -718,12 +743,14 @@ export default function DioramaClientWrapper() {
 
         {/* Guided Scroll Chapter HUD (fades in smoothly as camera arrives inside at p >= 0.28) */}
         <ScrollGuideHud
-          activeChapter={scrollChapter}
           dashboardHref={dashboardHref}
           authenticated={authenticated}
           guideContainerRef={guideContainerRef}
           progressBarRef={progressBarRef}
           chapterCardRefs={chapterCardRefs}
+          chapterDotRefs={chapterDotRefs}
+          chapterNumRef={chapterNumRef}
+          chapterNameRef={chapterNameRef}
           onJumpToProgress={scrollToProgress}
           onSkipGuide={skipGuide}
         />
