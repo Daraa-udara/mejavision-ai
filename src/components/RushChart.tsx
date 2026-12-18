@@ -5,6 +5,7 @@
 // y-scales on one chart): money lost to walk-aways so far, and parties
 // waiting at the door. The A/B table under the charts is their table view.
 
+import { memo } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useFloorStore } from "@/store/useFloorStore";
 import { formatClock, formatIdrShort } from "@/lib/economics";
@@ -108,7 +109,7 @@ function Panel({
   );
 }
 
-export default function RushChart() {
+function RushChart() {
   const history = useFloorStore((s) => s.sim.history);
   const last = history[history.length - 1];
 
@@ -152,3 +153,5 @@ export default function RushChart() {
     </div>
   );
 }
+
+export default memo(RushChart);

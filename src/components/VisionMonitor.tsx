@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bug,
@@ -81,7 +81,7 @@ import {
 type Mode = "demo" | "webcam";
 
 /** Where the video's pixels actually land inside the element (handles any letterbox). */
-function contentRect(video: HTMLVideoElement, el: DOMRect) {
+function contentRect(video: HTMLVideoElement, el: { width: number; height: number }) {
   const vw = video.videoWidth || DEMO_W,
     vh = video.videoHeight || DEMO_H;
   const s = Math.min(el.width / vw, el.height / vh);
@@ -156,6 +156,8 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
 
   const [aspect, setAspect] = useState(16 / 9);
   const [hasVideo, setHasVideo] = useState(false);
+  const hasVideoRef = useRef(false);
+  hasVideoRef.current = hasVideo;
   const [scan, setScan] = useState<{ p: number; label: string } | null>(null);
   const [editing, setEditing] = useState(false);
   const editingRef = useRef(false);
@@ -255,7 +257,6 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const vision = useStore((s) => s.vision);
   const tableCount = useStore((s) => s.tables.length);
   const tables = useStore((s) => s.tables);
-  const clock = useStore((s) => s.clock);
   const zoneSig = tables.map(quadSig).join(ZONE_KEY_SEP);
   const alerts = useFloorStore((s) => s.alerts);
 
@@ -1018,14 +1019,14 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     setHealth(r);
   };
 
-  // ---- overlay canvas sizing ------------------------------------------------
+  // ---- overlay canvas sizing (DPR capped at <= 1.5 to prevent 4x-9x pixel blowup on HiDPI screens) ----
   useEffect(() => {
     const stage = stageRef.current,
       canvas = canvasRef.current;
     if (!stage || !canvas) return;
     const ro = new ResizeObserver(() => {
       const r = stage.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       canvas.width = Math.round(r.width * dpr);
       canvas.height = Math.round(r.height * dpr);
     });
@@ -1033,25 +1034,43 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
     return () => ro.disconnect();
   }, []);
 
-  // ---- 60fps overlay render loop (independent of inference) ----------------
+  // ---- Visibility-gated overlay render loop (60fps while dragging/editing, ~30fps monitoring, paused off-screen/hidden) ----
   useEffect(() => {
+    const stage = stageRef.current;
+    const canvas = canvasRef.current;
+    if (!stage || !canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
     let raf = 0;
-    const draw = () => {
+    let inView = true;
+    let lastDrawMs = 0;
+    const sizeScratch = { width: 0, height: 0 };
+
+    const draw = (now: number) => {
+      if (!inView || document.hidden) {
+        raf = 0;
+        return;
+      }
       raf = requestAnimationFrame(draw);
-      const canvas = canvasRef.current,
-        video = videoRef.current;
-      if (!canvas || !video) return;
-      const ctx = canvas.getContext("2d")!;
-      const dpr = window.devicePixelRatio || 1;
+
+      const video = videoRef.current;
+      if (!video || !hasVideoRef.current) return;
+
+      const interactive = editingRef.current || dragRef.current !== null;
+      if (!interactive && now - lastDrawMs < 32) return;
+      lastDrawMs = now;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const cr = contentRect(video, new DOMRect(0, 0, canvas.width / dpr, canvas.height / dpr));
+      sizeScratch.width = canvas.width / dpr;
+      sizeScratch.height = canvas.height / dpr;
+      const cr = contentRect(video, sizeScratch);
       const eng = engineRef.current;
       drawOverlay(ctx, {
         cr,
-        // A mirrored (selfie) preview: zones and boxes are stored for the
-        // true picture and drawn mirrored to match the video.
         mirror: mirrorRef.current,
         tables: getState().tables,
         dets: eng?.overlay ?? [],
@@ -1064,8 +1083,39 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         surface: (id) => eng?.surfaceOf(id),
       });
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+
+    const start = () => {
+      if (!raf && inView && !document.hidden) raf = requestAnimationFrame(draw);
+    };
+    const stop = () => {
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        inView = entry.isIntersecting;
+        if (inView) start();
+        else stop();
+      },
+      { rootMargin: "0px", threshold: 0.01 },
+    );
+    io.observe(stage);
+
+    const onVis = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    start();
+
+    return () => {
+      stop();
+      io.disconnect();
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, []);
 
   // ---- ROI editor ------------------------------------------------------------
@@ -1615,10 +1665,10 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         {mode === "webcam" && hasVideo && (muted || shownIssue === "covered" || shownIssue === "frozen") && (
           <div
             role="status"
-            className={`absolute inset-x-2 top-2 z-10 rounded-lg border px-3 py-2 text-xs shadow-lg backdrop-blur ${
+            className={`absolute inset-x-2 top-2 z-10 rounded-lg border px-3 py-2 text-xs shadow-lg ${
               muted || shownIssue === "covered" || shownIssue === "frozen"
-                ? "border-red-300/60 bg-red-950/85 text-red-50"
-                : "border-amber-300/60 bg-amber-950/85 text-amber-50"
+                ? "border-red-300/60 bg-red-950/95 text-red-50"
+                : "border-amber-300/60 bg-amber-950/95 text-amber-50"
             }`}
           >
             <div className="flex items-start gap-2">
@@ -1733,7 +1783,7 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
           </div>
         )}
         {scan && (
-          <div className="absolute inset-x-3 bottom-3 rounded-xl border border-white/15 bg-[#18181B]/92 p-3 shadow-xl backdrop-blur-xl">
+          <div className="absolute inset-x-3 bottom-3 rounded-xl border border-white/15 bg-[#18181B]/95 p-3 shadow-xl">
             <div className="mb-1.5 flex items-center gap-2 text-xs font-medium text-white">
               <Sparkles className="h-3.5 w-3.5 text-[#EA580C]" />
               {scan.label}
@@ -1911,7 +1961,6 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
       {debug && hasVideo && tables.length > 0 && (
         <TableEvidence
           tables={tables}
-          clock={clock}
           selected={selected}
           starting={vision.modelStatus === "loading"}
           onSelect={(id) => setSelected(id === selected ? null : id)}
@@ -1956,21 +2005,20 @@ function PictureChip({ issue, muted, gain }: { issue: HealthReport["issue"]; mut
 
 const SEVERITY_TEXT = { ok: "#71717A", warn: "#B45309", alert: "#B91C1C" } as const;
 
-/** Why each table has its status: what the camera saw, in plain words. */
-function TableEvidence({
+/** Why each table has its status: what the camera saw, in plain words. Isolated clock subscription! */
+const TableEvidence = memo(function TableEvidence({
   tables,
-  clock,
   selected,
   starting,
   onSelect,
 }: {
   tables: TableState[];
-  clock: number;
   selected: string | null;
   /** The person detector is still loading: nothing has been judged yet. */
   starting: boolean;
   onSelect: (id: string) => void;
 }) {
+  const clock = useStore((s) => s.clock);
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
@@ -2042,7 +2090,7 @@ function TableEvidence({
       </div>
     </div>
   );
-}
+});
 
 
 /** The last status changes, in plain words, so a viewer can follow the clip. */

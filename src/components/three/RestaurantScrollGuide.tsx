@@ -5,6 +5,7 @@ import Link from "next/link";
 import * as THREE from "three";
 import { ArrowDown, ArrowRight } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
+import { reportWebglVisibility, subscribeWebglActive } from "./webglCoordinator";
 
 interface ChapterDef {
   id: number;
@@ -362,7 +363,7 @@ export default function RestaurantScrollGuide() {
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(host.clientWidth || window.innerWidth, host.clientHeight || window.innerHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
@@ -1135,6 +1136,17 @@ export default function RestaurantScrollGuide() {
     };
 
     const tempVec = new THREE.Vector3();
+    const tagAnchors = {
+      entry: new THREE.Vector3(0, 3.3, 5.2),
+      cv: new THREE.Vector3(0.4, 4.15, 0.1),
+      zoom: new THREE.Vector3(-0.75, 1.55, 1.6),
+      sla: new THREE.Vector3(-3.2, 1.55, 1.6),
+      opp: new THREE.Vector3(-1.0, 2.9, 1.6),
+      queue: new THREE.Vector3(1.25, 1.75, 4.3),
+      hitl: new THREE.Vector3(0.0, 2.45, -3.25),
+      runner: new THREE.Vector3(-2.6, 0.9, -0.4),
+      balanced: new THREE.Vector3(0.2, 2.0, -0.2),
+    };
     let targetProgress = 0;
     let currentProgress = 0;
     let lastChapterIdx = 0;
@@ -1142,11 +1154,26 @@ export default function RestaurantScrollGuide() {
     let rafId: number | null = null;
     const clock = new THREE.Clock();
 
-    const readTargetProgress = () => {
+    // Cache track metrics on mount & resize (ZERO per-frame getBoundingClientRect reflows!)
+    let cachedTrackTop = 0;
+    let cachedScrollable = 1;
+    let cachedVw = host.clientWidth || window.innerWidth;
+    let cachedVh = host.clientHeight || window.innerHeight;
+
+    const measureTrack = () => {
       const rect = track.getBoundingClientRect();
-      const scrollableDistance = Math.max(1, rect.height - window.innerHeight);
-      targetProgress = clamp01(-rect.top / scrollableDistance);
+      cachedTrackTop = window.scrollY + rect.top;
+      cachedScrollable = Math.max(1, rect.height - window.innerHeight);
+      cachedVw = host.clientWidth || window.innerWidth;
+      cachedVh = host.clientHeight || window.innerHeight;
+      targetProgress = clamp01((window.scrollY - cachedTrackTop) / cachedScrollable);
     };
+    measureTrack();
+
+    const onScrollPassive = () => {
+      targetProgress = clamp01((window.scrollY - cachedTrackTop) / cachedScrollable);
+    };
+    window.addEventListener("scroll", onScrollPassive, { passive: true });
 
     const projectOverlayTag = (
       key: string,
@@ -1178,10 +1205,9 @@ export default function RestaurantScrollGuide() {
         return;
       }
 
-      readTargetProgress();
-
+      // Target progress updated cleanly via passive scroll listener (zero per-frame layout reads)
       const dt = Math.min(clock.getDelta(), 0.05);
-      const alpha = 1 - Math.pow(1 - 0.08, dt * 60);
+      const alpha = 1 - Math.exp(-5.0 * dt);
       currentProgress += (targetProgress - currentProgress) * alpha;
 
       const p = currentProgress;
@@ -1360,18 +1386,18 @@ export default function RestaurantScrollGuide() {
         el.style.pointerEvents = op > 0.5 && i === CHAPTERS.length - 1 ? "auto" : "none";
       }
 
-      // Projected 3D Spatial Micro-Tags
-      const vw = host.clientWidth || window.innerWidth;
-      const vh = host.clientHeight || window.innerHeight;
-      projectOverlayTag("tag-entry", new THREE.Vector3(0, 3.3, 5.2), chapterOpacity(p, 0.0, 0.02, 0.09, 0.12), vw, vh);
-      projectOverlayTag("tag-cv", new THREE.Vector3(0.4, 4.15, 0.1), chapterOpacity(p, 0.16, 0.19, 0.27, 0.3), vw, vh);
-      projectOverlayTag("tag-zoom", new THREE.Vector3(-0.75, 1.55, 1.6), chapterOpacity(p, 0.33, 0.36, 0.44, 0.47), vw, vh);
-      projectOverlayTag("tag-sla", new THREE.Vector3(-3.2, 1.55, 1.6), chapterOpacity(p, 0.5, 0.53, 0.62, 0.65), vw, vh);
-      projectOverlayTag("tag-opp", new THREE.Vector3(-1.0, 2.9, 1.6), chapterOpacity(p, 0.51, 0.54, 0.63, 0.66), vw, vh);
-      projectOverlayTag("tag-queue", new THREE.Vector3(1.25, 1.75, 4.3), chapterOpacity(p, 0.5, 0.54, 0.62, 0.65), vw, vh);
-      projectOverlayTag("tag-hitl", new THREE.Vector3(0.0, 2.45, -3.25), chapterOpacity(p, 0.67, 0.7, 0.81, 0.84), vw, vh);
-      projectOverlayTag("tag-runner", new THREE.Vector3(-2.6, 0.9, -0.4), chapterOpacity(p, 0.7, 0.73, 0.81, 0.84), vw, vh);
-      projectOverlayTag("tag-balanced", new THREE.Vector3(0.2, 2.0, -0.2), smoothstep(0.88, 0.93, p), vw, vh);
+      // Projected 3D Spatial Micro-Tags (pre-allocated anchor vectors, zero per-frame allocations)
+      const vw = cachedVw;
+      const vh = cachedVh;
+      projectOverlayTag("tag-entry", tagAnchors.entry, chapterOpacity(p, 0.0, 0.02, 0.09, 0.12), vw, vh);
+      projectOverlayTag("tag-cv", tagAnchors.cv, chapterOpacity(p, 0.16, 0.19, 0.27, 0.3), vw, vh);
+      projectOverlayTag("tag-zoom", tagAnchors.zoom, chapterOpacity(p, 0.33, 0.36, 0.44, 0.47), vw, vh);
+      projectOverlayTag("tag-sla", tagAnchors.sla, chapterOpacity(p, 0.5, 0.53, 0.62, 0.65), vw, vh);
+      projectOverlayTag("tag-opp", tagAnchors.opp, chapterOpacity(p, 0.51, 0.54, 0.63, 0.66), vw, vh);
+      projectOverlayTag("tag-queue", tagAnchors.queue, chapterOpacity(p, 0.5, 0.54, 0.62, 0.65), vw, vh);
+      projectOverlayTag("tag-hitl", tagAnchors.hitl, chapterOpacity(p, 0.67, 0.7, 0.81, 0.84), vw, vh);
+      projectOverlayTag("tag-runner", tagAnchors.runner, chapterOpacity(p, 0.7, 0.73, 0.81, 0.84), vw, vh);
+      projectOverlayTag("tag-balanced", tagAnchors.balanced, smoothstep(0.88, 0.93, p), vw, vh);
 
       const nextIdx = activeChapterForProgress(p);
       if (nextIdx !== lastChapterIdx) {
@@ -1395,33 +1421,40 @@ export default function RestaurantScrollGuide() {
       }
     };
 
+    const unsubWebgl = subscribeWebglActive((slot) => {
+      const shouldRun = slot === "guide" && inView && !document.hidden;
+      if (shouldRun) {
+        measureTrack();
+        currentProgress = targetProgress;
+        startLoop();
+      } else {
+        stopLoop();
+      }
+    });
+
     const io = new IntersectionObserver(
       ([entry]) => {
         inView = entry.isIntersecting;
-        if (inView) {
-          readTargetProgress();
-          currentProgress = targetProgress;
-          startLoop();
-        } else {
-          stopLoop();
-        }
+        reportWebglVisibility("guide", inView ? Math.max(1, entry.intersectionRect.height) : 0);
+        if (!inView) stopLoop();
       },
-      { rootMargin: "200px 0px 200px 0px", threshold: 0 },
+      { rootMargin: "0px", threshold: [0, 0.05, 0.15, 0.35, 0.6, 0.9] },
     );
     io.observe(track);
 
     const onResize = () => {
-      const w = host.clientWidth || window.innerWidth;
-      const h = host.clientHeight || window.innerHeight;
-      camera.aspect = w / Math.max(1, h);
+      measureTrack();
+      camera.aspect = cachedVw / Math.max(1, cachedVh);
       camera.updateProjectionMatrix();
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.setSize(w, h);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+      renderer.setSize(cachedVw, cachedVh);
     };
 
     const onVisibility = () => {
       if (document.hidden) stopLoop();
-      else if (inView) startLoop();
+      else if (inView) {
+        reportWebglVisibility("guide", 0.5);
+      }
     };
 
     window.addEventListener("resize", onResize, { passive: true });
@@ -1430,6 +1463,9 @@ export default function RestaurantScrollGuide() {
     return () => {
       stopLoop();
       io.disconnect();
+      unsubWebgl();
+      reportWebglVisibility("guide", 0);
+      window.removeEventListener("scroll", onScrollPassive);
       window.removeEventListener("resize", onResize);
       document.removeEventListener("visibilitychange", onVisibility);
       disposablesGeo.forEach((g) => g.dispose());

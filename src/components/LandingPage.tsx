@@ -169,10 +169,10 @@ export default function LandingPage() {
 
   return (
     <div className="bg-[#F6F6F4] text-[#18181B]">
-      {/* 1. Interactive 3D Architectural Tour Hero */}
+      {/* 1. Interactive 3D Architectural Tour + Exterior-to-Interior Zoom-In */}
       <DioramaClientWrapper />
 
-      {/* 2. 6-Chapter Zoom-Into-Restaurant Guided Scroll Animation */}
+      {/* 2. 6-Chapter Architectural Blueprint Floor Guide Scroll Animation */}
       <RestaurantScrollGuide />
 
       {/* 3. Real Product Preview + Capabilities (replaces icon-card grid with real screenshot & callouts) */}

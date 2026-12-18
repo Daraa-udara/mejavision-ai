@@ -155,7 +155,7 @@ function PublicLandingHeader({ isLogin }: { isLogin: boolean }) {
   const { authenticated, user, loading } = useAuth();
 
   return (
-    <header className="sticky top-0 z-40 h-14 border-b border-[#DFDAD2] bg-white/92 backdrop-blur-md">
+    <header className="sticky top-0 z-40 h-14 border-b border-[#DFDAD2] bg-white">
       <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
         <BrandMark href="/" />
 
@@ -243,7 +243,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-[#F6F6F4] text-zinc-900">
-      <header className="sticky top-0 z-40 h-12 border-b border-black/[0.06] bg-white/95 backdrop-blur-md">
+      <header className="sticky top-0 z-40 h-12 border-b border-black/[0.06] bg-white">
         <div className="mx-auto flex h-full max-w-[1600px] items-center gap-3 px-4">
           <BrandMark href="/dashboard" compact={path === "/staff"} />
 

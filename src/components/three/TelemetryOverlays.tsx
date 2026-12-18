@@ -1,21 +1,32 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { type MutableRefObject, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
-import { Html } from "@react-three/drei";
-import { AlertTriangle } from "lucide-react";
 import { useFloorStore } from "@/store/useFloorStore";
 import { getDisplayStatus, getStatusMeta, tableDwellMinutes } from "@/lib/status";
 import { activeTimerMs } from "@/lib/stateMachine";
 import { formatClock, formatIdrShort } from "@/lib/economics";
 import { CASHIER_STATION, TABLE_COORDS } from "./RestaurantInterior";
+import { computeScrollChoreography, type ScrollChoreography } from "./TourZoomChoreography";
 import type { DisplayStatus, TableState } from "@/lib/types";
 
+const _overlayChoreo: ScrollChoreography = {
+  doorOpen: 0,
+  glassFade: 0,
+  roofLift: 0,
+  overlayOpacity: 1,
+  interiorLightBoost: 1,
+  heroHudOpacity: 1,
+  guideHudOpacity: 0,
+};
+
+const _billboardRight = new THREE.Vector3();
+const _billboardUp = new THREE.Vector3();
+
 /**
- * Single Warm Terracotta (#EA580C) horizontal ring floating 0.12m above the POS terminal
- * (y = counterHeight + 0.12). Triggered via useFloorStore.subscribe() with zero React re-renders,
- * ignoring initial mount state, and expanding 0.05m -> 0.26m while fading opacity 0.75 -> 0 over 0.9s.
+ * Single Warm Terracotta (#EA580C) horizontal ring floating 0.12m above the POS terminal.
+ * Triggered via useFloorStore.subscribe() with zero React re-renders.
  */
 function PosApprovalPulseRing() {
   const meshRef = useRef<THREE.Mesh>(null);
@@ -30,7 +41,6 @@ function PosApprovalPulseRing() {
       const nextLedger = state.ledger.length;
       const nextDispatches = state.activeDispatches.length;
       if (nextLedger > prevLedger || nextDispatches > prevDispatches) {
-        // Restart cleanly from t = 0 even on rapid repeated approvals
         pulseProgressRef.current = 0;
       }
       prevLedger = nextLedger;
@@ -57,9 +67,8 @@ function PosApprovalPulseRing() {
       return;
     }
 
-    const p = pulseProgressRef.current / dur; // 0..1
+    const p = pulseProgressRef.current / dur;
     const eased = 1 - Math.pow(1 - p, 2);
-    // Base ring outer radius = 0.26m -> scale from (0.05/0.26) to 1.0
     const scale = THREE.MathUtils.lerp(0.05 / 0.26, 1.0, eased);
     mesh.visible = true;
     mesh.scale.set(scale, scale, 1);
@@ -74,7 +83,7 @@ function PosApprovalPulseRing() {
       position={[CASHIER_STATION.posX, CASHIER_STATION.height + 0.12, CASHIER_STATION.posZ]}
       castShadow={false}
     >
-      <ringGeometry args={[0.205, 0.26, 28]} />
+      <ringGeometry args={[0.205, 0.26, 20]} />
       <meshBasicMaterial
         ref={matRef}
         color="#EA580C"
@@ -88,106 +97,423 @@ function PosApprovalPulseRing() {
 }
 
 /**
- * Subtle animated pulsing floor ring strictly for URGENT (#DC2626) and LOW_YIELD (#7C3AED) tables.
+ * Instanced pulsing floor rings for URGENT (#DC2626) and LOW_YIELD (#7C3AED) tables (1 draw call total).
  */
-function PulsingFloorHalo({
-  x,
-  z,
-  color,
-  urgent,
+function InstancedPulsingHalos({
+  entries,
+  dampedProgressRef,
 }: {
-  x: number;
-  z: number;
-  color: string;
-  urgent: boolean;
+  entries: { id: string; x: number; z: number; color: string; urgent: boolean }[];
+  dampedProgressRef?: MutableRefObject<number>;
 }) {
-  const ringRef = useRef<THREE.Mesh>(null);
+  const ref = useRef<THREE.InstancedMesh>(null);
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const zeroMatrix = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
+  const maxCount = 8;
+
+  useEffect(() => {
+    if (!ref.current) return;
+    const col = new THREE.Color();
+    for (let i = 0; i < entries.length && i < maxCount; i++) {
+      ref.current.setColorAt(i, col.set(entries[i].color));
+    }
+    if (ref.current.instanceColor) ref.current.instanceColor.needsUpdate = true;
+  }, [entries]);
 
   useFrame((state) => {
+    if (!ref.current || !matRef.current) return;
+    const p = dampedProgressRef?.current ?? 0;
+    const reveal = p > 0.001 ? computeScrollChoreography(p, _overlayChoreo).overlayOpacity : 1;
+    const active = entries.length > 0 && reveal > 0.01;
+    ref.current.visible = active;
+    if (!active) return;
+
     const t = state.clock.elapsedTime;
-    const speed = urgent ? 3.2 : 2.0;
-    const wave = (Math.sin(t * speed) + 1) * 0.5;
-    if (ringRef.current) {
-      const s = 1.0 + wave * (urgent ? 0.14 : 0.08);
-      ringRef.current.scale.set(s, s, 1);
+    for (let i = 0; i < maxCount; i++) {
+      if (i < entries.length) {
+        const e = entries[i];
+        const speed = e.urgent ? 3.2 : 2.0;
+        const wave = (Math.sin(t * speed) + 1) * 0.5;
+        const s = 1.0 + wave * (e.urgent ? 0.14 : 0.08);
+        dummy.position.set(e.x, 0.008, e.z);
+        dummy.rotation.set(-Math.PI / 2, 0, 0);
+        dummy.scale.set(s, s, 1);
+        dummy.updateMatrix();
+        ref.current.setMatrixAt(i, dummy.matrix);
+      } else {
+        ref.current.setMatrixAt(i, zeroMatrix);
+      }
     }
-    if (matRef.current) {
-      matRef.current.opacity = urgent ? 0.25 + (1 - wave) * 0.45 : 0.16 + (1 - wave) * 0.26;
-    }
+    ref.current.instanceMatrix.needsUpdate = true;
+    const pulseOp = 0.3 + ((Math.sin(t * 2.8) + 1) * 0.5) * 0.35;
+    matRef.current.opacity = pulseOp * reveal;
   });
 
   return (
-    <mesh
-      ref={ringRef}
-      rotation={[-Math.PI / 2, 0, 0]}
-      position={[x, 0.008, z]}
-      castShadow={false}
-    >
-      <ringGeometry args={[0.78, 0.84, 24]} />
-      <meshBasicMaterial ref={matRef} color={color} transparent opacity={0.45} depthWrite={false} />
-    </mesh>
+    <instancedMesh ref={ref} args={[undefined, undefined, maxCount]} frustumCulled={false} castShadow={false}>
+      <ringGeometry args={[0.78, 0.84, 22]} />
+      <meshBasicMaterial ref={matRef} color="#FFFFFF" transparent opacity={0.45} depthWrite={false} />
+    </instancedMesh>
   );
 }
 
 /**
- * Very subtle (opacity <= 0.08) downward scan pulse emitted ONLY over focal or URGENT tables.
+ * Instanced subtle downward scan pulses ONLY over active focal or URGENT tables (1 draw call total).
  */
-function SubtleScanPulse({
-  x,
-  z,
-  color,
+function InstancedScanPulses({
+  entries,
+  dampedProgressRef,
 }: {
-  x: number;
-  z: number;
-  color: string;
+  entries: { id: string; x: number; z: number; color: string }[];
+  dampedProgressRef?: MutableRefObject<number>;
 }) {
+  const ref = useRef<THREE.InstancedMesh>(null);
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const zeroMatrix = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
+  const maxCount = 8;
+
+  useEffect(() => {
+    if (!ref.current) return;
+    const col = new THREE.Color();
+    for (let i = 0; i < maxCount; i++) {
+      if (i < entries.length) {
+        const e = entries[i];
+        dummy.position.set(e.x, 1.55, e.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        ref.current.setMatrixAt(i, dummy.matrix);
+        ref.current.setColorAt(i, col.set(e.color));
+      } else {
+        ref.current.setMatrixAt(i, zeroMatrix);
+      }
+    }
+    ref.current.instanceMatrix.needsUpdate = true;
+    if (ref.current.instanceColor) ref.current.instanceColor.needsUpdate = true;
+  }, [entries, dummy, zeroMatrix]);
 
   useFrame((state) => {
-    if (!matRef.current) return;
+    if (!ref.current || !matRef.current) return;
+    const p = dampedProgressRef?.current ?? 0;
+    const reveal = p > 0.001 ? computeScrollChoreography(p, _overlayChoreo).overlayOpacity : 1;
+    const active = entries.length > 0 && reveal > 0.01;
+    ref.current.visible = active;
+    if (!active) return;
     const pulse = (Math.sin(state.clock.elapsedTime * 2.4) + 1) * 0.5;
-    matRef.current.opacity = 0.025 + pulse * 0.05;
+    matRef.current.opacity = (0.025 + pulse * 0.05) * reveal;
   });
 
   return (
-    <mesh position={[x, 1.55, z]} castShadow={false}>
-      <cylinderGeometry args={[0.14, 0.62, 3.05, 14, 1, true]} />
+    <instancedMesh ref={ref} args={[undefined, undefined, maxCount]} frustumCulled={false} castShadow={false}>
+      <cylinderGeometry args={[0.14, 0.62, 3.05, 12, 1, true]} />
       <meshBasicMaterial
         ref={matRef}
-        color={color}
+        color="#FFFFFF"
         transparent
         opacity={0.05}
         side={THREE.DoubleSide}
         depthWrite={false}
       />
+    </instancedMesh>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Single-Draw-Call Batched WebGL Table Badge Atlas (ZERO DOM / ZERO <Html>!)
+// Packs all 8 table pills into 1 shared 1024x256 CanvasTexture (4x2 grid)
+// and 1 single billboarded BufferGeometry mesh (1 draw call instead of 8!).
+// ---------------------------------------------------------------------------
+const ATLAS_COLS = 4;
+const ATLAS_ROWS = 2;
+const CELL_W = 256;
+const CELL_H = 64;
+const BADGE_W = 1.62;
+const BADGE_H = 0.36;
+
+function drawBadgeCell(
+  ctx: CanvasRenderingContext2D,
+  cellIdx: number,
+  name: string,
+  clockText: string,
+  dotHex: string,
+  display: DisplayStatus,
+) {
+  const col = cellIdx % ATLAS_COLS;
+  const row = Math.floor(cellIdx / ATLAS_COLS);
+  const ox = col * CELL_W;
+  const oy = row * CELL_H;
+  ctx.clearRect(ox, oy, CELL_W, CELL_H);
+
+  const isUrgent = display === "URGENT";
+  const isLowYield = display === "LOW_YIELD";
+  const bg = isUrgent ? "rgba(254, 242, 242, 0.96)" : isLowYield ? "rgba(245, 243, 255, 0.96)" : "rgba(255, 255, 255, 0.96)";
+  const border = isUrgent ? "#DC2626" : isLowYield ? "#7C3AED" : "rgba(24, 24, 27, 0.18)";
+  const textCol = isUrgent ? "#991B1B" : isLowYield ? "#4C1D95" : "#18181B";
+
+  ctx.font = "700 20px system-ui, -apple-system, 'Segoe UI', sans-serif";
+  const nameW = ctx.measureText(name).width;
+  ctx.font = "600 17px ui-monospace, SFMono-Regular, monospace";
+  const clkW = ctx.measureText(clockText).width;
+
+  const pillW = Math.min(CELL_W - 8, Math.max(126, 48 + nameW + 10 + clkW));
+  const pillH = 44;
+  const px = ox + (CELL_W - pillW) / 2;
+  const py = oy + (CELL_H - pillH) / 2;
+
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.roundRect(px, py, pillW, pillH, pillH / 2);
+  ctx.fill();
+
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+
+  ctx.fillStyle = dotHex;
+  ctx.beginPath();
+  ctx.arc(px + 18, py + pillH / 2, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = textCol;
+  ctx.textBaseline = "middle";
+  ctx.font = "700 19px system-ui, -apple-system, 'Segoe UI', sans-serif";
+  ctx.fillText(name, px + 31, py + pillH / 2 + 1);
+
+  ctx.globalAlpha = 0.82;
+  ctx.font = "600 16px ui-monospace, SFMono-Regular, monospace";
+  ctx.fillText(clockText, px + 31 + nameW + 8, py + pillH / 2 + 1);
+  ctx.globalAlpha = 1;
+}
+
+function BatchedTableBadges({
+  badges,
+  dampedProgressRef,
+}: {
+  badges: { table: TableState; display: DisplayStatus; x: number; z: number }[];
+  dampedProgressRef?: MutableRefObject<number>;
+}) {
+  const meshRef = useRef<THREE.Mesh>(null);
+  const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const lastSigRef = useRef("");
+  const lastCheckMsRef = useRef(0);
+
+  const { canvas, ctx, tex, geo, posArr } = useMemo(() => {
+    const c = document.createElement("canvas");
+    c.width = ATLAS_COLS * CELL_W;
+    c.height = ATLAS_ROWS * CELL_H;
+    const context = c.getContext("2d")!;
+    const texture = new THREE.CanvasTexture(c);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+
+    // Pre-allocate 8 quads (8 * 4 vertices, 8 * 6 indices)
+    const maxQuads = 8;
+    const positions = new Float32Array(maxQuads * 4 * 3);
+    const uvs = new Float32Array(maxQuads * 4 * 2);
+    const indices: number[] = [];
+
+    for (let q = 0; q < maxQuads; q++) {
+      const col = q % ATLAS_COLS;
+      const row = Math.floor(q / ATLAS_COLS);
+      const u0 = col / ATLAS_COLS;
+      const u1 = (col + 1) / ATLAS_COLS;
+      // Canvas Y=0 is top -> Three.js UV V=1 is top
+      const vTop = 1 - row / ATLAS_ROWS;
+      const vBot = 1 - (row + 1) / ATLAS_ROWS;
+
+      const vb = q * 4;
+      uvs[(vb + 0) * 2] = u0;
+      uvs[(vb + 0) * 2 + 1] = vBot;
+      uvs[(vb + 1) * 2] = u1;
+      uvs[(vb + 1) * 2 + 1] = vBot;
+      uvs[(vb + 2) * 2] = u1;
+      uvs[(vb + 2) * 2 + 1] = vTop;
+      uvs[(vb + 3) * 2] = u0;
+      uvs[(vb + 3) * 2 + 1] = vTop;
+
+      indices.push(vb, vb + 1, vb + 2, vb, vb + 2, vb + 3);
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    geometry.setIndex(indices);
+    return { canvas: c, ctx: context, tex: texture, geo: geometry, posArr: positions };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      tex.dispose();
+      geo.dispose();
+      canvas.width = 1;
+      canvas.height = 1;
+    };
+  }, [tex, geo, canvas]);
+
+  // Force redraw on next frame whenever badge list membership changes
+  useEffect(() => {
+    lastSigRef.current = "";
+  }, [badges]);
+
+  useFrame((state) => {
+    const mesh = meshRef.current;
+    const mat = matRef.current;
+    if (!mesh || !mat) return;
+
+    const p = dampedProgressRef?.current ?? 0;
+    const reveal = p > 0.001 ? computeScrollChoreography(p, _overlayChoreo).overlayOpacity : 1;
+    const visible = badges.length > 0 && reveal > 0.02;
+    mesh.visible = visible;
+    mat.opacity = reveal;
+    if (!visible) return;
+
+    // Billboard all active quads to face the active camera (zero allocations)
+    state.camera.matrixWorld.extractBasis(_billboardRight, _billboardUp, _billboardRight);
+    // Re-extract cleanly: column 0 = right, column 1 = up
+    const m = state.camera.matrixWorld.elements;
+    const rx = m[0] * (BADGE_W * 0.5);
+    const ry = m[1] * (BADGE_W * 0.5);
+    const rz = m[2] * (BADGE_W * 0.5);
+    const ux = m[4] * (BADGE_H * 0.5);
+    const uy = m[5] * (BADGE_H * 0.5);
+    const uz = m[6] * (BADGE_H * 0.5);
+
+    const count = Math.min(8, badges.length);
+    for (let i = 0; i < count; i++) {
+      const cx = badges[i].x;
+      const cy = 1.66;
+      const cz = badges[i].z;
+      const base = i * 12;
+      // BL
+      posArr[base + 0] = cx - rx - ux;
+      posArr[base + 1] = cy - ry - uy;
+      posArr[base + 2] = cz - rz - uz;
+      // BR
+      posArr[base + 3] = cx + rx - ux;
+      posArr[base + 4] = cy + ry - uy;
+      posArr[base + 5] = cz + rz - uz;
+      // TR
+      posArr[base + 6] = cx + rx + ux;
+      posArr[base + 7] = cy + ry + uy;
+      posArr[base + 8] = cz + rz + uz;
+      // TL
+      posArr[base + 9] = cx - rx + ux;
+      posArr[base + 10] = cy - ry + uy;
+      posArr[base + 11] = cz - rz + uz;
+    }
+    geo.setDrawRange(0, count * 6);
+    (geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+    // Redraw atlas at most every 500ms AND only when text/status changed
+    const nowMs = state.clock.elapsedTime * 1000;
+    if (lastSigRef.current && nowMs - lastCheckMsRef.current < 500) return;
+    lastCheckMsRef.current = nowMs;
+
+    const st = useFloorStore.getState();
+    let sig = "";
+    const resolved: { name: string; clk: string; hex: string; display: DisplayStatus }[] = [];
+    for (let i = 0; i < count; i++) {
+      const b = badges[i];
+      const liveTable = st.tables.find((t) => t.id === b.table.id) ?? b.table;
+      let clkText = "OPEN";
+      if (b.display === "LOW_YIELD") {
+        clkText = `${tableDwellMinutes(liveTable, st.clock, st.settings)}m ${formatIdrShort(liveTable.posBillIdr)}`;
+      } else if (b.display !== "AVAILABLE") {
+        clkText = formatClock(activeTimerMs(liveTable, st.clock));
+      }
+      sig += `${liveTable.name}|${b.display}|${clkText};`;
+      resolved.push({ name: liveTable.name, clk: clkText, hex: getStatusMeta(b.display).hex, display: b.display });
+    }
+    if (sig === lastSigRef.current) return;
+    lastSigRef.current = sig;
+
+    for (let i = 0; i < resolved.length; i++) {
+      drawBadgeCell(ctx, i, resolved[i].name, resolved[i].clk, resolved[i].hex, resolved[i].display);
+    }
+    tex.needsUpdate = true;
+  });
+
+  return (
+    <mesh ref={meshRef} geometry={geo} frustumCulled={false} renderOrder={20}>
+      <meshBasicMaterial ref={matRef} map={tex} transparent depthTest={false} depthWrite={false} />
     </mesh>
   );
 }
 
-/** Isolated leaf timer so 1 Hz clock updates NEVER re-render TelemetryOverlays or 3D brackets! */
-function TablePillClock({
-  table,
-  display,
-}: {
-  table: TableState;
-  display: DisplayStatus;
-}) {
-  const clock = useFloorStore((s) => s.clock);
-  const settings = useFloorStore((s) => s.settings);
-  if (display === "AVAILABLE") return <span className="font-mono text-[10px] opacity-80">OPEN</span>;
-  if (display === "LOW_YIELD") {
-    const dwellMins = tableDwellMinutes(table, clock, settings);
-    return (
-      <span className="font-mono text-[10px] opacity-80">
-        {dwellMins}m · {formatIdrShort(table.posBillIdr)}
-      </span>
-    );
+// ---------------------------------------------------------------------------
+// Merged Instanced Ceiling CCTV Domes (1 single draw call for all domes!)
+// ---------------------------------------------------------------------------
+const CCTV_DOMES: [number, number, number][] = [
+  [CASHIER_STATION.x, 3.42, CASHIER_STATION.z + 1.0],
+  [2.82, 3.42, 0.05],
+];
+
+function createCctvDomeGeometry(): THREE.BufferGeometry {
+  const base = new THREE.CylinderGeometry(0.16, 0.14, 0.06, 10);
+  const lens = new THREE.SphereGeometry(0.095, 10, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+  const parts = [
+    { geo: base, color: "#F5F3EE", offset: [0, 0, 0] as [number, number, number] },
+    { geo: lens, color: "#18181B", offset: [0, -0.05, 0] as [number, number, number] },
+  ];
+  let totalVerts = 0;
+  const prepared = parts.map((p) => {
+    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
+    g.translate(p.offset[0], p.offset[1], p.offset[2]);
+    totalVerts += g.attributes.position.count;
+    return { g, color: new THREE.Color(p.color) };
+  });
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  let cursor = 0;
+  for (const { g, color } of prepared) {
+    const pos = g.attributes.position;
+    const norm = g.attributes.normal;
+    positions.set(pos.array as Float32Array, cursor * 3);
+    if (norm) normals.set(norm.array as Float32Array, cursor * 3);
+    for (let i = 0; i < pos.count; i++) {
+      colors[(cursor + i) * 3] = color.r;
+      colors[(cursor + i) * 3 + 1] = color.g;
+      colors[(cursor + i) * 3 + 2] = color.b;
+    }
+    cursor += pos.count;
+    g.dispose();
   }
+  base.dispose();
+  lens.dispose();
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return merged;
+}
+
+function InstancedCctvDomes() {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const domeGeo = useMemo(() => createCctvDomeGeometry(), []);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  useEffect(() => () => domeGeo.dispose(), [domeGeo]);
+
+  useEffect(() => {
+    if (!ref.current) return;
+    CCTV_DOMES.forEach(([x, y, z], i) => {
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      ref.current!.setMatrixAt(i, dummy.matrix);
+    });
+    ref.current.instanceMatrix.needsUpdate = true;
+  }, [dummy]);
+
   return (
-    <span className="font-mono text-[10px] opacity-80">
-      {formatClock(activeTimerMs(table, clock))}
-    </span>
+    <instancedMesh ref={ref} args={[domeGeo, undefined, CCTV_DOMES.length]} castShadow={false}>
+      <meshStandardMaterial vertexColors roughness={0.42} metalness={0.18} />
+    </instancedMesh>
   );
 }
 
@@ -195,18 +521,33 @@ export default function TelemetryOverlays({
   station,
   roofOpen,
   showLabels,
+  dampedProgressRef,
+  scrollOverlaysVisible = false,
+  scrollActive = false,
 }: {
   station: number;
   roofOpen: boolean;
   showLabels: boolean;
+  dampedProgressRef?: MutableRefObject<number>;
+  scrollOverlaysVisible?: boolean;
+  scrollActive?: boolean;
 }) {
   const tables = useFloorStore((s) => s.tables);
   const settings = useFloorStore((s) => s.settings);
   const queueDepth = useFloorStore((s) => s.sim.queueDepth);
 
   const bracketRef = useRef<THREE.InstancedMesh>(null);
+  const bracketMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const maxSegments = 8 * 8;
+
+  useFrame(() => {
+    if (!bracketRef.current || !bracketMatRef.current) return;
+    const p = dampedProgressRef?.current ?? 0;
+    const reveal = p > 0.001 ? computeScrollChoreography(p, _overlayChoreo).overlayOpacity : 1;
+    bracketRef.current.visible = reveal > 0.01;
+    bracketMatRef.current.opacity = 0.85 * reveal;
+  });
 
   const tableEntries = useMemo(() => {
     const clockNow = useFloorStore.getState().clock;
@@ -216,7 +557,6 @@ export default function TelemetryOverlays({
     }));
   }, [tables, settings, queueDepth]);
 
-  // Instanced crisp L-shaped floor perimeter brackets (unchanged for Meja 1-8)
   useEffect(() => {
     if (!bracketRef.current) return;
     const halfW = 0.68;
@@ -232,10 +572,11 @@ export default function TelemetryOverlays({
       [-1, 1],
       [1, 1],
     ];
+    const color = new THREE.Color();
 
     for (const { table, display } of tableEntries) {
       const [tx, tz] = TABLE_COORDS[table.id] ?? [0, 0];
-      const color = new THREE.Color(getStatusMeta(display).hex);
+      color.set(getStatusMeta(display).hex);
 
       for (const [sx, sz] of corners) {
         const cx = tx + sx * halfW;
@@ -269,120 +610,72 @@ export default function TelemetryOverlays({
   }, [tableEntries, dummy, maxSegments]);
 
   const firstLowYield = tableEntries.find((e) => e.display === "LOW_YIELD");
-  const scanTargets = useMemo(() => {
-    if (!roofOpen || station === 0) return [];
-    return tableEntries.filter(({ table, display }) => {
-      if (display === "URGENT") return true;
-      if (station === 2 && firstLowYield && table.id === firstLowYield.table.id) return true;
-      return false;
-    });
-  }, [roofOpen, station, tableEntries, firstLowYield]);
+  const effectiveInside = scrollActive ? scrollOverlaysVisible : roofOpen && station !== 0;
 
-  const labelsVisible = showLabels && roofOpen && station !== 0;
+  const haloEntries = useMemo(() => {
+    const out: { id: string; x: number; z: number; color: string; urgent: boolean }[] = [];
+    for (const { table, display } of tableEntries) {
+      if (display !== "URGENT" && display !== "LOW_YIELD") continue;
+      const [tx, tz] = TABLE_COORDS[table.id] ?? [0, 0];
+      out.push({ id: table.id, x: tx, z: tz, color: getStatusMeta(display).hex, urgent: display === "URGENT" });
+    }
+    return out;
+  }, [tableEntries]);
+
+  const scanEntries = useMemo(() => {
+    if (!effectiveInside) return [];
+    const out: { id: string; x: number; z: number; color: string }[] = [];
+    for (const { table, display } of tableEntries) {
+      const hit =
+        display === "URGENT" ||
+        (station === 2 && firstLowYield && table.id === firstLowYield.table.id);
+      if (!hit) continue;
+      const [tx, tz] = TABLE_COORDS[table.id] ?? [0, 0];
+      out.push({ id: table.id, x: tx, z: tz, color: getStatusMeta(display).hex });
+    }
+    return out;
+  }, [effectiveInside, station, tableEntries, firstLowYield]);
+
+  const badgeEntries = useMemo(() => {
+    if (!showLabels || !effectiveInside) return [];
+    const out: { table: TableState; display: DisplayStatus; x: number; z: number }[] = [];
+    for (const { table, display } of tableEntries) {
+      const showForStation =
+        (scrollActive && station === 0) ||
+        station === 1 ||
+        (station === 2 && (display === "LOW_YIELD" || table.id === firstLowYield?.table.id)) ||
+        (station === 3 && (display === "DIRTY" || display === "URGENT" || display === "LOW_YIELD")) ||
+        (station === 4 && (display === "LOW_YIELD" || table.id === "T2")) ||
+        (station === 5 && (display === "URGENT" || display === "LOW_YIELD" || display === "DIRTY"));
+      if (!showForStation) continue;
+      const [tx, tz] = TABLE_COORDS[table.id] ?? [0, 0];
+      out.push({ table, display, x: tx, z: tz });
+    }
+    return out;
+  }, [showLabels, effectiveInside, tableEntries, scrollActive, station, firstLowYield]);
 
   return (
     <group>
-      {/* Terracotta HITL Approval Pulse Ring floating 0.12m above POS terminal */}
+      {/* Terracotta HITL Approval Pulse Ring (hidden except for 0.9s after approval) */}
       <PosApprovalPulseRing />
 
-      {/* Instanced Crisp Floor Perimeter Brackets (1 draw call total, castShadow={false}) */}
+      {/* 1. Instanced Crisp Floor Perimeter Brackets (1 draw call) */}
       <instancedMesh ref={bracketRef} args={[undefined, undefined, maxSegments]} castShadow={false}>
         <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial color="#FFFFFF" transparent opacity={0.85} />
+        <meshBasicMaterial ref={bracketMatRef} color="#FFFFFF" transparent opacity={0.85} depthWrite={false} />
       </instancedMesh>
 
-      {/* Pulsing floor rings strictly for URGENT & LOW_YIELD states */}
-      {tableEntries.map(({ table, display }) => {
-        if (display !== "URGENT" && display !== "LOW_YIELD") return null;
-        const [tx, tz] = TABLE_COORDS[table.id] ?? [0, 0];
-        const meta = getStatusMeta(display);
-        return (
-          <PulsingFloorHalo
-            key={`halo-${table.id}`}
-            x={tx}
-            z={tz}
-            color={meta.hex}
-            urgent={display === "URGENT"}
-          />
-        );
-      })}
+      {/* 2. Instanced Pulsing Floor Halos (1 draw call) */}
+      <InstancedPulsingHalos entries={haloEntries} dampedProgressRef={dampedProgressRef} />
 
-      {/* Minimalist Matte-White Ceiling CCTV Domes (left dome aligned with Cashier Counter / Zone A) */}
-      {roofOpen && (
-        <group>
-          {[
-            [CASHIER_STATION.x, 3.42, CASHIER_STATION.z + 1.0],
-            [2.82, 3.42, 0.05],
-          ].map((pos, i) => (
-            <group key={i} position={pos as [number, number, number]}>
-              <mesh castShadow={false}>
-                <cylinderGeometry args={[0.16, 0.14, 0.06, 12]} />
-                <meshStandardMaterial color="#F5F3EE" roughness={0.65} />
-              </mesh>
-              <mesh position={[0, -0.05, 0]} castShadow={false}>
-                <sphereGeometry args={[0.095, 10, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2]} />
-                <meshStandardMaterial color="#18181B" roughness={0.22} metalness={0.3} />
-              </mesh>
-              <mesh position={[0.08, -0.02, 0.06]} castShadow={false}>
-                <sphereGeometry args={[0.018, 6, 6]} />
-                <meshBasicMaterial color="#10B981" />
-              </mesh>
-            </group>
-          ))}
-        </group>
-      )}
+      {/* 3. Merged Instanced Ceiling CCTV Domes (1 draw call) */}
+      {(roofOpen || scrollOverlaysVisible) && <InstancedCctvDomes />}
 
-      {/* Subtle (opacity <= 0.08) downward scan pulse ONLY on active focal or URGENT tables */}
-      {scanTargets.map(({ table, display }) => {
-        const [tx, tz] = TABLE_COORDS[table.id] ?? [0, 0];
-        const meta = getStatusMeta(display);
-        return <SubtleScanPulse key={`scan-${table.id}`} x={tx} z={tz} color={meta.hex} />;
-      })}
+      {/* 4. Instanced Subtle Downward Scan Pulses (1 draw call) */}
+      <InstancedScanPulses entries={scanEntries} dampedProgressRef={dampedProgressRef} />
 
-      {/* Compact Fixed-Screen-Size <Html> Pills (unchanged for Meja 1-8) */}
-      {labelsVisible &&
-        tableEntries.map(({ table, display }: { table: TableState; display: DisplayStatus }) => {
-          const showForStation =
-            station === 1 ||
-            (station === 2 && (display === "LOW_YIELD" || table.id === firstLowYield?.table.id)) ||
-            (station === 3 && (display === "DIRTY" || display === "URGENT" || display === "LOW_YIELD")) ||
-            (station === 4 && (display === "LOW_YIELD" || table.id === "T2")) ||
-            (station === 5 && (display === "URGENT" || display === "LOW_YIELD" || display === "DIRTY"));
-
-          if (!showForStation) return null;
-
-          const [tx, tz] = TABLE_COORDS[table.id] ?? [0, 0];
-          const meta = getStatusMeta(display);
-          const isUrgent = display === "URGENT";
-          const isLowYield = display === "LOW_YIELD";
-
-          return (
-            <Html
-              key={`tag-${table.id}`}
-              position={[tx, 1.62, tz]}
-              center
-              zIndexRange={[18, 0]}
-            >
-              <div
-                className={`pointer-events-none flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight shadow-sm ${
-                  isUrgent
-                    ? "border-red-600/80 bg-red-50/96 text-red-800"
-                    : isLowYield
-                      ? "border-violet-500/75 bg-violet-50/96 text-violet-900"
-                      : "border-black/10 bg-white/95 text-zinc-900"
-                }`}
-              >
-                {isUrgent ? (
-                  <AlertTriangle className="h-2.5 w-2.5 text-red-600" />
-                ) : (
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: meta.hex }} />
-                )}
-                <span>{table.name}</span>
-                <TablePillClock table={table} display={display} />
-              </div>
-            </Html>
-          );
-        })}
+      {/* 5. Single-Draw-Call Batched WebGL Table Badge Atlas (1 draw call, zero DOM portals) */}
+      <BatchedTableBadges badges={badgeEntries} dampedProgressRef={dampedProgressRef} />
     </group>
   );
 }

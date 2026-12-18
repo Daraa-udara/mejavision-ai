@@ -1,15 +1,44 @@
 "use client";
 
+import { type MutableRefObject, useRef } from "react";
+import type * as THREE from "three";
+import { useFrame } from "@react-three/fiber";
 import { Environment, Lightformer } from "@react-three/drei";
+import { computeScrollChoreography, type ScrollChoreography } from "./TourZoomChoreography";
+
+const _lightChoreo: ScrollChoreography = {
+  doorOpen: 0,
+  glassFade: 0,
+  roofLift: 0,
+  overlayOpacity: 1,
+  interiorLightBoost: 1,
+  heroHudOpacity: 1,
+  guideHudOpacity: 0,
+};
 
 /**
  * High-FPS zero-network studio lighting + single tight-frustum directional sun rig.
  * - Procedural <Environment resolution={128} frames={1}> with ONLY <Lightformer> children
  * - Single shadow-casting directionalLight with 1024x1024 map over tight [-13, 13] frustum
- *   (4x fewer shadow pixels per frame while preserving crisp architectural shadows)
- * - Warm interior pointLight pools with castShadow={false}
+ * - Warm interior pointLight pools with castShadow={false}, boosted subtly (+14%) upon entering interior
  */
-export default function LightingRig() {
+export default function LightingRig({
+  dampedProgressRef,
+}: {
+  dampedProgressRef?: MutableRefObject<number>;
+}) {
+  const centerFillRef = useRef<THREE.PointLight>(null);
+  const espressoFillRef = useRef<THREE.PointLight>(null);
+  const cashierFillRef = useRef<THREE.PointLight>(null);
+
+  useFrame(() => {
+    const p = dampedProgressRef?.current ?? 0;
+    const boost = p > 0.001 ? computeScrollChoreography(p, _lightChoreo).interiorLightBoost : 1;
+    if (centerFillRef.current) centerFillRef.current.intensity = 1.8 * boost;
+    if (espressoFillRef.current) espressoFillRef.current.intensity = 2.2 * boost;
+    if (cashierFillRef.current) cashierFillRef.current.intensity = 1.4 * boost;
+  });
+
   return (
     <>
       <Environment resolution={128} frames={1}>
@@ -68,6 +97,7 @@ export default function LightingRig() {
       <directionalLight position={[-12, 10, -10]} intensity={0.38} color="#DCE8F8" />
 
       <pointLight
+        ref={centerFillRef}
         castShadow={false}
         position={[0, 3.1, 0.2]}
         intensity={1.8}
@@ -76,6 +106,7 @@ export default function LightingRig() {
         color="#FFE9C7"
       />
       <pointLight
+        ref={espressoFillRef}
         castShadow={false}
         position={[3.4, 2.7, -3.5]}
         intensity={2.2}
@@ -84,6 +115,7 @@ export default function LightingRig() {
         color="#FFDFA8"
       />
       <pointLight
+        ref={cashierFillRef}
         castShadow={false}
         position={[-3.7, 3.1, -3.6]}
         intensity={1.4}

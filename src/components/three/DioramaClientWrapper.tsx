@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Component, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
@@ -30,7 +30,32 @@ import {
 } from "@/lib/status";
 import { formatIdr, formatIdrShort, summarize } from "@/lib/economics";
 import { floorEngine } from "@/lib/floorEngine";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { RushControl, StatusLegend, TableInspector, TourEventFeed } from "./TourPanels";
+import { reportWebglVisibility, subscribeWebglActive } from "./webglCoordinator";
+import {
+  INTERIOR_ARRIVAL_PROGRESS,
+  SCROLL_CHAPTERS,
+  ScrollGuideHud,
+  activeScrollChapter,
+  chapterOpacity,
+  computeScrollChoreography,
+  scrollProgressToStation,
+  type ScrollChoreography,
+} from "./TourZoomChoreography";
+
+gsap.registerPlugin(ScrollTrigger);
+
+const _hudChoreo: ScrollChoreography = {
+  doorOpen: 0,
+  glassFade: 0,
+  roofLift: 0,
+  overlayOpacity: 1,
+  interiorLightBoost: 1,
+  heroHudOpacity: 1,
+  guideHudOpacity: 0,
+};
 
 // Strictly load Three.js / R3F client-only inside this Client Component wrapper (NEVER in page.tsx).
 const RestaurantDiorama = dynamic(() => import("./RestaurantDiorama"), {
@@ -210,6 +235,184 @@ class WebGLErrorBoundary extends Component<
   }
 }
 
+// ---------------------------------------------------------------------------
+// Isolated Memoized HUD Leaves (absorb 1 Hz store ticks so DioramaClientWrapper
+// and <RestaurantDiorama> NEVER re-render on simulation clock updates!)
+// ---------------------------------------------------------------------------
+const HeroTopRightTelemetry = memo(function HeroTopRightTelemetry({
+  dashboardHref,
+  selected,
+  onPickTable,
+}: {
+  dashboardHref: string;
+  selected: string | null;
+  onPickTable: (id: string) => void;
+}) {
+  const source = useFloorStore((s) => s.source);
+  const revenueIdr = useFloorStore((s) => s.kpis.revenueIdr);
+  const urgentCount = useFloorStore((s) => s.tables.filter((t) => t.status === "URGENT").length);
+
+  return (
+    <div className="pointer-events-none absolute right-5 top-4 z-20 hidden flex-col items-end gap-1.5 sm:flex">
+      <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#DFDAD2] bg-white/94 px-3 py-1.5 text-[11px] font-medium text-[#262321]">
+        <span className="h-2 w-2 rounded-full bg-[#10B981]" />
+        <span>{source === "sim" ? "Interactive 3D Tour, simulated telemetry" : "Interactive 3D Tour, mirroring dashboard"}</span>
+        <span className="h-3 w-px bg-[#DFDAD2]" aria-hidden />
+        <span className="font-semibold tabular-nums text-[#18181B]">{formatIdrShort(revenueIdr)}</span>
+      </div>
+      {urgentCount > 0 && (
+        <Link
+          href={dashboardHref}
+          className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-red-600/40 bg-red-50 px-3 py-1 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100"
+        >
+          <AlertTriangle className="h-3 w-3 text-red-600" />
+          {urgentCount} Urgent SLA Alert{urgentCount > 1 ? "s" : ""}
+        </Link>
+      )}
+      <div className="pointer-events-auto">
+        <RushControl />
+      </div>
+      {!selected && <TourEventFeed onPick={onPickTable} />}
+    </div>
+  );
+});
+
+const HeroStationTelemetryPill = memo(function HeroStationTelemetryPill({ station }: { station: number }) {
+  const tables = useFloorStore((s) => s.tables);
+  const clock = useFloorStore((s) => s.clock);
+  const settings = useFloorStore((s) => s.settings);
+  const kpis = useFloorStore((s) => s.kpis);
+  const ledgerLen = useFloorStore((s) => s.ledger.length);
+  const queueDepth = useFloorStore((s) => s.sim.queueDepth);
+  const auditLen = useFloorStore((s) => s.audit.length);
+  const station5Approved = useFloorStore((s) => s.station5Approved);
+
+  const metrics = useMemo(
+    () => selectLiveMetrics(useFloorStore.getState()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [clock, tables, settings, kpis, ledgerLen, queueDepth, station5Approved],
+  );
+  const meja2 = tables.find((t) => t.id === "T2");
+  const meja2Dwell = meja2 ? tableDwellMinutes(meja2, clock, settings) : 0;
+  const meja2Opp = meja2 ? tableOpportunityCostIdr(meja2, clock, settings, queueDepth) : 0;
+  const econ = useMemo(
+    () => summarize({ tables: Math.max(4, tables.length), avgCheckIdr: settings.avgCheckIdr }),
+    [tables.length, settings.avgCheckIdr],
+  );
+
+  const text = useMemo(() => {
+    if (station === 0) {
+      return `${metrics.occupied}/${metrics.totalTables} tables active, ${queueDepth} queued, ${metrics.urgentCount} urgent`;
+    }
+    if (station === 1) {
+      return `${metrics.totalTables} zones, ${metrics.dirtyCount} dirty, ${metrics.urgentCount} SLA alerts, 0 frames uploaded`;
+    }
+    if (station === 2) {
+      return meja2
+        ? `Meja 2: ${meja2Dwell}m dwell, POS ${formatIdr(meja2.posBillIdr)}, opp. cost ${formatIdr(meja2Opp)}`
+        : `${metrics.lowYieldCount} overtime tables, opp. cost ${formatIdr(metrics.totalOpportunityCostIdr)}`;
+    }
+    if (station === 3) {
+      return `${metrics.dirtyCount} dirty reset, ${ledgerLen} actions executed, ${formatIdrShort(metrics.totalProtectedIdr)} protected`;
+    }
+    if (station === 4) {
+      return station5Approved
+        ? `Approved: Meja 2 POS ${formatIdr(meja2?.posBillIdr ?? 0)}, audit #${auditLen}`
+        : `Pending HITL: action cost Rp16.000 vs opp. cost ${formatIdr(Math.max(65_000, meja2Opp))}`;
+    }
+    return `SLA ${metrics.slaCompliancePct}%, turns ${kpis.turns}, est. monthly uplift ${formatIdrShort(econ.monthlyUplift)}`;
+  }, [station, metrics, queueDepth, meja2, meja2Dwell, meja2Opp, ledgerLen, station5Approved, auditLen, kpis.turns, econ.monthlyUplift]);
+
+  return (
+    <div className="mt-3 rounded-xl border border-[#DFDAD2] bg-[#EFECE7]/75 px-3 py-1.5 text-[11px] font-medium tabular-nums text-[#262321]">
+      <span className="block truncate">{text}</span>
+    </div>
+  );
+});
+
+const Station5HitlCard = memo(function Station5HitlCard() {
+  const meja2 = useFloorStore((s) => s.tables.find((t) => t.id === "T2"));
+  const clock = useFloorStore((s) => s.clock);
+  const settings = useFloorStore((s) => s.settings);
+  const queueDepth = useFloorStore((s) => s.sim.queueDepth);
+  const auditLen = useFloorStore((s) => s.audit.length);
+  const station5Approved = useFloorStore((s) => s.station5Approved);
+  const approveSoftUpsell = useFloorStore((s) => s.approveSoftUpsell);
+
+  const meja2Dwell = meja2 ? tableDwellMinutes(meja2, clock, settings) : 0;
+  const meja2Opp = meja2 ? tableOpportunityCostIdr(meja2, clock, settings, queueDepth) : 0;
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 18, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 12, scale: 0.96 }}
+      transition={{ type: "spring", stiffness: 360, damping: 28 }}
+      className="pointer-events-auto absolute bottom-20 right-5 z-30 w-[calc(100vw-2.5rem)] max-w-[350px] rounded-2xl border border-[#DFDAD2] bg-white/95 p-4 sm:bottom-20"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-[#EA580C]">HITL Approval Gate</span>
+        <span
+          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+            station5Approved
+              ? "bg-emerald-100 text-emerald-800"
+              : "border border-red-600/30 bg-red-50 text-red-700"
+          }`}
+        >
+          {station5Approved ? "Executed" : "Awaiting approval"}
+        </span>
+      </div>
+
+      <div className="mt-2 font-display text-sm font-bold text-[#18181B]">
+        Soft Upsell Pairing for Meja 2
+      </div>
+      <p className="mt-1 text-xs leading-relaxed text-[#4E4844]">
+        CV ROI-Zoom sees 1 coffee cup after{" "}
+        <span className="font-semibold tabular-nums text-[#18181B]">{meja2Dwell}m</span>. POS bill{" "}
+        <span className="font-semibold tabular-nums text-[#18181B]">
+          {formatIdr(meja2?.posBillIdr ?? 28_000)}
+        </span>{" "}
+        vs <span className="tabular-nums">{formatIdr(settings.minSpendIdr)}</span> policy while{" "}
+        <span className="font-semibold tabular-nums">{queueDepth}</span> parties wait.
+      </p>
+
+      <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs">
+        <div className="rounded-xl border border-[#DFDAD2] bg-[#F6F6F4] p-2">
+          <div className="text-[11px] text-[#6E6761]">Upsell Offer</div>
+          <div className="font-bold tabular-nums text-emerald-700">+Rp65.000</div>
+        </div>
+        <div className="rounded-xl border border-[#EA580C]/30 bg-[#FFF4EC] p-2">
+          <div className="text-[11px] text-[#C2410C]">Opp. Cost Protected</div>
+          <div className="font-bold tabular-nums text-[#C2410C]">
+            {formatIdr(Math.max(65_000, meja2Opp))}
+          </div>
+        </div>
+      </div>
+
+      {station5Approved ? (
+        <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+          3D runner dispatched, POS updated, audit #{auditLen} logged
+        </div>
+      ) : (
+        <button
+          onClick={() =>
+            approveSoftUpsell("T2", {
+              offer: "Artisan Dessert & Signature Coffee Pairing",
+              priceIdr: 65_000,
+              costIdr: 16_000,
+              actor: "manager",
+            })
+          }
+          className="mt-3 flex w-full items-center justify-center rounded-xl bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] active:scale-[0.98]"
+        >
+          Approve Soft Upsell
+        </button>
+      )}
+    </motion.div>
+  );
+});
+
 export default function DioramaClientWrapper() {
   const { authenticated } = useAuth();
   const [station, setStation] = useState(0);
@@ -224,23 +427,146 @@ export default function DioramaClientWrapper() {
   const [selected, setSelected] = useState<string | null>(null);
   /** The tour is on screen and the tab is visible (otherwise nothing renders or advances). */
   const [visible, setVisible] = useState(true);
-  const rootRef = useRef<HTMLDivElement>(null);
+  /** Discrete state flags for guided scroll mode (only flip at chapter/threshold crossings — zero per-frame setState). */
+  const [scrollActive, setScrollActive] = useState(false);
+  const [scrollOverlaysVisible, setScrollOverlaysVisible] = useState(false);
+  const [scrollChapter, setScrollChapter] = useState(0);
 
-  const tables = useFloorStore((s) => s.tables);
-  const clock = useFloorStore((s) => s.clock);
-  const settings = useFloorStore((s) => s.settings);
-  const kpis = useFloorStore((s) => s.kpis);
-  const ledger = useFloorStore((s) => s.ledger);
-  const sim = useFloorStore((s) => s.sim);
-  const audit = useFloorStore((s) => s.audit);
-  const station5Approved = useFloorStore((s) => s.station5Approved);
-  const source = useFloorStore((s) => s.source);
-  const approveSoftUpsell = useFloorStore((s) => s.approveSoftUpsell);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const heroHudRef = useRef<HTMLDivElement>(null);
+  const guideContainerRef = useRef<HTMLDivElement>(null);
+  const progressBarRef = useRef<HTMLDivElement>(null);
+  const chapterCardRefs = useRef<(HTMLDivElement | null)[]>([]);
+
+  const scrollProgressRef = useRef(0);
+  const dampedProgressRef = useRef(0);
+  const reducedMotionRef = useRef(false);
+  const lastScrollChapterRef = useRef(0);
+  const lastScrollStationRef = useRef(0);
+  const lastOverlaysVisRef = useRef(false);
 
   useEffect(() => {
     setWebglOk(detectWebGL());
     setDebugMode(new URLSearchParams(window.location.search).get("debug") === "1");
     floorEngine.attachPassive();
+
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reducedMotionRef.current = mq.matches;
+    const onMq = (e: MediaQueryListEvent) => {
+      reducedMotionRef.current = e.matches;
+    };
+    mq.addEventListener("change", onMq);
+    return () => mq.removeEventListener("change", onMq);
+  }, []);
+
+  // GSAP ScrollTrigger — writes raw progress strictly into scrollProgressRef (zero React setState on scroll!)
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const ctx = gsap.context(() => {
+      const st = ScrollTrigger.create({
+        trigger: track,
+        start: "top top+=56",
+        end: "bottom bottom",
+        scrub: true,
+        invalidateOnRefresh: true,
+        onUpdate: (self) => {
+          scrollProgressRef.current = self.progress;
+        },
+      });
+      scrollProgressRef.current = st.progress;
+    }, track);
+    return () => ctx.revert();
+  }, []);
+
+  // Direct DOM HUD choreography synced 1:1 with damped WebGL progress (zero per-frame React re-renders)
+  const handleDampedFrame = useCallback((p: number) => {
+    computeScrollChoreography(p, _hudChoreo);
+
+    if (heroHudRef.current) {
+      heroHudRef.current.style.opacity = _hudChoreo.heroHudOpacity.toFixed(3);
+      heroHudRef.current.style.visibility = _hudChoreo.heroHudOpacity > 0.02 ? "visible" : "hidden";
+    }
+
+    if (guideContainerRef.current) {
+      guideContainerRef.current.style.opacity = _hudChoreo.guideHudOpacity.toFixed(3);
+      guideContainerRef.current.style.visibility = _hudChoreo.guideHudOpacity > 0.02 ? "visible" : "hidden";
+    }
+
+    if (progressBarRef.current) {
+      const interiorSpan = Math.max(0, Math.min(1, (p - 0.28) / 0.72));
+      progressBarRef.current.style.transform = `scaleX(${interiorSpan.toFixed(4)})`;
+    }
+
+    for (let i = 0; i < SCROLL_CHAPTERS.length; i++) {
+      const el = chapterCardRefs.current[i];
+      if (!el) continue;
+      const [st, fi, fo, en] = SCROLL_CHAPTERS[i].window;
+      const op = chapterOpacity(p, st, fi, fo, en);
+      el.style.opacity = op.toFixed(3);
+      el.style.transform = `translate3d(0, ${((1 - op) * 10).toFixed(1)}px, 0)`;
+      el.style.pointerEvents = op > 0.5 ? "auto" : "none";
+    }
+
+    // Discrete threshold updates only (never continuous)
+    const nextOverlays = p > 0.28;
+    if (nextOverlays !== lastOverlaysVisRef.current) {
+      lastOverlaysVisRef.current = nextOverlays;
+      setScrollOverlaysVisible(nextOverlays);
+    }
+
+    if (p > 0.001) {
+      const nextCh = activeScrollChapter(p);
+      if (nextCh !== lastScrollChapterRef.current) {
+        lastScrollChapterRef.current = nextCh;
+        setScrollChapter(nextCh);
+      }
+      const nextSt = scrollProgressToStation(p);
+      if (nextSt !== lastScrollStationRef.current) {
+        lastScrollStationRef.current = nextSt;
+        setStation(nextSt);
+      }
+    }
+  }, []);
+
+  const handleScrollModeChange = useCallback((inScroll: boolean) => {
+    setScrollActive(inScroll);
+    if (inScroll) {
+      setAutoTour(false);
+      setSelected(null);
+      setRoofOverride(null);
+    } else {
+      lastScrollStationRef.current = 0;
+      lastScrollChapterRef.current = 0;
+      setStation(0);
+    }
+  }, []);
+
+  const scrollToProgress = useCallback((targetProgress: number) => {
+    const track = trackRef.current;
+    if (!track) return;
+    const rect = track.getBoundingClientRect();
+    const headerOffset = 56;
+    const startY = window.scrollY + rect.top - headerOffset;
+    const scrollable = Math.max(1, rect.height - (window.innerHeight - headerOffset));
+    const destY = Math.max(0, startY + targetProgress * scrollable);
+    window.scrollTo({
+      top: destY,
+      behavior: reducedMotionRef.current ? "auto" : "smooth",
+    });
+  }, []);
+
+  const skipGuide = useCallback(() => {
+    const target = document.getElementById("scroll-guide") ?? document.getElementById("capabilities");
+    if (target) {
+      target.scrollIntoView({ behavior: reducedMotionRef.current ? "auto" : "smooth" });
+      return;
+    }
+    const track = trackRef.current;
+    if (track) {
+      const rect = track.getBoundingClientRect();
+      window.scrollTo({ top: window.scrollY + rect.bottom, behavior: "smooth" });
+    }
   }, []);
 
   // While the 3D floor is mounted, the live CV engine uses a smaller share of the machine.
@@ -252,31 +578,38 @@ export default function DioramaClientWrapper() {
     };
   }, []);
 
-  // Auto-tour: each station gets a full AUTO_TOUR_MS (shown by the progress
-  // bar), counted from when it appeared, including right after pressing play.
+  // Auto-tour: each station gets a full AUTO_TOUR_MS (paused automatically during guided scroll).
   useEffect(() => {
-    if (!autoTour || !visible) return;
+    if (!autoTour || !visible || scrollActive) return;
     const id = setTimeout(() => {
       setRoofOverride(null);
       setStation((s) => (s + 1) % STATIONS.length);
     }, AUTO_TOUR_MS);
     return () => clearTimeout(id);
-  }, [autoTour, station, visible]);
+  }, [autoTour, station, visible, scrollActive]);
 
-  // Scrolled away or tab hidden: stop rendering the 3D scene and the auto-tour.
+  // Mutual-exclusion WebGL gating: guarantees strictly <= 1 active WebGL render loop across #tour and #scroll-guide.
   useEffect(() => {
-    const el = rootRef.current;
+    const el = trackRef.current;
     if (!el) return;
-    let onScreen = true;
-    const update = () => setVisible(onScreen && !document.hidden);
-    const io = new IntersectionObserver(([e]) => {
-      onScreen = e.intersectionRatio > 0.15;
+    let isActiveSlot = true;
+    const update = () => setVisible(isActiveSlot && !document.hidden);
+    const unsub = subscribeWebglActive((slot) => {
+      isActiveSlot = slot === "tour";
       update();
-    }, { threshold: [0, 0.15, 0.5] });
+    });
+    const io = new IntersectionObserver(
+      ([e]) => {
+        reportWebglVisibility("tour", e.isIntersecting ? Math.max(1, e.intersectionRect.height) : 0);
+      },
+      { rootMargin: "0px", threshold: [0, 0.05, 0.15, 0.35, 0.6, 0.9] },
+    );
     io.observe(el);
     document.addEventListener("visibilitychange", update);
     return () => {
       io.disconnect();
+      unsub();
+      reportWebglVisibility("tour", 0);
       document.removeEventListener("visibilitychange", update);
     };
   }, []);
@@ -294,49 +627,6 @@ export default function DioramaClientWrapper() {
   const currentStation = STATIONS[station];
   const roofOpen = roofOverride !== null ? roofOverride : currentStation.defaultRoofOpen;
 
-  const metrics = useMemo(
-    () =>
-      selectLiveMetrics({
-        rev: 0,
-        wall: 0,
-        source: "sim",
-        clock,
-        tables,
-        settings,
-        staff: [],
-        events: [],
-        ledger,
-        audit,
-        kpis,
-        sim,
-        vision: {
-          modelStatus: "idle",
-          backend: "-",
-          inferenceMs: 0,
-          loopFps: 0,
-          lastZoomTable: null,
-          lastZoomFactor: 0,
-          error: null,
-        },
-        kitchenBacklog: 0,
-        engineTab: null,
-        staffTasks: [],
-        activeDispatches: [],
-        station5Approved,
-        turns: [],
-        alerts: [],
-      }),
-    [clock, tables, settings, ledger, audit, kpis, sim, station5Approved],
-  );
-
-  const meja2 = tables.find((t) => t.id === "T2");
-  const meja2Dwell = meja2 ? tableDwellMinutes(meja2, clock, settings) : 0;
-  const meja2Opp = meja2 ? tableOpportunityCostIdr(meja2, clock, settings, sim.queueDepth) : 0;
-  const econ = useMemo(
-    () => summarize({ tables: Math.max(4, tables.length), avgCheckIdr: settings.avgCheckIdr }),
-    [tables.length, settings.avgCheckIdr],
-  );
-
   const goStation = useCallback((idx: number) => {
     setAutoTour(false);
     setRoofOverride(null);
@@ -344,17 +634,29 @@ export default function DioramaClientWrapper() {
     setStation(idx);
   }, []);
 
-  // Keyboard, only while the tour is on screen: ← → stations, Space play/pause, Esc closes a table.
+  // Keyboard, only while the tour is active: ← → stations (or chapters in scroll mode), Space play/pause, Esc closes table.
   useEffect(() => {
     if (!visible) return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
-      // A focused button or link handles Space/Enter itself.
       if (el && /^(BUTTON|A)$/.test(el.tagName) && (e.key === " " || e.key === "Enter")) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const r = rootRef.current?.getBoundingClientRect();
+      const r = trackRef.current?.getBoundingClientRect();
       if (!r || r.top > window.innerHeight * 0.5 || r.bottom < window.innerHeight * 0.5) return;
+
+      if (scrollActive) {
+        if (e.key === "ArrowRight") {
+          const next = Math.min(SCROLL_CHAPTERS.length - 1, scrollChapter + 1);
+          scrollToProgress(SCROLL_CHAPTERS[next].midpoint);
+        } else if (e.key === "ArrowLeft") {
+          if (scrollChapter === 0) scrollToProgress(0);
+          else scrollToProgress(SCROLL_CHAPTERS[scrollChapter - 1].midpoint);
+        } else return;
+        e.preventDefault();
+        return;
+      }
+
       if (e.key === "ArrowRight") goStation((station + 1) % STATIONS.length);
       else if (e.key === "ArrowLeft") goStation((station + STATIONS.length - 1) % STATIONS.length);
       else if (e.key === " ") setAutoTour((v) => !v);
@@ -364,351 +666,265 @@ export default function DioramaClientWrapper() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, station, goStation, closeTable]);
-
-  // Dynamic store-computed telemetry readout per station (zero fabricated static numbers)
-  const telemetryPill = useMemo(() => {
-    if (station === 0) {
-      return `${metrics.occupied}/${metrics.totalTables} tables active, ${sim.queueDepth} queued, ${metrics.urgentCount} urgent`;
-    }
-    if (station === 1) {
-      return `${metrics.totalTables} zones, ${metrics.dirtyCount} dirty, ${metrics.urgentCount} SLA alerts, 0 frames uploaded`;
-    }
-    if (station === 2) {
-      return meja2
-        ? `Meja 2: ${meja2Dwell}m dwell, POS ${formatIdr(meja2.posBillIdr)}, opp. cost ${formatIdr(meja2Opp)}`
-        : `${metrics.lowYieldCount} overtime tables, opp. cost ${formatIdr(metrics.totalOpportunityCostIdr)}`;
-    }
-    if (station === 3) {
-      return `${metrics.dirtyCount} dirty reset, ${ledger.length} actions executed, ${formatIdrShort(metrics.totalProtectedIdr)} protected`;
-    }
-    if (station === 4) {
-      return station5Approved
-        ? `Approved: Meja 2 POS ${formatIdr(meja2?.posBillIdr ?? 0)}, audit #${audit.length}`
-        : `Pending HITL: action cost Rp16.000 vs opp. cost ${formatIdr(Math.max(65_000, meja2Opp))}`;
-    }
-    return `SLA ${metrics.slaCompliancePct}%, turns ${kpis.turns}, est. monthly uplift ${formatIdrShort(econ.monthlyUplift)}`;
-  }, [station, metrics, sim.queueDepth, meja2, meja2Dwell, meja2Opp, ledger.length, station5Approved, audit.length, kpis.turns, econ.monthlyUplift]);
+  }, [visible, station, goStation, closeTable, scrollActive, scrollChapter, scrollToProgress]);
 
   const dashboardHref = authenticated ? "/dashboard" : "/login?callbackUrl=/dashboard";
 
   return (
-    <div
+    <section
       id="tour"
-      ref={rootRef}
-      className="relative h-[calc(100dvh-3.5rem)] min-h-[620px] max-h-[960px] w-full overflow-hidden border-b border-[#DFDAD2] bg-[#F5F3EE] text-[#18181B]"
+      ref={trackRef}
+      aria-label="Interactive 3D Restaurant Tour and Exterior-to-Interior Guided Scroll"
+      className="relative h-[580vh] w-full border-b border-[#DFDAD2] bg-[#F5F3EE] text-[#18181B]"
     >
-      {/* Full-stage 3D Architectural Canvas (with WebGL fallback) */}
-      <div className="absolute inset-0">
-        {webglOk ? (
-          <WebGLErrorBoundary fallback={<IsometricFallback station={station} roofOpen={roofOpen} />}>
-            <RestaurantDiorama
-              station={station}
-              roofOpen={roofOpen}
-              resetTick={resetTick}
-              showLabels={showLabels}
-              onMetrics={debugMode ? setPerf : undefined}
-              focusTableId={selected}
-              onSelectTable={selectTable}
-              active={visible}
-            />
-          </WebGLErrorBoundary>
-        ) : (
-          <IsometricFallback station={station} roofOpen={roofOpen} />
-        )}
-      </div>
-
-      {/* Optional ?debug=1 performance readout (hidden on default UI) */}
-      {debugMode && perf && (
-        <div
-          data-testid="perf-debug"
-          className="absolute left-5 top-14 z-30 rounded-full border border-[#3A3633] bg-[#18181B] px-3 py-1 font-mono text-[11px] font-semibold text-white"
-        >
-          {perf.calls} draw calls, {perf.fps} FPS, {perf.triangles.toLocaleString()} tris
+      {/* Sticky 100dvh Architectural 3D Viewport (compositor-pinned below 56px navbar) */}
+      <div className="sticky top-14 h-[calc(100dvh-3.5rem)] min-h-[560px] w-full overflow-hidden bg-[#F5F3EE]">
+        {/* Full-stage 3D Architectural Canvas (with WebGL fallback) */}
+        <div className="absolute inset-0">
+          {webglOk ? (
+            <WebGLErrorBoundary fallback={<IsometricFallback station={station} roofOpen={roofOpen} />}>
+              <RestaurantDiorama
+                station={station}
+                roofOpen={roofOpen}
+                resetTick={resetTick}
+                showLabels={showLabels}
+                onMetrics={debugMode ? setPerf : undefined}
+                focusTableId={selected}
+                onSelectTable={selectTable}
+                active={visible}
+                scrollProgressRef={scrollProgressRef}
+                dampedProgressRef={dampedProgressRef}
+                reducedMotionRef={reducedMotionRef}
+                scrollActive={scrollActive}
+                scrollOverlaysVisible={scrollOverlaysVisible}
+                onScrollModeChange={handleScrollModeChange}
+                onDampedFrame={handleDampedFrame}
+              />
+            </WebGLErrorBoundary>
+          ) : (
+            <IsometricFallback station={station} roofOpen={roofOpen} />
+          )}
         </div>
-      )}
 
-      {/* Top-left: what the colours mean, and a hint that tables are clickable */}
-      <div className="pointer-events-none absolute left-5 top-4 z-20 hidden flex-col items-start gap-1.5 lg:flex">
-        <StatusLegend />
-        <span className="rounded-full border border-[#DFDAD2] bg-white px-2.5 py-0.5 text-[11px] text-[#6E6761]">
-          Click any table for details, arrow keys switch stations, Space toggles auto-tour
-        </span>
-      </div>
-
-      {/* Phones: live rush control top-right (the desktop strip is hidden there) */}
-      <div className="absolute right-3 top-3 z-30 sm:hidden">
-        <RushControl compact />
-      </div>
-
-      {/* Top-right Live Telemetry status strip */}
-      <div className="pointer-events-none absolute right-5 top-4 z-20 hidden flex-col items-end gap-1.5 sm:flex">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#DFDAD2] bg-white px-3 py-1.5 text-[11px] font-medium text-[#262321]">
-          <span className="h-2 w-2 rounded-full bg-[#10B981]" />
-          <span>{source === "sim" ? "Interactive 3D Tour, simulated telemetry" : "Interactive 3D Tour, mirroring dashboard"}</span>
-          <span className="h-3 w-px bg-[#DFDAD2]" aria-hidden />
-          <span className="font-semibold tabular-nums text-[#18181B]">{formatIdrShort(kpis.revenueIdr)}</span>
-        </div>
-        {metrics.urgentCount > 0 && (
-          <Link
-            href={dashboardHref}
-            className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-red-600/40 bg-red-50 px-3 py-1 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100"
-          >
-            <AlertTriangle className="h-3 w-3 text-red-600" />
-            {metrics.urgentCount} Urgent SLA Alert{metrics.urgentCount > 1 ? "s" : ""}
-          </Link>
-        )}
-        <div className="pointer-events-auto">
-          <RushControl />
-        </div>
-        {!selected && <TourEventFeed onPick={selectTable} />}
-      </div>
-
-      {/* Table details: a side card on larger screens, a bottom sheet on phones */}
-      <AnimatePresence>
-        {selected && (
+        {/* Optional ?debug=1 performance readout (hidden on default UI) */}
+        {debugMode && perf && (
           <div
-            key="inspector"
-            className="absolute inset-x-3 bottom-3 z-40 sm:inset-x-auto sm:bottom-auto sm:right-5 sm:top-[150px] sm:w-[330px]"
+            data-testid="perf-debug"
+            className="absolute left-5 top-14 z-30 rounded-full border border-[#3A3633] bg-[#18181B] px-3 py-1 font-mono text-[11px] font-semibold text-white"
           >
-            <TableInspector tableId={selected} onClose={closeTable} dashboardHref={dashboardHref} />
+            {perf.calls} draw calls, {perf.fps} FPS, {perf.triangles.toLocaleString()} tris
           </div>
         )}
-      </AnimatePresence>
 
-      {/* Station 5 Interactive Live HITL Approval Card */}
-      <AnimatePresence>
-        {station === 4 && !selected && (
-          <motion.div
-            initial={{ opacity: 0, y: 18, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 12, scale: 0.96 }}
-            transition={{ type: "spring", stiffness: 360, damping: 28 }}
-            className="absolute bottom-20 right-5 z-30 w-[calc(100vw-2.5rem)] max-w-[350px] rounded-2xl border border-[#DFDAD2] bg-white p-4 sm:bottom-20"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#EA580C]">
-                HITL Approval Gate
-              </span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                  station5Approved
-                    ? "bg-emerald-100 text-emerald-800"
-                    : "border border-red-600/30 bg-red-50 text-red-700"
-                }`}
+        {/* Guided Scroll Chapter HUD (fades in smoothly as camera arrives inside at p >= 0.28) */}
+        <ScrollGuideHud
+          activeChapter={scrollChapter}
+          dashboardHref={dashboardHref}
+          authenticated={authenticated}
+          guideContainerRef={guideContainerRef}
+          progressBarRef={progressBarRef}
+          chapterCardRefs={chapterCardRefs}
+          onJumpToProgress={scrollToProgress}
+          onSkipGuide={skipGuide}
+        />
+
+        {/* Interactive Hero 3D Tour HUD (fades out cleanly before threshold penetration at p = 0.06..0.16) */}
+        <div ref={heroHudRef} className="pointer-events-none absolute inset-0 z-20 will-change-[opacity]">
+          {/* Top-left: what the colours mean, and a hint that tables are clickable */}
+          <div className="pointer-events-none absolute left-5 top-4 z-20 hidden flex-col items-start gap-1.5 lg:flex">
+            <StatusLegend />
+            <span className="rounded-full border border-[#DFDAD2] bg-white/94 px-2.5 py-0.5 text-[11px] text-[#6E6761]">
+              Drag to orbit, click any table for details, or scroll to zoom inside
+            </span>
+          </div>
+
+          {/* Phones: live rush control top-right (the desktop strip is hidden there) */}
+          <div className="pointer-events-auto absolute right-3 top-3 z-30 sm:hidden">
+            <RushControl compact />
+          </div>
+
+          {/* Top-right Live Telemetry status strip (isolated memo leaf) */}
+          <HeroTopRightTelemetry dashboardHref={dashboardHref} selected={selected} onPickTable={selectTable} />
+
+          {/* Table details: a side card on larger screens, a bottom sheet on phones */}
+          <AnimatePresence>
+            {selected && (
+              <div
+                key="inspector"
+                className="pointer-events-auto absolute inset-x-3 bottom-3 z-40 sm:inset-x-auto sm:bottom-auto sm:right-5 sm:top-[150px] sm:w-[330px]"
               >
-                {station5Approved ? "Executed" : "Awaiting approval"}
-              </span>
-            </div>
-
-            <div className="mt-2 font-display text-sm font-bold text-[#18181B]">
-              Soft Upsell Pairing for Meja 2
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-[#4E4844]">
-              CV ROI-Zoom sees 1 coffee cup after <span className="font-semibold tabular-nums text-[#18181B]">{meja2Dwell}m</span>. POS bill{" "}
-              <span className="font-semibold tabular-nums text-[#18181B]">{formatIdr(meja2?.posBillIdr ?? 28_000)}</span> vs{" "}
-              <span className="tabular-nums">{formatIdr(settings.minSpendIdr)}</span> policy while{" "}
-              <span className="font-semibold tabular-nums">{sim.queueDepth}</span> parties wait.
-            </p>
-
-            <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-xl border border-[#DFDAD2] bg-[#F6F6F4] p-2">
-                <div className="text-[11px] text-[#6E6761]">Upsell Offer</div>
-                <div className="font-bold tabular-nums text-emerald-700">+Rp65.000</div>
+                <TableInspector tableId={selected} onClose={closeTable} dashboardHref={dashboardHref} />
               </div>
-              <div className="rounded-xl border border-[#EA580C]/30 bg-[#FFF4EC] p-2">
-                <div className="text-[11px] text-[#C2410C]">Opp. Cost Protected</div>
-                <div className="font-bold tabular-nums text-[#C2410C]">
-                  {formatIdr(Math.max(65_000, meja2Opp))}
+            )}
+          </AnimatePresence>
+
+          {/* Station 5 Interactive Live HITL Approval Card (isolated memo leaf) */}
+          <AnimatePresence>
+            {station === 4 && !selected && !scrollActive && <Station5HitlCard />}
+          </AnimatePresence>
+
+          {/* Bottom-Left Anchored Storytelling HUD Card + Horizontal 6-Station Dock */}
+          <div className={`pointer-events-auto absolute bottom-5 left-4 z-30 w-[calc(100vw-2rem)] max-w-[408px] flex-col gap-2.5 sm:left-8 ${selected ? "hidden sm:flex" : "flex"}`}>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={station}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                className="rounded-2xl border border-[#DFDAD2] bg-white/95 p-5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#EA580C]">
+                    {currentStation.badge}
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <button
+                      onClick={() => setAutoTour((v) => !v)}
+                      aria-label={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
+                      className="grid h-6 w-6 place-items-center rounded-full border border-[#DFDAD2] bg-white text-[#262321] sm:hidden"
+                    >
+                      {autoTour ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                    </button>
+                    <span className="whitespace-nowrap text-[11px] font-semibold tabular-nums text-[#6E6761]">
+                      {station + 1} / {STATIONS.length}
+                    </span>
+                  </span>
                 </div>
-              </div>
+                {autoTour && (
+                  <div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-[#EFECE7]" aria-hidden>
+                    <motion.div
+                      key={`progress-${station}`}
+                      className="h-full rounded-full bg-[#EA580C]"
+                      initial={{ width: "0%" }}
+                      animate={{ width: "100%" }}
+                      transition={{ duration: AUTO_TOUR_MS / 1000, ease: "linear" }}
+                    />
+                  </div>
+                )}
+
+                <h1 className="mt-2 font-display text-xl font-bold leading-snug tracking-tight text-[#18181B] sm:text-[22px]">
+                  {currentStation.headline}
+                </h1>
+
+                <p className="mt-1.5 text-xs leading-relaxed text-[#4E4844] sm:text-[13px]">
+                  {currentStation.body}
+                </p>
+
+                {/* Live store-computed telemetry readout (isolated memo leaf) */}
+                <HeroStationTelemetryPill station={station} />
+
+                {/* Dual CTA row */}
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <Link
+                    href={dashboardHref}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] active:scale-[0.98]"
+                  >
+                    {!authenticated && <Lock className="h-3 w-3" />}
+                    {authenticated ? "Open Live Dashboard" : "Sign In for Dashboard"}
+                  </Link>
+                  <button
+                    onClick={() => goStation((station + 1) % STATIONS.length)}
+                    className="inline-flex items-center justify-center rounded-full border border-[#DFDAD2] bg-white px-4 py-2.5 text-xs font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60 active:scale-[0.98]"
+                  >
+                    {station === STATIONS.length - 1 ? "Restart Tour" : "Next Station"}
+                  </button>
+                </div>
+              </motion.div>
+            </AnimatePresence>
+
+            {/* Horizontal 6-Station Scene-Switcher Dock */}
+            <div
+              role="tablist"
+              aria-label="3D Story Stations"
+              className="grid grid-cols-6 gap-1 rounded-2xl border border-[#DFDAD2] bg-white/95 p-1.5"
+            >
+              {STATIONS.map((s) => {
+                const Icon = s.icon;
+                const active = station === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    role="tab"
+                    aria-selected={active}
+                    title={`${s.short}: ${s.badge}`}
+                    onClick={() => goStation(s.id)}
+                    className={`group flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold transition-colors active:scale-95 ${
+                      active
+                        ? "bg-[#18181B] text-white"
+                        : "bg-transparent text-[#4E4844] hover:bg-[#EFECE7] hover:text-[#18181B]"
+                    }`}
+                  >
+                    <Icon className={`h-4 w-4 ${active ? "text-white" : "text-[#4E4844]"}`} />
+                    <span className="truncate">{s.short}</span>
+                  </button>
+                );
+              })}
             </div>
+          </div>
 
-            {station5Approved ? (
-              <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                3D runner dispatched, POS updated, audit #{audit.length} logged
-              </div>
-            ) : (
-              <button
-                onClick={() =>
-                  approveSoftUpsell("T2", {
-                    offer: "Artisan Dessert & Signature Coffee Pairing",
-                    priceIdr: 65_000,
-                    costIdr: 16_000,
-                    actor: "manager",
-                  })
-                }
-                className="mt-3 flex w-full items-center justify-center rounded-xl bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] active:scale-[0.98]"
-              >
-                Approve Soft Upsell
-              </button>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Bottom-Left Anchored Storytelling HUD Card + Horizontal 6-Station Dock */}
-      <div className={`absolute bottom-5 left-4 z-30 w-[calc(100vw-2rem)] max-w-[408px] flex-col gap-2.5 sm:left-8 ${selected ? "hidden sm:flex" : "flex"}`}>
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={station}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            className="rounded-2xl border border-[#DFDAD2] bg-white p-5"
+          {/* Bottom-Center "Zoom Inside the Restaurant" Button — smoothly drives ScrollTrigger into the interior */}
+          <button
+            type="button"
+            onClick={() => scrollToProgress(INTERIOR_ARRIVAL_PROGRESS)}
+            className="pointer-events-auto absolute bottom-5 left-1/2 z-20 hidden -translate-x-1/2 items-center rounded-full border border-[#DFDAD2] bg-white/95 px-4 py-2 text-xs font-semibold text-[#262321] transition-colors hover:border-[#EA580C] hover:text-[#EA580C] active:scale-[0.98] xl:inline-flex"
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#EA580C]">
-                {currentStation.badge}
-              </span>
-              <span className="flex items-center gap-2">
-                <button
-                  onClick={() => setAutoTour((v) => !v)}
-                  aria-label={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
-                  className="grid h-6 w-6 place-items-center rounded-full border border-[#DFDAD2] bg-white text-[#262321] sm:hidden"
-                >
-                  {autoTour ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                </button>
-                <span className="whitespace-nowrap text-[11px] font-semibold tabular-nums text-[#6E6761]">
-                  {station + 1} / {STATIONS.length}
-                </span>
-              </span>
-            </div>
-            {autoTour && (
-              <div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-[#EFECE7]" aria-hidden>
-                <motion.div
-                  key={`progress-${station}`}
-                  className="h-full rounded-full bg-[#EA580C]"
-                  initial={{ width: "0%" }}
-                  animate={{ width: "100%" }}
-                  transition={{ duration: AUTO_TOUR_MS / 1000, ease: "linear" }}
-                />
-              </div>
-            )}
+            Zoom Inside the Restaurant
+          </button>
 
-            <h1 className="mt-2 font-display text-xl font-bold leading-snug tracking-tight text-[#18181B] sm:text-[22px]">
-              {currentStation.headline}
-            </h1>
-
-            <p className="mt-1.5 text-xs leading-relaxed text-[#4E4844] sm:text-[13px]">
-              {currentStation.body}
-            </p>
-
-            {/* Live store-computed telemetry readout */}
-            <div className="mt-3 rounded-xl border border-[#DFDAD2] bg-[#EFECE7]/75 px-3 py-1.5 text-[11px] font-medium tabular-nums text-[#262321]">
-              <span className="block truncate">{telemetryPill}</span>
-            </div>
-
-            {/* Dual CTA row */}
-            <div className="mt-4 flex flex-wrap items-center gap-2">
-              <Link
-                href={dashboardHref}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] active:scale-[0.98]"
-              >
-                {!authenticated && <Lock className="h-3 w-3" />}
-                {authenticated ? "Open Live Dashboard" : "Sign In for Dashboard"}
-              </Link>
-              <button
-                onClick={() => goStation((station + 1) % STATIONS.length)}
-                className="inline-flex items-center justify-center rounded-full border border-[#DFDAD2] bg-white px-4 py-2.5 text-xs font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60 active:scale-[0.98]"
-              >
-                {station === STATIONS.length - 1 ? "Restart Tour" : "Next Station"}
-              </button>
-            </div>
-          </motion.div>
-        </AnimatePresence>
-
-        {/* Horizontal 6-Station Scene-Switcher Dock */}
-        <div
-          role="tablist"
-          aria-label="3D Story Stations"
-          className="grid grid-cols-6 gap-1 rounded-2xl border border-[#DFDAD2] bg-white p-1.5"
-        >
-          {STATIONS.map((s) => {
-            const Icon = s.icon;
-            const active = station === s.id;
-            return (
-              <button
-                key={s.id}
-                role="tab"
-                aria-selected={active}
-                title={`${s.short}: ${s.badge}`}
-                onClick={() => goStation(s.id)}
-                className={`group flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-semibold transition-colors active:scale-95 ${
-                  active
-                    ? "bg-[#18181B] text-white"
-                    : "bg-transparent text-[#4E4844] hover:bg-[#EFECE7] hover:text-[#18181B]"
-                }`}
-              >
-                <Icon className={`h-4 w-4 ${active ? "text-white" : "text-[#4E4844]"}`} />
-                <span className="truncate">{s.short}</span>
-              </button>
-            );
-          })}
+          {/* Bottom-Right Micro Controls (solid bg, 1px borders, zero shadow stacks) */}
+          <div className="pointer-events-auto absolute bottom-5 right-5 z-30 hidden items-center gap-2 sm:flex">
+            <button
+              onClick={() => setAutoTour((v) => !v)}
+              title={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
+              aria-label={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
+              className={`grid h-10 w-10 place-items-center rounded-full border transition-colors active:scale-95 ${
+                autoTour
+                  ? "border-[#18181B] bg-[#18181B] text-white"
+                  : "border-[#DFDAD2] bg-white/95 text-[#262321] hover:border-[#6E6761]"
+              }`}
+            >
+              {autoTour ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+            </button>
+            <button
+              onClick={() => setRoofOverride(!roofOpen)}
+              title={roofOpen ? "Close Roof" : "Open Roof Cutaway"}
+              aria-label="Toggle Roof Cutaway"
+              className={`grid h-10 w-10 place-items-center rounded-full border transition-colors active:scale-95 ${
+                roofOpen
+                  ? "border-[#EA580C] bg-[#FFF4EC] text-[#EA580C]"
+                  : "border-[#DFDAD2] bg-white/95 text-[#262321] hover:border-[#6E6761]"
+              }`}
+            >
+              <Layers className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => setShowLabels((v) => !v)}
+              title={showLabels ? "Hide Table Labels" : "Show Table Labels"}
+              aria-label="Toggle Labels"
+              className={`grid h-10 w-10 place-items-center rounded-full border transition-colors active:scale-95 ${
+                showLabels
+                  ? "border-[#DFDAD2] bg-white/95 text-[#18181B] hover:border-[#6E6761]"
+                  : "border-[#DFDAD2] bg-[#EFECE7] text-[#8C847D]"
+              }`}
+            >
+              <Tag className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => {
+                setAutoTour(false);
+                setRoofOverride(null);
+                setResetTick((n) => n + 1);
+              }}
+              title="Reset Camera"
+              aria-label="Reset Camera"
+              className="grid h-10 w-10 place-items-center rounded-full border border-[#DFDAD2] bg-white/95 text-[#262321] transition-colors hover:border-[#6E6761] active:scale-95"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </div>
-
-      {/* Bottom-Center Scroll Prompt into the Zoom-Into-Restaurant Guided Scroll */}
-      <a
-        href="#scroll-guide"
-        className="absolute bottom-5 left-1/2 z-20 hidden -translate-x-1/2 items-center rounded-full border border-[#DFDAD2] bg-white px-4 py-2 text-xs font-semibold text-[#262321] transition-colors hover:border-[#EA580C] hover:text-[#EA580C] xl:inline-flex"
-      >
-        Zoom Inside the Restaurant
-      </a>
-
-      {/* Bottom-Right Micro Controls (solid bg, 1px borders, zero shadow stacks) */}
-      <div className="absolute bottom-5 right-5 z-30 hidden items-center gap-2 sm:flex">
-        <button
-          onClick={() => setAutoTour((v) => !v)}
-          title={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
-          aria-label={autoTour ? "Pause Auto-Tour" : "Play Auto-Tour"}
-          className={`grid h-10 w-10 place-items-center rounded-full border transition-colors active:scale-95 ${
-            autoTour
-              ? "border-[#18181B] bg-[#18181B] text-white"
-              : "border-[#DFDAD2] bg-white text-[#262321] hover:border-[#6E6761]"
-          }`}
-        >
-          {autoTour ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-        </button>
-        <button
-          onClick={() => setRoofOverride(!roofOpen)}
-          title={roofOpen ? "Close Roof" : "Open Roof Cutaway"}
-          aria-label="Toggle Roof Cutaway"
-          className={`grid h-10 w-10 place-items-center rounded-full border transition-colors active:scale-95 ${
-            roofOpen
-              ? "border-[#EA580C] bg-[#FFF4EC] text-[#EA580C]"
-              : "border-[#DFDAD2] bg-white text-[#262321] hover:border-[#6E6761]"
-          }`}
-        >
-          <Layers className="h-4 w-4" />
-        </button>
-        <button
-          onClick={() => setShowLabels((v) => !v)}
-          title={showLabels ? "Hide Table Labels" : "Show Table Labels"}
-          aria-label="Toggle Labels"
-          className={`grid h-10 w-10 place-items-center rounded-full border transition-colors active:scale-95 ${
-            showLabels
-              ? "border-[#DFDAD2] bg-white text-[#18181B] hover:border-[#6E6761]"
-              : "border-[#DFDAD2] bg-[#EFECE7] text-[#8C847D]"
-          }`}
-        >
-          <Tag className="h-4 w-4" />
-        </button>
-        <button
-          onClick={() => {
-            setAutoTour(false);
-            setRoofOverride(null);
-            setResetTick((n) => n + 1);
-          }}
-          title="Reset Camera"
-          aria-label="Reset Camera"
-          className="grid h-10 w-10 place-items-center rounded-full border border-[#DFDAD2] bg-white text-[#262321] transition-colors hover:border-[#6E6761] active:scale-95"
-        >
-          <RotateCcw className="h-4 w-4" />
-        </button>
-      </div>
-    </div>
+    </section>
   );
 }

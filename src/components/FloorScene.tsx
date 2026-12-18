@@ -210,9 +210,6 @@ function FloorScene({ tables, scene, queueDepth, aiMode, selected, onTable }: Pr
           <stop offset="0" stopColor="#FDBA74" stopOpacity="0.55" />
           <stop offset="1" stopColor="#FDBA74" stopOpacity="0" />
         </radialGradient>
-        <filter id="fs-shadow" x="-20%" y="-20%" width="140%" height="140%">
-          <feDropShadow dx="1.5" dy="3" stdDeviation="2.5" floodColor="#000" floodOpacity="0.18" />
-        </filter>
       </defs>
 
       {/* Room shell and floors */}
@@ -230,7 +227,8 @@ function FloorScene({ tables, scene, queueDepth, aiMode, selected, onTable }: Pr
       {Array.from({ length: 14 }).map((_, i) => (
         <circle key={i} cx={34 + i * 18} cy={28} r={5} fill={["#16A34A", "#B45309", "#E5E7EB", "#7C2D12", "#0EA5E9"][i % 5]} opacity={0.9} />
       ))}
-      <rect x={20} y={56} width={270} height={26} rx={6} fill="#6B4430" filter="url(#fs-shadow)" />
+      <rect x={22} y={59} width={270} height={26} rx={6} fill="#000000" opacity={0.14} />
+      <rect x={20} y={56} width={270} height={26} rx={6} fill="#6B4430" />
       <rect x={232} y={60} width={36} height={18} rx={3} fill="#A8A29E" />
       <circle cx={242} cy={69} r={3} fill="#292524" />
       <circle cx={258} cy={69} r={3} fill="#292524" />
@@ -388,8 +386,9 @@ function FloorScene({ tables, scene, queueDepth, aiMode, selected, onTable }: Pr
               );
             })}
 
-            {/* Table top */}
-            <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={8} fill="url(#fs-table)" stroke="#7C5532" strokeWidth={1.5} filter="url(#fs-shadow)" />
+            {/* Table top (flat offset shadow replaces expensive SVG feDropShadow filter) */}
+            <rect x={b.x + 2} y={b.y + 3} width={b.w} height={b.h} rx={8} fill="#000000" opacity={0.14} />
+            <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={8} fill="url(#fs-table)" stroke="#7C5532" strokeWidth={1.5} />
             <path d={`M${b.x + 8} ${b.y + b.h * 0.35}H${b.x + b.w - 8}M${b.x + 8} ${b.y + b.h * 0.68}H${b.x + b.w - 8}`} stroke="#9A6A3F" strokeOpacity={0.35} />
 
             {/* Place items for each seat: on the table edge in front of that chair */}

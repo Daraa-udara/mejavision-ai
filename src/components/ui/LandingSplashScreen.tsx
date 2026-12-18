@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Activity } from "lucide-react";
 
 const SPLASH_DURATION_MS = 1650;
 const COMPLETE_HOLD_MS = 180;
+const RING_CIRCUMFERENCE = 2 * Math.PI * 40;
 
 function stageText(progress: number): string {
   if (progress < 40) return "Starting edge vision engine";
@@ -15,11 +16,15 @@ function stageText(progress: number): string {
 
 /**
  * Architectural entrance loading screen shown before revealing the landing page.
+ * Drives SVG stroke, progress bar transform, and text strictly via DOM refs (ZERO per-frame React re-renders).
  */
 export default function LandingSplashScreen() {
   const reduced = useReducedMotion();
   const [visible, setVisible] = useState(true);
-  const [progress, setProgress] = useState(0);
+  const ringRef = useRef<SVGCircleElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const pctRef = useRef<HTMLSpanElement>(null);
+  const stageRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     if (!visible) return;
@@ -41,7 +46,20 @@ export default function LandingSplashScreen() {
     const step = (now: number) => {
       const t = Math.min(1, (now - start) / duration);
       const eased = 1 - Math.pow(1 - t, 2.3);
-      setProgress(Math.min(100, Math.round(eased * 100)));
+      const pct = Math.min(100, Math.round(eased * 100));
+
+      if (ringRef.current) {
+        ringRef.current.style.strokeDashoffset = (RING_CIRCUMFERENCE * (1 - eased)).toFixed(2);
+      }
+      if (barRef.current) {
+        barRef.current.style.transform = `scaleX(${eased.toFixed(4)})`;
+      }
+      if (pctRef.current) {
+        pctRef.current.textContent = `${pct}%`;
+      }
+      if (stageRef.current) {
+        stageRef.current.textContent = stageText(pct);
+      }
 
       if (t < 1) {
         rafId = requestAnimationFrame(step);
@@ -83,7 +101,6 @@ export default function LandingSplashScreen() {
           }
           className="fixed inset-0 z-[100] flex flex-col justify-between overflow-hidden bg-[#F6F6F4] px-6 py-6 text-[#18181B] sm:px-10 sm:py-8"
         >
-          {/* Crisp architectural floor grid (solid hairlines, zero blur or radial glow) */}
           <div
             aria-hidden
             className="pointer-events-none absolute inset-0"
@@ -94,13 +111,11 @@ export default function LandingSplashScreen() {
             }}
           />
 
-          {/* Top bar */}
           <div className="relative z-10 flex items-center justify-between text-xs font-medium text-[#6E6761]">
             <span>In-browser Edge CV</span>
             <span className="hidden sm:inline">GTU Dining Room</span>
           </div>
 
-          {/* Center emblem + wordmark + progress */}
           <div className="relative z-10 mx-auto flex w-full max-w-md flex-col items-center text-center">
             <motion.div
               initial={{ scale: reduced ? 1 : 0.92, opacity: 0 }}
@@ -111,6 +126,7 @@ export default function LandingSplashScreen() {
               <svg aria-hidden viewBox="0 0 88 88" className="absolute -inset-1 h-[88px] w-[88px] -rotate-90">
                 <circle cx="44" cy="44" r="40" fill="none" stroke="#DFDAD2" strokeWidth="2" />
                 <circle
+                  ref={ringRef}
                   cx="44"
                   cy="44"
                   r="40"
@@ -118,8 +134,8 @@ export default function LandingSplashScreen() {
                   stroke="#EA580C"
                   strokeWidth="2.5"
                   strokeLinecap="round"
-                  strokeDasharray={2 * Math.PI * 40}
-                  strokeDashoffset={2 * Math.PI * 40 * (1 - progress / 100)}
+                  strokeDasharray={RING_CIRCUMFERENCE}
+                  strokeDashoffset={RING_CIRCUMFERENCE}
                 />
               </svg>
 
@@ -151,19 +167,19 @@ export default function LandingSplashScreen() {
               className="mt-8 w-full max-w-[280px]"
             >
               <div className="mb-2 flex items-center justify-between text-xs">
-                <span className="text-[#4E4844]">{stageText(progress)}</span>
-                <span className="font-semibold tabular-nums text-[#18181B]">{progress}%</span>
+                <span ref={stageRef} className="text-[#4E4844]">Starting edge vision engine</span>
+                <span ref={pctRef} className="font-semibold tabular-nums text-[#18181B]">0%</span>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#DFDAD2]">
                 <div
-                  className="h-full rounded-full bg-[#EA580C] transition-[width] duration-75"
-                  style={{ width: `${progress}%` }}
+                  ref={barRef}
+                  className="h-full w-full origin-left rounded-full bg-[#EA580C] will-change-transform"
+                  style={{ transform: "scaleX(0)" }}
                 />
               </div>
             </motion.div>
           </div>
 
-          {/* Bottom bar */}
           <div className="relative z-10 flex items-center justify-between text-xs text-[#6E6761]">
             <span>Zero video frames leave your browser</span>
             <button

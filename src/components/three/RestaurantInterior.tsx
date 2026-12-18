@@ -164,8 +164,157 @@ function createGlassGeometry(): THREE.LatheGeometry {
   return new THREE.LatheGeometry(pts, 9);
 }
 
+/** Merge multiple BufferGeometries with per-part vertex colors into 1 non-indexed BufferGeometry. */
+function mergeParts(
+  parts: { geo: THREE.BufferGeometry; color: string; offset?: [number, number, number]; rot?: [number, number, number] }[],
+): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const prepared = parts.map((p) => {
+    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
+    if (p.rot) {
+      g.rotateX(p.rot[0]);
+      g.rotateY(p.rot[1]);
+      g.rotateZ(p.rot[2]);
+    }
+    if (p.offset) g.translate(p.offset[0], p.offset[1], p.offset[2]);
+    totalVerts += g.attributes.position.count;
+    return { g, color: new THREE.Color(p.color) };
+  });
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  let cursor = 0;
+  for (const { g, color } of prepared) {
+    const pos = g.attributes.position;
+    const norm = g.attributes.normal;
+    positions.set(pos.array as Float32Array, cursor * 3);
+    if (norm) normals.set(norm.array as Float32Array, cursor * 3);
+    for (let i = 0; i < pos.count; i++) {
+      colors[(cursor + i) * 3] = color.r;
+      colors[(cursor + i) * 3 + 1] = color.g;
+      colors[(cursor + i) * 3 + 2] = color.b;
+    }
+    cursor += pos.count;
+    g.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return merged;
+}
+
+function createTablePedestalGeometry(): THREE.BufferGeometry {
+  const stem = new THREE.CylinderGeometry(0.065, 0.11, 0.69, 8);
+  const base = new THREE.CylinderGeometry(0.28, 0.32, 0.04, 10);
+  const merged = mergeParts([
+    { geo: stem, color: "#35312E", offset: [0, 0.365, 0] },
+    { geo: base, color: "#272422", offset: [0, 0.02, 0] },
+  ]);
+  stem.dispose();
+  base.dispose();
+  return merged;
+}
+
+function createPendantBodyGeometry(): THREE.BufferGeometry {
+  const cord = new THREE.CylinderGeometry(0.008, 0.008, 1.1, 5);
+  const shade = new THREE.ConeGeometry(0.165, 0.18, 10);
+  const bulb = new THREE.SphereGeometry(0.055, 7, 6);
+  const merged = mergeParts([
+    { geo: cord, color: "#18181B", offset: [0, 0.55, 0] },
+    { geo: shade, color: "#18181B", offset: [0, 0, 0] },
+    { geo: bulb, color: "#FFF3D1", offset: [0, -0.08, 0] },
+  ]);
+  cord.dispose();
+  shade.dispose();
+  bulb.dispose();
+  return merged;
+}
+
+function createChairFrameAndBackGeometry(): THREE.BufferGeometry {
+  const leg = new THREE.CylinderGeometry(0.014, 0.012, 1, 5);
+  const back = new THREE.BoxGeometry(0.42, 0.22, 0.036);
+  const legOffsets: [number, number, number, number][] = [
+    [-0.17, -0.17, 0.42, 0.21],
+    [0.17, -0.17, 0.42, 0.21],
+    [-0.17, 0.17, 0.42, 0.21],
+    [0.17, 0.17, 0.42, 0.21],
+    [-0.17, -0.19, 0.36, 0.61],
+    [0.17, -0.19, 0.36, 0.61],
+  ];
+  const parts: { geo: THREE.BufferGeometry; color: string; offset?: [number, number, number] }[] = [];
+  for (const [lx, lz, h, cy] of legOffsets) {
+    const g = leg.clone();
+    g.scale(1, h, 1);
+    parts.push({ geo: g, color: "#3A3532", offset: [lx, cy, lz] });
+  }
+  parts.push({ geo: back, color: "#C89B6C", offset: [0, 0.74, -0.2] });
+  const merged = mergeParts(parts);
+  parts.forEach((p) => p.geo.dispose());
+  leg.dispose();
+  return merged;
+}
+
+function createMugWithHandleGeometry(): THREE.BufferGeometry {
+  const body = createMugBodyGeometry();
+  const handle = new THREE.TorusGeometry(0.022, 0.006, 5, 9, Math.PI);
+  const merged = mergeParts([
+    { geo: body, color: "#FFFFFF" },
+    { geo: handle, color: "#FFFFFF", offset: [0.041, 0.052, 0], rot: [0, 0, -Math.PI / 2] },
+  ]);
+  body.dispose();
+  handle.dispose();
+  return merged;
+}
+
+function createLaptopGeometry(): THREE.BufferGeometry {
+  const base = new THREE.BoxGeometry(0.31, 0.014, 0.21);
+  const keys = new THREE.BoxGeometry(0.26, 0.003, 0.12);
+  const lid = new THREE.BoxGeometry(0.31, 0.21, 0.01);
+  const screen = new THREE.PlaneGeometry(0.285, 0.185);
+  lid.translate(0, 0.105, 0);
+  lid.rotateX(-0.36);
+  screen.translate(0, 0.105, -0.006);
+  screen.rotateX(-0.36);
+  const merged = mergeParts([
+    { geo: base, color: "#C9CDD2", offset: [0, 0.008, 0] },
+    { geo: keys, color: "#27272A", offset: [0, 0.016, 0.01] },
+    { geo: lid, color: "#C9CDD2", offset: [0, 0.014, 0.1] },
+    { geo: screen, color: "#C7D2FE", offset: [0, 0.014, 0.1] },
+  ]);
+  base.dispose();
+  keys.dispose();
+  lid.dispose();
+  screen.dispose();
+  return merged;
+}
+
+function createPottedPlantGeometry(): THREE.BufferGeometry {
+  const pot = new THREE.CylinderGeometry(0.24, 0.18, 0.44, 10);
+  const leaf = new THREE.SphereGeometry(1, 5, 4);
+  const parts: { geo: THREE.BufferGeometry; color: string; offset?: [number, number, number]; rot?: [number, number, number] }[] = [
+    { geo: pot, color: "#EAE5DC", offset: [0, 0.22, 0] },
+  ];
+  for (let l = 0; l < 7; l++) {
+    const angle = (l / 7) * Math.PI * 2;
+    const g = leaf.clone();
+    g.scale(0.08, 0.26, 0.02);
+    parts.push({
+      geo: g,
+      color: "#679180",
+      offset: [Math.cos(angle) * 0.12, 0.58 + (l % 2) * 0.08, Math.sin(angle) * 0.12],
+      rot: [0.45, angle, 0],
+    });
+  }
+  const merged = mergeParts(parts);
+  parts.forEach((p) => p.geo.dispose());
+  leaf.dispose();
+  return merged;
+}
+
 // ---------------------------------------------------------------------------
-// Instanced Beveled White-Oak Dining Tables (3 draw calls total for all 8 tables!)
+// Instanced Beveled White-Oak Dining Tables (2 draw calls total for all 8 tables!)
 // ---------------------------------------------------------------------------
 function InstancedDiningTables({
   tableStates,
@@ -177,17 +326,20 @@ function InstancedDiningTables({
   oakRoughness?: THREE.CanvasTexture;
 }) {
   const topGeo = useMemo(() => createBeveledTabletopGeometry(), []);
-  useEffect(() => () => topGeo.dispose(), [topGeo]);
+  const pedestalGeo = useMemo(() => createTablePedestalGeometry(), []);
+  useEffect(() => () => {
+    topGeo.dispose();
+    pedestalGeo.dispose();
+  }, [topGeo, pedestalGeo]);
 
   const topRef = useRef<THREE.InstancedMesh>(null);
-  const stemRef = useRef<THREE.InstancedMesh>(null);
-  const baseRef = useRef<THREE.InstancedMesh>(null);
+  const pedRef = useRef<THREE.InstancedMesh>(null);
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const zeroMatrix = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
   const maxCount = 8;
 
   useEffect(() => {
-    if (!topRef.current || !stemRef.current || !baseRef.current) return;
+    if (!topRef.current || !pedRef.current) return;
     const active = tableStates.slice(0, maxCount);
     active.forEach(({ table }, idx) => {
       const [tx, tz] = TABLE_COORDS[table.id] ?? TABLE_COORDS[`T${idx + 1}`] ?? [0, 0];
@@ -198,22 +350,16 @@ function InstancedDiningTables({
       dummy.updateMatrix();
       topRef.current!.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(tx, 0.365, tz);
+      dummy.position.set(tx, 0, tz);
       dummy.updateMatrix();
-      stemRef.current!.setMatrixAt(idx, dummy.matrix);
-
-      dummy.position.set(tx, 0.02, tz);
-      dummy.updateMatrix();
-      baseRef.current!.setMatrixAt(idx, dummy.matrix);
+      pedRef.current!.setMatrixAt(idx, dummy.matrix);
     });
     for (let idx = active.length; idx < maxCount; idx++) {
       topRef.current.setMatrixAt(idx, zeroMatrix);
-      stemRef.current.setMatrixAt(idx, zeroMatrix);
-      baseRef.current.setMatrixAt(idx, zeroMatrix);
+      pedRef.current.setMatrixAt(idx, zeroMatrix);
     }
     topRef.current.instanceMatrix.needsUpdate = true;
-    stemRef.current.instanceMatrix.needsUpdate = true;
-    baseRef.current.instanceMatrix.needsUpdate = true;
+    pedRef.current.instanceMatrix.needsUpdate = true;
   }, [tableStates, dummy, zeroMatrix]);
 
   return (
@@ -226,26 +372,22 @@ function InstancedDiningTables({
           color={oakColor ? "#FFFFFF" : "#D6B083"}
         />
       </instancedMesh>
-      <instancedMesh ref={stemRef} args={[undefined, undefined, maxCount]} frustumCulled={false} castShadow>
-        <cylinderGeometry args={[0.065, 0.11, 0.69, 8]} />
-        <meshStandardMaterial color="#35312E" metalness={0.75} roughness={0.3} />
-      </instancedMesh>
-      <instancedMesh ref={baseRef} args={[undefined, undefined, maxCount]} frustumCulled={false} castShadow={false} receiveShadow>
-        <cylinderGeometry args={[0.28, 0.32, 0.04, 10]} />
-        <meshStandardMaterial color="#272422" metalness={0.75} roughness={0.3} />
+      <instancedMesh ref={pedRef} args={[pedestalGeo, undefined, maxCount]} frustumCulled={false} castShadow={false} receiveShadow>
+        <meshStandardMaterial vertexColors metalness={0.75} roughness={0.3} />
       </instancedMesh>
     </group>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Instanced Overhead Pendant Lamps (3 draw calls total for Espresso + Cashier)
+// Instanced Overhead Pendant Lamps (1 draw call total for Espresso + Cashier!)
 // ---------------------------------------------------------------------------
 function InstancedPendantLamps() {
-  const cordRef = useRef<THREE.InstancedMesh>(null);
-  const shadeRef = useRef<THREE.InstancedMesh>(null);
-  const bulbRef = useRef<THREE.InstancedMesh>(null);
+  const bodyRef = useRef<THREE.InstancedMesh>(null);
+  const bodyGeo = useMemo(() => createPendantBodyGeometry(), []);
   const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  useEffect(() => () => bodyGeo.dispose(), [bodyGeo]);
 
   const lamps = useMemo<[number, number, number][]>(
     () => [
@@ -258,49 +400,59 @@ function InstancedPendantLamps() {
   );
 
   useEffect(() => {
-    if (!cordRef.current || !shadeRef.current || !bulbRef.current) return;
+    if (!bodyRef.current) return;
     lamps.forEach(([x, y, z], i) => {
-      dummy.position.set(x, y + 0.55, z);
+      dummy.position.set(x, y, z);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
-      cordRef.current!.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(x, y, z);
-      dummy.updateMatrix();
-      shadeRef.current!.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(x, y - 0.08, z);
-      dummy.updateMatrix();
-      bulbRef.current!.setMatrixAt(i, dummy.matrix);
+      bodyRef.current!.setMatrixAt(i, dummy.matrix);
     });
-    cordRef.current.instanceMatrix.needsUpdate = true;
-    shadeRef.current.instanceMatrix.needsUpdate = true;
-    bulbRef.current.instanceMatrix.needsUpdate = true;
+    bodyRef.current.instanceMatrix.needsUpdate = true;
   }, [lamps, dummy]);
 
   return (
-    <group>
-      <instancedMesh ref={cordRef} args={[undefined, undefined, lamps.length]} castShadow={false}>
-        <cylinderGeometry args={[0.008, 0.008, 1.1, 5]} />
-        <meshStandardMaterial color="#18181B" roughness={0.5} />
-      </instancedMesh>
-      <instancedMesh ref={shadeRef} args={[undefined, undefined, lamps.length]} castShadow={false}>
-        <coneGeometry args={[0.165, 0.18, 10]} />
-        <meshStandardMaterial color="#18181B" metalness={0.4} roughness={0.45} />
-      </instancedMesh>
-      <instancedMesh ref={bulbRef} args={[undefined, undefined, lamps.length]} castShadow={false}>
-        <sphereGeometry args={[0.055, 7, 6]} />
-        <meshStandardMaterial color="#FFF3D1" emissive="#FFD78A" emissiveIntensity={1.5} />
-      </instancedMesh>
-    </group>
+    <instancedMesh ref={bodyRef} args={[bodyGeo, undefined, lamps.length]} castShadow={false}>
+      <meshStandardMaterial vertexColors metalness={0.35} roughness={0.45} />
+    </instancedMesh>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Grounded Cashier / Manager POS Counter (y = 0.00, height = 0.58 * H = 0.986m)
+// Batched Counters & Espresso Pass (Cashier POS + Espresso Kitchen Pass = 6 draw calls total!)
 // ---------------------------------------------------------------------------
-function CashierPosCounter({
+function createPassPropsGeometry(): THREE.BufferGeometry {
+  const pastry = new THREE.CapsuleGeometry(0.045, 0.06, 3, 6);
+  const cup = new THREE.CylinderGeometry(0.045, 0.04, 0.095, 7);
+  const parts: { geo: THREE.BufferGeometry; color: string; offset: [number, number, number]; rot?: [number, number, number] }[] = [];
+
+  const xs = [-0.32, -0.1, 0.12, 0.32];
+  xs.forEach((px, i) => {
+    parts.push({
+      geo: pastry,
+      color: "#C6803E",
+      offset: [3.65 + px, METRIC.COUNTER_Y + 0.085, -4.23 + (i % 2 === 0 ? -0.06 : 0.08)],
+      rot: [0, 0.2 * i, Math.PI / 2],
+    });
+  });
+
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 5; col++) {
+      parts.push({
+        geo: cup,
+        color: "#F7F4EE",
+        offset: [2.05 + col * 0.28, 1.88 + row * 0.34, -5.16],
+      });
+    }
+  }
+
+  const merged = mergeParts(parts);
+  pastry.dispose();
+  cup.dispose();
+  return merged;
+}
+
+function BatchedCountersAndPass({
   oakColor,
   oakRoughness,
 }: {
@@ -308,106 +460,132 @@ function CashierPosCounter({
   oakRoughness?: THREE.CanvasTexture;
 }) {
   const { x, z, width, depth, height, posX, posZ } = CASHIER_STATION;
+  const oakRef = useRef<THREE.InstancedMesh>(null);
+  const hwRef = useRef<THREE.InstancedMesh>(null);
+  const passPropsGeo = useMemo(() => createPassPropsGeometry(), []);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  useEffect(() => () => passPropsGeo.dispose(), [passPropsGeo]);
+
+  const hwParts = useMemo<
+    { pos: [number, number, number]; scale: [number, number, number]; rot?: [number, number, number]; color: string }[]
+  >(
+    () => [
+      // Cashier counter hardware & POS (incl. screen)
+      { pos: [x, 0.045, z + 0.01], scale: [width - 0.06, 0.09, depth - 0.08], color: "#272422" },
+      { pos: [x, height - 0.025, z], scale: [width + 0.08, 0.05, depth + 0.04], color: "#F4F1EA" },
+      { pos: [posX, height + 0.015, posZ], scale: [0.16, 0.03, 0.16], color: "#18181B" },
+      { pos: [posX, height + 0.075, posZ + 0.02], scale: [0.04, 0.12, 0.04], rot: [0.25, 0, 0], color: "#27272A" },
+      { pos: [posX, height + 0.15, posZ - 0.01], scale: [0.28, 0.19, 0.018], rot: [0.61, 0, 0], color: "#18181B" },
+      { pos: [posX, height + 0.15, posZ - 0.021], scale: [0.245, 0.16, 0.006], rot: [0.61, 0, 0], color: "#6EE7B7" },
+      { pos: [x + 0.62, height + 0.065, z + 0.05], scale: [0.15, 0.13, 0.18], color: "#27272A" },
+      { pos: [x + 0.62, height + 0.145, z + 0.03], scale: [0.075, 0.05, 0.005], rot: [-0.25, 0, 0], color: "#FAF8F5" },
+      { pos: [x - 0.42, height + 0.032, z + 0.18], scale: [0.095, 0.04, 0.14], rot: [0.42, 0, 0], color: "#18181B" },
+      // Espresso & kitchen pass hardware, shelves & under-shelf light bars
+      { pos: [3.35, 0.97, -4.25], scale: [4.74, 0.06, 1.08], color: "#F4F1EA" },
+      { pos: [2.25, METRIC.COUNTER_Y + 0.22, -4.33], scale: [0.76, 0.44, 0.44], color: "#D4D6D9" },
+      { pos: [2.25, METRIC.COUNTER_Y + 0.46, -4.33], scale: [0.72, 0.04, 0.4], color: "#27272A" },
+      { pos: [2.25, METRIC.COUNTER_Y + 0.02, -4.1], scale: [0.72, 0.04, 0.16], color: "#71717A" },
+      { pos: [3.65, METRIC.COUNTER_Y + 0.025, -4.23], scale: [1.05, 0.05, 0.56], color: "#D4A97A" },
+      { pos: [4.95, METRIC.COUNTER_Y + 0.02, -4.15], scale: [0.24, 0.04, 0.22], color: "#18181B" },
+      { pos: [4.95, METRIC.COUNTER_Y + 0.13, -4.17], scale: [0.28, 0.2, 0.024], rot: [-0.45, 0, 0], color: "#18181B" },
+      { pos: [3.35, 1.8, -5.2], scale: [3.8, 0.045, 0.32], color: "#D2A679" },
+      { pos: [3.35, 2.14, -5.2], scale: [3.8, 0.045, 0.32], color: "#D2A679" },
+      { pos: [3.35, 1.772, -5.28], scale: [3.6, 0.015, 0.03], color: "#FFE5B4" },
+      { pos: [3.35, 2.112, -5.28], scale: [3.6, 0.015, 0.03], color: "#FFE5B4" },
+      // 24 interior back wall wooden slats folded in
+      ...Array.from({ length: 24 }, (_, i) => ({
+        pos: [-5.7 + i * 0.21, 1.85, -5.32] as [number, number, number],
+        scale: [0.08, 3.4, 0.06] as [number, number, number],
+        color: "#CFA273",
+      })),
+    ],
+    [x, z, width, depth, height, posX, posZ],
+  );
+
+  useEffect(() => {
+    if (oakRef.current) {
+      const bodies: { pos: [number, number, number]; scale: [number, number, number] }[] = [
+        { pos: [x, (height - 0.05) / 2, z], scale: [width, height - 0.05, depth - 0.04] },
+        { pos: [3.35, 0.47, -4.25], scale: [4.6, 0.94, 0.95] },
+      ];
+      bodies.forEach((b, i) => {
+        dummy.position.set(b.pos[0], b.pos[1], b.pos[2]);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(b.scale[0], b.scale[1], b.scale[2]);
+        dummy.updateMatrix();
+        oakRef.current!.setMatrixAt(i, dummy.matrix);
+      });
+      oakRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (hwRef.current) {
+      const col = new THREE.Color();
+      hwParts.forEach((p, i) => {
+        dummy.position.set(p.pos[0], p.pos[1], p.pos[2]);
+        if (p.rot) dummy.rotation.set(p.rot[0], p.rot[1], p.rot[2]);
+        else dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(p.scale[0], p.scale[1], p.scale[2]);
+        dummy.updateMatrix();
+        hwRef.current!.setMatrixAt(i, dummy.matrix);
+        hwRef.current!.setColorAt(i, col.set(p.color));
+      });
+      hwRef.current.instanceMatrix.needsUpdate = true;
+      if (hwRef.current.instanceColor) hwRef.current.instanceColor.needsUpdate = true;
+    }
+  }, [x, z, width, depth, height, hwParts, dummy]);
 
   return (
     <group>
-      {/* Grounded natural oak counter body flush at y = 0.00 */}
-      <mesh position={[x, (height - 0.05) / 2, z]} castShadow receiveShadow>
-        <boxGeometry args={[width, height - 0.05, depth - 0.04]} />
+      {/* 1. Instanced oak counter bodies (Cashier + Espresso Pass = 1 draw call) */}
+      <instancedMesh ref={oakRef} args={[undefined, undefined, 2]} castShadow receiveShadow>
+        <boxGeometry args={[1, 1, 1]} />
         <meshStandardMaterial
           map={oakColor}
           roughnessMap={oakRoughness}
           roughness={oakRoughness ? 1.0 : 0.72}
           color={oakColor ? "#FFFFFF" : "#D4A97A"}
         />
+      </instancedMesh>
+      {/* 2. Instanced counter hardware, stone tops, shelves, LED bars & back wall slats (1 draw call) */}
+      <instancedMesh ref={hwRef} args={[undefined, undefined, hwParts.length]} castShadow={false} receiveShadow>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#FFFFFF" roughness={0.58} metalness={0.14} />
+      </instancedMesh>
+      {/* 3. Pastry display glass case (1 draw call) */}
+      <mesh position={[3.65, METRIC.COUNTER_Y + 0.22, -4.23]} castShadow={false}>
+        <boxGeometry args={[1.04, 0.36, 0.54]} />
+        <meshStandardMaterial color="#FFFFFF" transparent opacity={0.22} depthWrite={false} roughness={0.1} metalness={0.15} />
       </mesh>
-      {/* Recessed dark bronze toe-kick */}
-      <mesh position={[x, 0.045, z + 0.01]} castShadow={false} receiveShadow>
-        <boxGeometry args={[width - 0.06, 0.09, depth - 0.08]} />
-        <meshStandardMaterial color="#272422" metalness={0.6} roughness={0.4} />
+      {/* 4. Merged pastries + espresso cups (1 draw call) */}
+      <mesh geometry={passPropsGeo} castShadow={false}>
+        <meshStandardMaterial vertexColors roughness={0.52} />
       </mesh>
-      {/* Honed stone countertop slab (top surface strictly at y = height) */}
-      <mesh position={[x, height - 0.025, z]} castShadow receiveShadow>
-        <boxGeometry args={[width + 0.08, 0.05, depth + 0.04]} />
-        <meshStandardMaterial color="#F4F1EA" roughness={0.4} />
-      </mesh>
-
-      {/* Angled POS Tablet Terminal tilted ~35° inward toward cashier (-Z) */}
-      <group position={[posX, height, posZ]}>
-        <mesh position={[0, 0.015, 0]} castShadow={false}>
-          <boxGeometry args={[0.16, 0.03, 0.16]} />
-          <meshStandardMaterial color="#18181B" roughness={0.48} />
-        </mesh>
-        <mesh position={[0, 0.075, 0.02]} rotation={[0.25, 0, 0]} castShadow={false}>
-          <cylinderGeometry args={[0.018, 0.022, 0.12, 7]} />
-          <meshStandardMaterial color="#27272A" metalness={0.5} roughness={0.4} />
-        </mesh>
-        <group position={[0, 0.15, -0.01]} rotation={[0.61, 0, 0]}>
-          <mesh castShadow={false}>
-            <boxGeometry args={[0.28, 0.19, 0.018]} />
-            <meshStandardMaterial color="#18181B" roughness={0.35} />
-          </mesh>
-          <mesh position={[0, 0, -0.011]} rotation={[0, Math.PI, 0]} castShadow={false}>
-            <planeGeometry args={[0.245, 0.16]} />
-            <meshStandardMaterial
-              color="#DCFCE7"
-              emissive="#10B981"
-              emissiveIntensity={0.55}
-              roughness={0.22}
-            />
-          </mesh>
-        </group>
-      </group>
-
-      {/* Compact Receipt Printer (customer-facing side) */}
-      <group position={[x + 0.62, height, z + 0.05]}>
-        <mesh position={[0, 0.065, 0]} castShadow={false}>
-          <boxGeometry args={[0.15, 0.13, 0.18]} />
-          <meshStandardMaterial color="#27272A" roughness={0.5} />
-        </mesh>
-        <mesh position={[0, 0.145, -0.02]} rotation={[-0.25, 0, 0]} castShadow={false}>
-          <boxGeometry args={[0.075, 0.05, 0.005]} />
-          <meshStandardMaterial color="#FAF8F5" roughness={0.85} />
-        </mesh>
-      </group>
-
-      {/* Compact Contactless Card Reader (customer-facing +Z side) */}
-      <group position={[x - 0.42, height, z + 0.18]}>
-        <mesh position={[0, 0.032, 0]} rotation={[0.42, 0, 0]} castShadow={false}>
-          <boxGeometry args={[0.095, 0.04, 0.14]} />
-          <meshStandardMaterial color="#18181B" roughness={0.45} />
-        </mesh>
-        <mesh position={[0, 0.055, -0.005]} rotation={[-Math.PI / 2 + 0.42, 0, 0]} castShadow={false}>
-          <planeGeometry args={[0.068, 0.055]} />
-          <meshStandardMaterial color="#E0F2FE" emissive="#0EA5E9" emissiveIntensity={0.3} />
-        </mesh>
-      </group>
     </group>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Instanced Bistro Chairs (3 draw calls total for all 16 chairs)
+// Instanced Bistro Chairs (2 draw calls total for all 16 chairs!)
 // ---------------------------------------------------------------------------
 function InstancedBistroChairs({
   tableStates,
 }: {
   tableStates: { table: TableState; display: DisplayStatus }[];
 }) {
-  const frameRef = useRef<THREE.InstancedMesh>(null);
+  const frameBackRef = useRef<THREE.InstancedMesh>(null);
   const cushionRef = useRef<THREE.InstancedMesh>(null);
-  const backRef = useRef<THREE.InstancedMesh>(null);
+  const frameBackGeo = useMemo(() => createChairFrameAndBackGeometry(), []);
+
+  useEffect(() => () => frameBackGeo.dispose(), [frameBackGeo]);
 
   const maxChairs = 16;
-  const maxLegs = maxChairs * 6;
   const dummy = useMemo(() => new THREE.Object3D(), []);
-  const legDummy = useMemo(() => new THREE.Object3D(), []);
   const zeroMatrix = useMemo(() => new THREE.Matrix4().makeScale(0, 0, 0), []);
 
   useEffect(() => {
-    if (!frameRef.current || !cushionRef.current || !backRef.current) return;
+    if (!frameBackRef.current || !cushionRef.current) return;
     let cIdx = 0;
-    let legIdx = 0;
     const cushionColorA = new THREE.Color("#363B40");
     const cushionColorB = new THREE.Color("#687B72");
 
@@ -427,78 +605,46 @@ function InstancedBistroChairs({
         const cz = slot.baseZ + dirZ * pullOut;
         const rotY = slot.facingY + yawOffset;
 
-        dummy.position.set(cx, 0.425, cz);
+        dummy.position.set(cx, 0, cz);
         dummy.rotation.set(0, rotY, 0);
         dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        frameBackRef.current.setMatrixAt(cIdx, dummy.matrix);
+
+        dummy.position.set(cx, 0.425, cz);
         dummy.updateMatrix();
         cushionRef.current.setMatrixAt(cIdx, dummy.matrix);
         cushionRef.current.setColorAt(cIdx, (tIdx + slot.slotIndex) % 2 === 0 ? cushionColorA : cushionColorB);
-
-        const backOffsetZ = -0.2;
-        const bx = cx + Math.sin(rotY) * backOffsetZ;
-        const bz = cz + Math.cos(rotY) * backOffsetZ;
-        dummy.position.set(bx, 0.74, bz);
-        dummy.rotation.set(0, rotY, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        backRef.current.setMatrixAt(cIdx, dummy.matrix);
-
-        const legOffsets: [number, number, number, number][] = [
-          [-0.17, -0.17, 0.42, 0.21],
-          [0.17, -0.17, 0.42, 0.21],
-          [-0.17, 0.17, 0.42, 0.21],
-          [0.17, 0.17, 0.42, 0.21],
-          [-0.17, -0.19, 0.36, 0.61],
-          [0.17, -0.19, 0.36, 0.61],
-        ];
-        for (const [lx, lz, h, cy] of legOffsets) {
-          const rx = cx + lx * Math.cos(rotY) + lz * Math.sin(rotY);
-          const rz = cz - lx * Math.sin(rotY) + lz * Math.cos(rotY);
-          legDummy.position.set(rx, cy, rz);
-          legDummy.rotation.set(0, rotY, 0);
-          legDummy.scale.set(1, h, 1);
-          legDummy.updateMatrix();
-          frameRef.current.setMatrixAt(legIdx++, legDummy.matrix);
-        }
 
         cIdx++;
       }
     }
 
     for (let k = cIdx; k < maxChairs; k++) {
+      frameBackRef.current.setMatrixAt(k, zeroMatrix);
       cushionRef.current.setMatrixAt(k, zeroMatrix);
-      backRef.current.setMatrixAt(k, zeroMatrix);
-    }
-    for (let k = legIdx; k < maxLegs; k++) {
-      frameRef.current.setMatrixAt(k, zeroMatrix);
     }
 
-    frameRef.current.instanceMatrix.needsUpdate = true;
+    frameBackRef.current.instanceMatrix.needsUpdate = true;
     cushionRef.current.instanceMatrix.needsUpdate = true;
     if (cushionRef.current.instanceColor) cushionRef.current.instanceColor.needsUpdate = true;
-    backRef.current.instanceMatrix.needsUpdate = true;
-  }, [tableStates, dummy, legDummy, zeroMatrix]);
+  }, [tableStates, dummy, zeroMatrix]);
 
   return (
     <group>
-      <instancedMesh ref={frameRef} args={[undefined, undefined, maxLegs]} frustumCulled={false} castShadow={false}>
-        <cylinderGeometry args={[0.014, 0.012, 1, 5]} />
-        <meshStandardMaterial color="#3A3532" metalness={0.75} roughness={0.32} />
+      <instancedMesh ref={frameBackRef} args={[frameBackGeo, undefined, maxChairs]} frustumCulled={false} castShadow={false}>
+        <meshStandardMaterial vertexColors metalness={0.35} roughness={0.55} />
       </instancedMesh>
       <instancedMesh ref={cushionRef} args={[undefined, undefined, maxChairs]} frustumCulled={false} castShadow={false} receiveShadow>
         <boxGeometry args={[0.42, 0.05, 0.42]} />
         <meshStandardMaterial color="#FFFFFF" roughness={0.92} />
-      </instancedMesh>
-      <instancedMesh ref={backRef} args={[undefined, undefined, maxChairs]} frustumCulled={false} castShadow={false}>
-        <boxGeometry args={[0.42, 0.22, 0.036]} />
-        <meshStandardMaterial color="#C89B6C" roughness={0.72} />
       </instancedMesh>
     </group>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Instanced Curved Tableware + Dynamic Laptop & Steam Props (castShadow = false)
+// Instanced Curved Tableware + Dynamic Laptop & Steam Props (7 draw calls total)
 // ---------------------------------------------------------------------------
 function DynamicTablewareAndProps({
   tableStates,
@@ -509,9 +655,9 @@ function DynamicTablewareAndProps({
 }) {
   const plateGeo = useMemo(() => createPlateGeometry(), []);
   const bowlGeo = useMemo(() => createBowlGeometry(), []);
-  const mugGeo = useMemo(() => createMugBodyGeometry(), []);
+  const mugGeo = useMemo(() => createMugWithHandleGeometry(), []);
   const glassGeo = useMemo(() => createGlassGeometry(), []);
-  const handleGeo = useMemo(() => new THREE.TorusGeometry(0.022, 0.006, 5, 9, Math.PI), []);
+  const laptopGeo = useMemo(() => createLaptopGeometry(), []);
 
   useEffect(() => {
     return () => {
@@ -519,17 +665,17 @@ function DynamicTablewareAndProps({
       bowlGeo.dispose();
       mugGeo.dispose();
       glassGeo.dispose();
-      handleGeo.dispose();
+      laptopGeo.dispose();
     };
-  }, [plateGeo, bowlGeo, mugGeo, glassGeo, handleGeo]);
+  }, [plateGeo, bowlGeo, mugGeo, glassGeo, laptopGeo]);
 
   const plateRef = useRef<THREE.InstancedMesh>(null);
   const bowlRef = useRef<THREE.InstancedMesh>(null);
   const mugRef = useRef<THREE.InstancedMesh>(null);
-  const handleRef = useRef<THREE.InstancedMesh>(null);
   const glassRef = useRef<THREE.InstancedMesh>(null);
   const napkinRef = useRef<THREE.InstancedMesh>(null);
   const steamRef = useRef<THREE.InstancedMesh>(null);
+  const laptopRef = useRef<THREE.InstancedMesh>(null);
 
   const maxTables = 8;
   const maxItems = maxTables * 2;
@@ -551,11 +697,6 @@ function DynamicTablewareAndProps({
     return out;
   }, [tableStates]);
 
-  const lowYieldTables = useMemo(
-    () => tableStates.filter((x) => x.display === "LOW_YIELD"),
-    [tableStates],
-  );
-
   const rebuildTablewareMatrices = useMemo(() => {
     const cleanCeramic = new THREE.Color("#FBF9F5");
     const dirtyCeramic = new THREE.Color("#D6CFC4");
@@ -568,9 +709,9 @@ function DynamicTablewareAndProps({
         !plateRef.current ||
         !bowlRef.current ||
         !mugRef.current ||
-        !handleRef.current ||
         !glassRef.current ||
-        !napkinRef.current
+        !napkinRef.current ||
+        !laptopRef.current
       ) {
         return;
       }
@@ -580,6 +721,7 @@ function DynamicTablewareAndProps({
       let mIdx = 0;
       let gIdx = 0;
       let nIdx = 0;
+      let lIdx = 0;
       const y = METRIC.TABLETOP_Y;
 
       const placeMug = (mx: number, mz: number, yaw: number, color: THREE.Color) => {
@@ -590,16 +732,6 @@ function DynamicTablewareAndProps({
         dummy.updateMatrix();
         mugRef.current!.setMatrixAt(mIdx, dummy.matrix);
         mugRef.current!.setColorAt(mIdx, color);
-
-        const handleRadiusOffset = 0.041;
-        const hx = mx + Math.cos(yaw) * handleRadiusOffset;
-        const hz = mz - Math.sin(yaw) * handleRadiusOffset;
-        dummy.position.set(hx, y + 0.052, hz);
-        dummy.rotation.set(0, yaw, -Math.PI / 2);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        handleRef.current!.setMatrixAt(mIdx, dummy.matrix);
-        handleRef.current!.setColorAt(mIdx, color);
         mIdx++;
       };
 
@@ -674,17 +806,27 @@ function DynamicTablewareAndProps({
           }
         } else if (display === "LOW_YIELD") {
           placeMug(tx + 0.27, tz - 0.1, 0.65, mugWhite);
+          dummy.position.set(tx - 0.05, y, tz - 0.06);
+          dummy.rotation.set(0, 0.08, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          laptopRef.current.setMatrixAt(lIdx++, dummy.matrix);
         }
       }
 
       for (let k = pIdx; k < maxItems; k++) plateRef.current.setMatrixAt(k, zeroMatrix);
       for (let k = bIdx; k < maxItems; k++) bowlRef.current.setMatrixAt(k, zeroMatrix);
-      for (let k = mIdx; k < maxItems; k++) {
-        mugRef.current.setMatrixAt(k, zeroMatrix);
-        handleRef.current.setMatrixAt(k, zeroMatrix);
-      }
+      for (let k = mIdx; k < maxItems; k++) mugRef.current.setMatrixAt(k, zeroMatrix);
       for (let k = gIdx; k < maxItems; k++) glassRef.current.setMatrixAt(k, zeroMatrix);
       for (let k = nIdx; k < maxTables; k++) napkinRef.current.setMatrixAt(k, zeroMatrix);
+      for (let k = lIdx; k < maxTables; k++) laptopRef.current.setMatrixAt(k, zeroMatrix);
+
+      plateRef.current.visible = pIdx > 0;
+      bowlRef.current.visible = bIdx > 0;
+      mugRef.current.visible = mIdx > 0;
+      glassRef.current.visible = gIdx > 0;
+      napkinRef.current.visible = nIdx > 0;
+      laptopRef.current.visible = lIdx > 0;
 
       plateRef.current.instanceMatrix.needsUpdate = true;
       if (plateRef.current.instanceColor) plateRef.current.instanceColor.needsUpdate = true;
@@ -692,23 +834,32 @@ function DynamicTablewareAndProps({
       if (bowlRef.current.instanceColor) bowlRef.current.instanceColor.needsUpdate = true;
       mugRef.current.instanceMatrix.needsUpdate = true;
       if (mugRef.current.instanceColor) mugRef.current.instanceColor.needsUpdate = true;
-      handleRef.current.instanceMatrix.needsUpdate = true;
-      if (handleRef.current.instanceColor) handleRef.current.instanceColor.needsUpdate = true;
       glassRef.current.instanceMatrix.needsUpdate = true;
       napkinRef.current.instanceMatrix.needsUpdate = true;
+      laptopRef.current.instanceMatrix.needsUpdate = true;
     };
   }, [dummy, zeroMatrix, maxItems, maxTables]);
 
   useEffect(() => {
     rebuildTablewareMatrices(tableStates, hiddenDirtyTableIdsRef.current);
-    lastHiddenKeyRef.current = Array.from(hiddenDirtyTableIdsRef.current).sort().join(",");
+    let sig = "";
+    hiddenDirtyTableIdsRef.current.forEach((id) => {
+      sig += `${id},`;
+    });
+    lastHiddenKeyRef.current = sig;
   }, [tableStates, hiddenDirtyTableIdsRef, rebuildTablewareMatrices]);
 
   useFrame((state) => {
-    const hiddenKey = Array.from(hiddenDirtyTableIdsRef.current).sort().join(",");
-    if (hiddenKey !== lastHiddenKeyRef.current) {
-      lastHiddenKeyRef.current = hiddenKey;
-      rebuildTablewareMatrices(statesRef.current, hiddenDirtyTableIdsRef.current);
+    const hiddenSet = hiddenDirtyTableIdsRef.current;
+    if (hiddenSet.size > 0 || lastHiddenKeyRef.current !== "") {
+      let sig = "";
+      hiddenSet.forEach((id) => {
+        sig += `${id},`;
+      });
+      if (sig !== lastHiddenKeyRef.current) {
+        lastHiddenKeyRef.current = sig;
+        rebuildTablewareMatrices(statesRef.current, hiddenSet);
+      }
     }
 
     if (!steamRef.current || steamAnchors.length === 0) return;
@@ -741,10 +892,7 @@ function DynamicTablewareAndProps({
         <meshStandardMaterial color="#FFFFFF" roughness={0.3} />
       </instancedMesh>
       <instancedMesh ref={mugRef} args={[mugGeo, undefined, maxItems]} castShadow={false}>
-        <meshStandardMaterial color="#FFFFFF" roughness={0.32} />
-      </instancedMesh>
-      <instancedMesh ref={handleRef} args={[handleGeo, undefined, maxItems]} castShadow={false}>
-        <meshStandardMaterial color="#FFFFFF" roughness={0.32} />
+        <meshStandardMaterial vertexColors color="#FFFFFF" roughness={0.32} />
       </instancedMesh>
       <instancedMesh ref={glassRef} args={[glassGeo, undefined, maxItems]} castShadow={false}>
         <meshStandardMaterial
@@ -763,203 +911,15 @@ function DynamicTablewareAndProps({
         <sphereGeometry args={[1, 5, 5]} />
         <meshBasicMaterial color="#FFFFFF" transparent opacity={0.26} depthWrite={false} />
       </instancedMesh>
-
-      {lowYieldTables.map(({ table }) => {
-        const [tx, tz] = TABLE_COORDS[table.id] ?? [0, 0];
-        return (
-          <group key={table.id} position={[tx - 0.05, METRIC.TABLETOP_Y, tz - 0.06]} rotation={[0, 0.08, 0]}>
-            <mesh position={[0, 0.008, 0]} castShadow={false}>
-              <boxGeometry args={[0.31, 0.014, 0.21]} />
-              <meshStandardMaterial color="#C9CDD2" metalness={0.72} roughness={0.28} />
-            </mesh>
-            <mesh position={[0, 0.016, 0.01]} castShadow={false}>
-              <boxGeometry args={[0.26, 0.003, 0.12]} />
-              <meshStandardMaterial color="#27272A" roughness={0.7} />
-            </mesh>
-            <group position={[0, 0.014, 0.1]} rotation={[-0.36, 0, 0]}>
-              <mesh position={[0, 0.105, 0]} castShadow={false}>
-                <boxGeometry args={[0.31, 0.21, 0.01]} />
-                <meshStandardMaterial color="#C9CDD2" metalness={0.72} roughness={0.28} />
-              </mesh>
-              <mesh position={[0, 0.105, -0.006]} castShadow={false}>
-                <planeGeometry args={[0.285, 0.185]} />
-                <meshStandardMaterial
-                  color="#EEF2FF"
-                  emissive="#818CF8"
-                  emissiveIntensity={0.38}
-                  roughness={0.2}
-                />
-              </mesh>
-            </group>
-          </group>
-        );
-      })}
-    </group>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Open Espresso Bar & Kitchen Pass (backlit cup shelf & counter preserved)
-// ---------------------------------------------------------------------------
-function EspressoKitchenPass({
-  oakColor,
-  oakRoughness,
-}: {
-  oakColor?: THREE.CanvasTexture;
-  oakRoughness?: THREE.CanvasTexture;
-}) {
-  const cupsRef = useRef<THREE.InstancedMesh>(null);
-  const pastriesRef = useRef<THREE.InstancedMesh>(null);
-  const dummy = useMemo(() => new THREE.Object3D(), []);
-
-  useEffect(() => {
-    if (cupsRef.current) {
-      let idx = 0;
-      for (let row = 0; row < 2; row++) {
-        for (let col = 0; col < 5; col++) {
-          dummy.position.set(2.05 + col * 0.28, 1.88 + row * 0.34, -5.16);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          cupsRef.current.setMatrixAt(idx++, dummy.matrix);
-        }
-      }
-      cupsRef.current.instanceMatrix.needsUpdate = true;
-    }
-    if (pastriesRef.current) {
-      const xs = [-0.32, -0.1, 0.12, 0.32];
-      xs.forEach((px, i) => {
-        dummy.position.set(3.65 + px, METRIC.COUNTER_Y + 0.085, -4.23 + (i % 2 === 0 ? -0.06 : 0.08));
-        dummy.rotation.set(0, 0.2 * i, Math.PI / 2);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        pastriesRef.current!.setMatrixAt(i, dummy.matrix);
-      });
-      pastriesRef.current.instanceMatrix.needsUpdate = true;
-    }
-  }, [dummy]);
-
-  return (
-    <group>
-      <mesh position={[3.35, 0.47, -4.25]} castShadow receiveShadow>
-        <boxGeometry args={[4.6, 0.94, 0.95]} />
-        <meshStandardMaterial
-          map={oakColor}
-          roughnessMap={oakRoughness}
-          roughness={oakRoughness ? 1.0 : 0.72}
-          color={oakColor ? "#FFFFFF" : "#D4A97A"}
-        />
-      </mesh>
-      <mesh position={[3.35, 0.97, -4.25]} castShadow receiveShadow>
-        <boxGeometry args={[4.74, 0.06, 1.08]} />
-        <meshStandardMaterial color="#F4F1EA" roughness={0.42} />
-      </mesh>
-
-      {/* Brushed-steel espresso machine */}
-      <group position={[2.25, METRIC.COUNTER_Y, -4.28]}>
-        <mesh position={[0, 0.22, -0.05]} castShadow>
-          <boxGeometry args={[0.76, 0.44, 0.44]} />
-          <meshStandardMaterial color="#D4D6D9" metalness={0.82} roughness={0.24} />
-        </mesh>
-        <mesh position={[0, 0.46, -0.05]} castShadow={false}>
-          <boxGeometry args={[0.72, 0.04, 0.4]} />
-          <meshStandardMaterial color="#27272A" metalness={0.6} roughness={0.35} />
-        </mesh>
-        <mesh position={[0, 0.02, 0.18]} castShadow={false}>
-          <boxGeometry args={[0.72, 0.04, 0.16]} />
-          <meshStandardMaterial color="#71717A" metalness={0.78} roughness={0.3} />
-        </mesh>
-      </group>
-
-      {/* Glass pastry display case (transmission: 0) */}
-      <group position={[3.65, METRIC.COUNTER_Y, -4.23]}>
-        <mesh position={[0, 0.025, 0]} castShadow={false}>
-          <boxGeometry args={[1.05, 0.05, 0.56]} />
-          <meshStandardMaterial color="#D4A97A" roughness={0.7} />
-        </mesh>
-        <mesh position={[0, 0.22, 0]} castShadow={false}>
-          <boxGeometry args={[1.04, 0.36, 0.54]} />
-          <meshStandardMaterial
-            color="#FFFFFF"
-            transparent
-            opacity={0.22}
-            roughness={0.1}
-            metalness={0.15}
-          />
-        </mesh>
-      </group>
-      <instancedMesh ref={pastriesRef} args={[undefined, undefined, 4]} castShadow={false}>
-        <capsuleGeometry args={[0.045, 0.06, 3, 6]} />
-        <meshStandardMaterial color="#C6803E" roughness={0.78} />
-      </instancedMesh>
-
-      {/* Kitchen Pass Ticket Display */}
-      <group position={[4.95, METRIC.COUNTER_Y, -4.15]}>
-        <mesh position={[0, 0.02, 0]} castShadow={false}>
-          <boxGeometry args={[0.24, 0.04, 0.22]} />
-          <meshStandardMaterial color="#18181B" roughness={0.5} />
-        </mesh>
-        <mesh position={[0, 0.13, -0.02]} rotation={[-0.45, 0, 0]} castShadow={false}>
-          <boxGeometry args={[0.28, 0.2, 0.024]} />
-          <meshStandardMaterial color="#18181B" roughness={0.4} />
-        </mesh>
-        <mesh position={[0, 0.13, -0.005]} rotation={[-0.45, 0, 0]} castShadow={false}>
-          <planeGeometry args={[0.24, 0.16]} />
-          <meshStandardMaterial color="#E0F2FE" emissive="#38BDF8" emissiveIntensity={0.28} />
-        </mesh>
-      </group>
-
-      {/* Warm backlit wood wall shelving */}
-      {[1.8, 2.14].map((sy) => (
-        <group key={sy} position={[3.35, sy, -5.2]}>
-          <mesh castShadow={false}>
-            <boxGeometry args={[3.8, 0.045, 0.32]} />
-            <meshStandardMaterial color="#D2A679" roughness={0.7} />
-          </mesh>
-          <mesh position={[0, -0.028, -0.08]} castShadow={false}>
-            <boxGeometry args={[3.6, 0.015, 0.03]} />
-            <meshStandardMaterial color="#FFE5B4" emissive="#FFD584" emissiveIntensity={1.1} />
-          </mesh>
-        </group>
-      ))}
-      <instancedMesh ref={cupsRef} args={[undefined, undefined, 10]} castShadow={false}>
-        <cylinderGeometry args={[0.045, 0.04, 0.095, 7]} />
-        <meshStandardMaterial color="#F7F4EE" roughness={0.35} />
+      <instancedMesh ref={laptopRef} args={[laptopGeo, undefined, maxTables]} castShadow={false}>
+        <meshStandardMaterial vertexColors metalness={0.45} roughness={0.35} />
       </instancedMesh>
     </group>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Instanced Architectural Wooden Wall Slats (1 draw call)
-// ---------------------------------------------------------------------------
-function WoodWallSlats() {
-  const ref = useRef<THREE.InstancedMesh>(null);
-  const count = 24;
-  const dummy = useMemo(() => new THREE.Object3D(), []);
-
-  useEffect(() => {
-    if (!ref.current) return;
-    for (let i = 0; i < count; i++) {
-      dummy.position.set(-5.7 + i * 0.21, 1.85, -5.32);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      ref.current.setMatrixAt(i, dummy.matrix);
-    }
-    ref.current.instanceMatrix.needsUpdate = true;
-  }, [dummy]);
-
-  return (
-    <instancedMesh ref={ref} args={[undefined, undefined, count]} castShadow={false} receiveShadow>
-      <boxGeometry args={[0.08, 3.4, 0.06]} />
-      <meshStandardMaterial color="#CFA273" roughness={0.72} />
-    </instancedMesh>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Instanced Landscaping (Trunks, Canopies, Ceramic Planters & Leaves = 4 draw calls total!)
+// Instanced Landscaping (Trunks, Canopies & Potted Plants = 3 draw calls total!)
 // ---------------------------------------------------------------------------
 const TREE_POSITIONS: { pos: [number, number, number]; scale: number; seed: number }[] = [
   { pos: [-7.7, 0, 4.4], scale: 1.1, seed: 1 },
@@ -979,10 +939,11 @@ const CANOPY_OFFSETS: [number, number, number, number][] = [
 
 function Landscaping() {
   const canopyGroupRef = useRef<THREE.Group>(null);
-  const trunksRef = useRef<THREE.InstancedMesh>(null);
   const foliageRef = useRef<THREE.InstancedMesh>(null);
-  const potsRef = useRef<THREE.InstancedMesh>(null);
-  const interiorLeavesRef = useRef<THREE.InstancedMesh>(null);
+  const pottedRef = useRef<THREE.InstancedMesh>(null);
+  const pottedGeo = useMemo(() => createPottedPlantGeometry(), []);
+
+  useEffect(() => () => pottedGeo.dispose(), [pottedGeo]);
 
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const canopyTotal = TREE_POSITIONS.length * CANOPY_OFFSETS.length;
@@ -997,17 +958,6 @@ function Landscaping() {
   );
 
   useEffect(() => {
-    if (trunksRef.current) {
-      TREE_POSITIONS.forEach(({ pos, scale }, idx) => {
-        dummy.position.set(pos[0], 0.9 * scale, pos[2]);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(scale, scale, scale);
-        dummy.updateMatrix();
-        trunksRef.current!.setMatrixAt(idx, dummy.matrix);
-      });
-      trunksRef.current.instanceMatrix.needsUpdate = true;
-    }
-
     if (foliageRef.current) {
       const palette = [
         new THREE.Color("#7EA89A"),
@@ -1033,30 +983,15 @@ function Landscaping() {
       if (foliageRef.current.instanceColor) foliageRef.current.instanceColor.needsUpdate = true;
     }
 
-    if (potsRef.current) {
+    if (pottedRef.current) {
       planters.forEach(([px, py, pz], i) => {
-        dummy.position.set(px, py + 0.22, pz);
+        dummy.position.set(px, py, pz);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        potsRef.current!.setMatrixAt(i, dummy.matrix);
+        pottedRef.current!.setMatrixAt(i, dummy.matrix);
       });
-      potsRef.current.instanceMatrix.needsUpdate = true;
-    }
-
-    if (interiorLeavesRef.current) {
-      let idx = 0;
-      for (const [px, py, pz] of planters) {
-        for (let l = 0; l < 7; l++) {
-          const angle = (l / 7) * Math.PI * 2;
-          dummy.position.set(px + Math.cos(angle) * 0.12, py + 0.58 + (l % 2) * 0.08, pz + Math.sin(angle) * 0.12);
-          dummy.rotation.set(0.45, angle, 0);
-          dummy.scale.set(0.08, 0.26, 0.02);
-          dummy.updateMatrix();
-          interiorLeavesRef.current.setMatrixAt(idx++, dummy.matrix);
-        }
-      }
-      interiorLeavesRef.current.instanceMatrix.needsUpdate = true;
+      pottedRef.current.instanceMatrix.needsUpdate = true;
     }
   }, [planters, dummy]);
 
@@ -1069,25 +1004,59 @@ function Landscaping() {
 
   return (
     <group>
-      <instancedMesh ref={trunksRef} args={[undefined, undefined, TREE_POSITIONS.length]} castShadow receiveShadow>
-        <cylinderGeometry args={[0.07, 0.14, 1.8, 7]} />
-        <meshStandardMaterial color="#9E7654" roughness={0.92} />
-      </instancedMesh>
       <group ref={canopyGroupRef}>
         <instancedMesh ref={foliageRef} args={[undefined, undefined, canopyTotal]} castShadow receiveShadow>
           <icosahedronGeometry args={[1, 0]} />
           <meshStandardMaterial color="#FFFFFF" roughness={0.86} flatShading />
         </instancedMesh>
       </group>
-      <instancedMesh ref={potsRef} args={[undefined, undefined, planters.length]} castShadow receiveShadow>
-        <cylinderGeometry args={[0.24, 0.18, 0.44, 10]} />
-        <meshStandardMaterial color="#EAE5DC" roughness={0.68} />
-      </instancedMesh>
-      <instancedMesh ref={interiorLeavesRef} args={[undefined, undefined, planters.length * 7]} castShadow={false}>
-        <sphereGeometry args={[1, 5, 4]} />
-        <meshStandardMaterial color="#679180" roughness={0.78} />
+      <instancedMesh ref={pottedRef} args={[pottedGeo, undefined, planters.length]} castShadow={false} receiveShadow>
+        <meshStandardMaterial vertexColors roughness={0.72} />
       </instancedMesh>
     </group>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Instanced Architectural Plaster Walls (1 draw call instead of 3!)
+// ---------------------------------------------------------------------------
+function InstancedPlasterWalls({
+  plasterColor,
+  plasterRoughness,
+}: {
+  plasterColor?: THREE.CanvasTexture;
+  plasterRoughness?: THREE.CanvasTexture;
+}) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  useEffect(() => {
+    if (!ref.current) return;
+    const walls: { pos: [number, number, number]; scale: [number, number, number] }[] = [
+      { pos: [0, 1.86, -5.47], scale: [12.8, 3.72, 0.24] },
+      { pos: [-6.3, 1.86, -0.35], scale: [0.24, 3.72, 10.4] },
+      { pos: [6.3, 1.86, -2.25], scale: [0.24, 3.72, 6.6] },
+    ];
+    walls.forEach((w, i) => {
+      dummy.position.set(w.pos[0], w.pos[1], w.pos[2]);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(w.scale[0], w.scale[1], w.scale[2]);
+      dummy.updateMatrix();
+      ref.current!.setMatrixAt(i, dummy.matrix);
+    });
+    ref.current.instanceMatrix.needsUpdate = true;
+  }, [dummy]);
+
+  return (
+    <instancedMesh ref={ref} args={[undefined, undefined, 3]} castShadow receiveShadow>
+      <boxGeometry args={[1, 1, 1]} />
+      <meshStandardMaterial
+        map={plasterColor}
+        roughnessMap={plasterRoughness}
+        roughness={plasterRoughness ? 1.0 : 0.9}
+        color={plasterColor ? "#FFFFFF" : "#F5F2EC"}
+      />
+    </instancedMesh>
   );
 }
 
@@ -1097,10 +1066,12 @@ function Landscaping() {
 export default function RestaurantInterior({
   roofOpen,
   hiddenDirtyTableIdsRef,
+  dampedProgressRef,
 }: {
   station?: number;
   roofOpen: boolean;
   hiddenDirtyTableIdsRef: React.MutableRefObject<Set<string>>;
+  dampedProgressRef?: React.MutableRefObject<number>;
 }) {
   const tables = useFloorStore((s) => s.tables);
   const settings = useFloorStore((s) => s.settings);
@@ -1118,16 +1089,10 @@ export default function RestaurantInterior({
 
   return (
     <group>
-      {/* Seamless sunlit alabaster studio horizon plane */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.18, 0]} receiveShadow>
-        <planeGeometry args={[150, 150]} />
-        <meshStandardMaterial color="#F5F3EE" roughness={0.98} />
-      </mesh>
-
-      {/* Surrounding neighborhood streets, crosswalks, context buildings & streetscape */}
+      {/* Surrounding neighborhood streets, horizon plane, crosswalks, context buildings & streetscape */}
       <UrbanContext />
 
-      {/* Exterior brushed-concrete patio slab & architectural curb */}
+      {/* Exterior brushed-concrete patio slab */}
       <mesh position={[0, -0.09, 0.4]} receiveShadow>
         <boxGeometry args={[18.8, 0.14, 16.4]} />
         <meshStandardMaterial
@@ -1136,10 +1101,6 @@ export default function RestaurantInterior({
           roughness={textures ? 1.0 : 0.88}
           color={textures ? "#FFFFFF" : "#E5E3DD"}
         />
-      </mesh>
-      <mesh position={[0, -0.16, 8.65]} receiveShadow>
-        <boxGeometry args={[19.0, 0.08, 0.18]} />
-        <meshStandardMaterial color="#D6D3CB" roughness={0.9} />
       </mesh>
 
       {/* Interior Terrazzo Floor — TOP SURFACE STRICTLY AT y = 0.00 */}
@@ -1153,45 +1114,17 @@ export default function RestaurantInterior({
         />
       </mesh>
 
-      {/* Architectural Plaster Walls */}
-      <mesh position={[0, 1.86, -5.47]} castShadow receiveShadow>
-        <boxGeometry args={[12.8, 3.72, 0.24]} />
-        <meshStandardMaterial
-          map={textures?.plasterColor}
-          roughnessMap={textures?.plasterRoughness}
-          roughness={textures ? 1.0 : 0.9}
-          color={textures ? "#FFFFFF" : "#F6F4EE"}
-        />
-      </mesh>
-      <mesh position={[-6.3, 1.86, -0.35]} castShadow receiveShadow>
-        <boxGeometry args={[0.24, 3.72, 10.4]} />
-        <meshStandardMaterial
-          map={textures?.plasterColor}
-          roughnessMap={textures?.plasterRoughness}
-          roughness={textures ? 1.0 : 0.9}
-          color={textures ? "#FFFFFF" : "#F3F0EA"}
-        />
-      </mesh>
-      <mesh position={[6.3, 1.86, -2.25]} castShadow receiveShadow>
-        <boxGeometry args={[0.24, 3.72, 6.6]} />
-        <meshStandardMaterial
-          map={textures?.plasterColor}
-          roughnessMap={textures?.plasterRoughness}
-          roughness={textures ? 1.0 : 0.9}
-          color={textures ? "#FFFFFF" : "#F3F0EA"}
-        />
-      </mesh>
-
-      <WoodWallSlats />
+      {/* Instanced Architectural Plaster Walls (1 draw call) */}
+      <InstancedPlasterWalls
+        plasterColor={textures?.plasterColor}
+        plasterRoughness={textures?.plasterRoughness}
+      />
 
       {/* Redesigned Architectural Storefront, Corner Glass Pavilion, Cladding & Patio */}
-      <CafeExteriorFacade />
+      <CafeExteriorFacade dampedProgressRef={dampedProgressRef} />
 
-      {/* Grounded Cashier / Manager POS Counter */}
-      <CashierPosCounter oakColor={textures?.oakColor} oakRoughness={textures?.oakRoughness} />
-
-      {/* Open Espresso & Kitchen Pass */}
-      <EspressoKitchenPass oakColor={textures?.oakColor} oakRoughness={textures?.oakRoughness} />
+      {/* Batched Cashier POS Counter, Espresso Kitchen Pass & Back Wall Wood Slats */}
+      <BatchedCountersAndPass oakColor={textures?.oakColor} oakRoughness={textures?.oakRoughness} />
 
       {/* Instanced Overhead Pendant Lamps (Cashier + Espresso Bar) */}
       <InstancedPendantLamps />
@@ -1216,7 +1149,7 @@ export default function RestaurantInterior({
       <Landscaping />
 
       {/* Sculpted Detachable Cutaway Roof with Atrium Skylight & Illuminated Signage */}
-      <SculptedCutawayRoof open={roofOpen} />
+      <SculptedCutawayRoof open={roofOpen} dampedProgressRef={dampedProgressRef} />
     </group>
   );
 }

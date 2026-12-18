@@ -1,8 +1,51 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { type MutableRefObject, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
+import { computeScrollChoreography, type ScrollChoreography } from "./TourZoomChoreography";
+
+const _archChoreo: ScrollChoreography = {
+  doorOpen: 0,
+  glassFade: 0,
+  roofLift: 0,
+  overlayOpacity: 1,
+  interiorLightBoost: 1,
+  heroHudOpacity: 1,
+  guideHudOpacity: 0,
+};
+
+type BoxSpec = {
+  pos: [number, number, number];
+  scale: [number, number, number];
+  rot?: [number, number, number];
+  color?: string;
+};
+
+function populateBoxes(
+  mesh: THREE.InstancedMesh | null,
+  specs: BoxSpec[],
+  dummy: THREE.Object3D,
+) {
+  if (!mesh) return;
+  const col = new THREE.Color();
+  let hasColors = false;
+  for (let i = 0; i < specs.length; i++) {
+    const s = specs[i];
+    dummy.position.set(s.pos[0], s.pos[1], s.pos[2]);
+    if (s.rot) dummy.rotation.set(s.rot[0], s.rot[1], s.rot[2]);
+    else dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(s.scale[0], s.scale[1], s.scale[2]);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+    if (s.color) {
+      mesh.setColorAt(i, col.set(s.color));
+      hasColors = true;
+    }
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (hasColors && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+}
 
 // ---------------------------------------------------------------------------
 // Procedural Canvas Textures for Crisp Exterior Signage & Chalkboard Menu
@@ -15,16 +58,13 @@ function createSignTexture(): THREE.CanvasTexture | null {
   const ctx = c.getContext("2d");
   if (!ctx) return null;
 
-  // Deep matte charcoal fascia sign board
   ctx.fillStyle = "#18181B";
   ctx.fillRect(0, 0, c.width, c.height);
 
-  // Subtle top/bottom brass hairline border
   ctx.fillStyle = "rgba(212, 163, 115, 0.35)";
   ctx.fillRect(0, 0, c.width, 6);
   ctx.fillRect(0, c.height - 6, c.width, 6);
 
-  // Terracotta brand emblem badge on the left
   const bx = 56;
   const by = 40;
   const bs = 112;
@@ -33,7 +73,6 @@ function createSignTexture(): THREE.CanvasTexture | null {
   ctx.roundRect(bx, by, bs, bs, 24);
   ctx.fill();
 
-  // Crisp pulse/vision icon inside badge
   ctx.strokeStyle = "#FFFFFF";
   ctx.lineWidth = 10;
   ctx.lineCap = "round";
@@ -47,13 +86,11 @@ function createSignTexture(): THREE.CanvasTexture | null {
   ctx.lineTo(bx + 92, by + 58);
   ctx.stroke();
 
-  // Brand title
   ctx.fillStyle = "#FAF8F4";
   ctx.font = "700 76px system-ui, -apple-system, 'Segoe UI', sans-serif";
   ctx.textBaseline = "middle";
   ctx.fillText("GTU", 200, 74);
 
-  // Warm gold subtitle
   ctx.fillStyle = "#E7B98A";
   ctx.font = "600 34px system-ui, -apple-system, 'Segoe UI', sans-serif";
   ctx.fillText("GERADO TIMOTHY UDARA", 202, 138);
@@ -103,12 +140,69 @@ function createMenuBoardTexture(): THREE.CanvasTexture | null {
 }
 
 // ---------------------------------------------------------------------------
-// Sculpted Detachable Cutaway Roof (Atrium Skylight + Charcoal Parapet + Sign)
+// Sculpted Detachable Cutaway Roof — Fully Instanced (~7 draw calls total!)
 // ---------------------------------------------------------------------------
-export function SculptedCutawayRoof({ open }: { open: boolean }) {
+const ROOF_DECK_SPECS: BoxSpec[] = [
+  // 4 roof deck perimeter slabs
+  { pos: [0, 3.86, -4.0], scale: [13.4, 0.32, 3.5], color: "#EAE6DE" },
+  { pos: [0, 3.86, 3.7], scale: [13.4, 0.32, 3.5], color: "#EAE6DE" },
+  { pos: [-5.05, 3.86, -0.15], scale: [3.3, 0.32, 4.2], color: "#EAE6DE" },
+  { pos: [4.85, 3.86, -0.15], scale: [3.7, 0.32, 4.2], color: "#EAE6DE" },
+  // Cedar soffit + louver slats + HVAC concrete pad + planter soil
+  { pos: [0, 3.69, 5.08], scale: [13.1, 0.05, 0.72], color: "#C89660" },
+  { pos: [4.55, 4.07, -3.7], scale: [2.55, 0.1, 1.9], color: "#D5D0C7" },
+  { pos: [5.75, 4.2, -3.7], scale: [0.06, 0.08, 1.84], color: "#B88B5D" },
+  { pos: [5.75, 4.36, -3.7], scale: [0.06, 0.08, 1.84], color: "#B88B5D" },
+  { pos: [5.75, 4.52, -3.7], scale: [0.06, 0.08, 1.84], color: "#B88B5D" },
+  { pos: [4.01, 4.34, -3.75], scale: [0.88, 0.44, 0.88], color: "#C8C4BC" },
+  { pos: [5.09, 4.34, -3.75], scale: [0.88, 0.44, 0.88], color: "#C8C4BC" },
+  { pos: [4.5, 4.36, 4.35], scale: [3.24, 0.06, 0.48], color: "#5C493A" },
+];
+
+const ROOF_STEEL_SPECS: BoxSpec[] = [
+  // 4 architectural parapet copings
+  { pos: [0, 3.98, 5.45], scale: [13.66, 0.56, 0.22], color: "#222429" },
+  { pos: [0, 4.02, -5.75], scale: [13.66, 0.46, 0.22], color: "#222429" },
+  { pos: [-6.72, 4.02, -0.15], scale: [0.22, 0.46, 11.42], color: "#222429" },
+  { pos: [6.72, 4.02, -0.15], scale: [0.22, 0.46, 11.42], color: "#222429" },
+  // Terracotta fascia accents
+  { pos: [2.6, 3.74, 5.57], scale: [7.8, 0.07, 0.04], color: "#EA580C" },
+  { pos: [6.84, 3.82, 0.2], scale: [0.04, 0.08, 9.6], color: "#EA580C" },
+  // Fascia sign backing box
+  { pos: [-2.1, 4.08, 5.62], scale: [4.15, 0.72, 0.14], color: "#18181B" },
+  // Skylight curb frame + spine + 4 mullions
+  { pos: [-0.2, 4.12, -2.27], scale: [6.56, 0.24, 0.14], color: "#27292E" },
+  { pos: [-0.2, 4.12, 1.97], scale: [6.56, 0.24, 0.14], color: "#27292E" },
+  { pos: [-3.42, 4.12, -0.15], scale: [0.14, 0.24, 4.38], color: "#27292E" },
+  { pos: [3.02, 4.12, -0.15], scale: [0.14, 0.24, 4.38], color: "#27292E" },
+  { pos: [-0.2, 4.23, -0.15], scale: [6.4, 0.08, 0.09], color: "#27292E" },
+  { pos: [-2.4, 4.22, -0.15], scale: [0.07, 0.08, 4.22], color: "#2F3238" },
+  { pos: [-1.05, 4.22, -0.15], scale: [0.07, 0.08, 4.22], color: "#2F3238" },
+  { pos: [0.3, 4.22, -0.15], scale: [0.07, 0.08, 4.22], color: "#2F3238" },
+  { pos: [1.65, 4.22, -0.15], scale: [0.07, 0.08, 4.22], color: "#2F3238" },
+  // Mechanical screen walls + rooftop planter box + soffit LED accents
+  { pos: [4.55, 4.36, -2.78], scale: [2.46, 0.56, 0.06], color: "#3A3D44" },
+  { pos: [3.35, 4.36, -3.7], scale: [0.06, 0.56, 1.84], color: "#3A3D44" },
+  { pos: [4.5, 4.22, 4.35], scale: [3.4, 0.32, 0.62], color: "#34373D" },
+  ...[-5.0, -3.0, -1.0, 1.0, 3.0, 5.0].map((lx): BoxSpec => ({ pos: [lx, 3.66, 5.12], scale: [0.1, 0.02, 0.1], color: "#FFF4D6" })),
+];
+
+const ROOF_BUSH_XS = [-1.25, -0.62, 0, 0.65, 1.25];
+
+export function SculptedCutawayRoof({
+  open,
+  dampedProgressRef,
+}: {
+  open: boolean;
+  dampedProgressRef?: MutableRefObject<number>;
+}) {
   const groupRef = useRef<THREE.Group>(null);
+  const deckRef = useRef<THREE.InstancedMesh>(null);
+  const steelRef = useRef<THREE.InstancedMesh>(null);
+  const bushRef = useRef<THREE.InstancedMesh>(null);
   const opacityRef = useRef(1);
   const trackedMatsRef = useRef<{ mat: THREE.Material; baseOpacity: number }[]>([]);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
   const signTex = useMemo(() => createSignTexture(), []);
 
   useEffect(() => {
@@ -116,6 +210,27 @@ export function SculptedCutawayRoof({ open }: { open: boolean }) {
       signTex?.dispose();
     };
   }, [signTex]);
+
+  useEffect(() => {
+    populateBoxes(deckRef.current, ROOF_DECK_SPECS, dummy);
+    populateBoxes(steelRef.current, ROOF_STEEL_SPECS, dummy);
+
+    if (bushRef.current) {
+      const colA = new THREE.Color("#7EA89A");
+      const colB = new THREE.Color("#6D9789");
+      ROOF_BUSH_XS.forEach((bx, i) => {
+        const sc = 0.26 + (i % 2) * 0.04;
+        dummy.position.set(4.5 + bx, 4.54 + (i % 2) * 0.06, 4.35 + (i % 2 === 0 ? 0.04 : -0.04));
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.setScalar(sc);
+        dummy.updateMatrix();
+        bushRef.current!.setMatrixAt(i, dummy.matrix);
+        bushRef.current!.setColorAt(i, i % 2 === 0 ? colA : colB);
+      });
+      bushRef.current.instanceMatrix.needsUpdate = true;
+      if (bushRef.current.instanceColor) bushRef.current.instanceColor.needsUpdate = true;
+    }
+  }, [dummy]);
 
   // Collect every material inside the roof once so everything lifts & fades together.
   useEffect(() => {
@@ -138,582 +253,408 @@ export function SculptedCutawayRoof({ open }: { open: boolean }) {
   }, [signTex]);
 
   useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.1);
-    const targetY = open ? 8.6 : 0;
-    const targetOpacity = open ? 0 : 1;
+    const dt = Math.min(delta, 0.05);
+    const p = dampedProgressRef?.current ?? 0;
 
-    if (groupRef.current) {
-      groupRef.current.position.y = THREE.MathUtils.damp(groupRef.current.position.y, targetY, 4.2, dt);
-      groupRef.current.visible = opacityRef.current > 0.02;
+    let factor: number;
+    if (p > 0.001) {
+      computeScrollChoreography(p, _archChoreo);
+      const lift = _archChoreo.roofLift;
+      opacityRef.current = 1 - lift;
+      factor = opacityRef.current;
+      if (groupRef.current) {
+        groupRef.current.position.y = lift * 8.6;
+        groupRef.current.visible = factor > 0.02;
+      }
+    } else {
+      const targetY = open ? 8.6 : 0;
+      const targetOpacity = open ? 0 : 1;
+      if (groupRef.current) {
+        groupRef.current.position.y = THREE.MathUtils.damp(groupRef.current.position.y, targetY, 4.2, dt);
+        groupRef.current.visible = opacityRef.current > 0.02;
+      }
+      opacityRef.current = THREE.MathUtils.damp(opacityRef.current, targetOpacity, 5.2, dt);
+      factor = opacityRef.current;
     }
-    opacityRef.current = THREE.MathUtils.damp(opacityRef.current, targetOpacity, 5.2, dt);
-    const factor = opacityRef.current;
+
     for (const { mat, baseOpacity } of trackedMatsRef.current) {
       mat.opacity = baseOpacity * factor;
       mat.transparent = baseOpacity < 0.99 || factor < 0.99;
+      mat.depthWrite = factor >= 0.99 && baseOpacity >= 0.99;
     }
   });
 
-  const skylightMullionXs = [-2.2, -0.85, 0.5, 1.85];
-  const louverZs = [-4.45, -4.15, -3.85, -3.55, -3.25, -2.95];
-
   return (
     <group ref={groupRef}>
-      {/* 4 Roof Deck Perimeter Sections framing a real recessed central glass skylight */}
-      {/* North deck (z: -5.75 to -2.25) */}
-      <mesh position={[0, 3.86, -4.0]} castShadow receiveShadow>
-        <boxGeometry args={[13.4, 0.32, 3.5]} />
-        <meshStandardMaterial color="#EAE6DE" roughness={0.9} />
-      </mesh>
-      {/* South deck + front overhang (z: 1.95 to 5.45) */}
-      <mesh position={[0, 3.86, 3.7]} castShadow receiveShadow>
-        <boxGeometry args={[13.4, 0.32, 3.5]} />
-        <meshStandardMaterial color="#EAE6DE" roughness={0.9} />
-      </mesh>
-      {/* West deck (x: -6.7 to -3.4, z: -2.25 to 1.95) */}
-      <mesh position={[-5.05, 3.86, -0.15]} castShadow receiveShadow>
-        <boxGeometry args={[3.3, 0.32, 4.2]} />
-        <meshStandardMaterial color="#EAE6DE" roughness={0.9} />
-      </mesh>
-      {/* East deck (x: 3.0 to 6.7, z: -2.25 to 1.95) */}
-      <mesh position={[4.85, 3.86, -0.15]} castShadow receiveShadow>
-        <boxGeometry args={[3.7, 0.32, 4.2]} />
-        <meshStandardMaterial color="#EAE6DE" roughness={0.9} />
-      </mesh>
+      {/* Instanced Roof Deck Slabs, Cedar Soffit, HVAC Pads & Louvers (1 draw call, single shadow caster) */}
+      <instancedMesh ref={deckRef} args={[undefined, undefined, ROOF_DECK_SPECS.length]} castShadow receiveShadow>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#FFFFFF" roughness={0.85} />
+      </instancedMesh>
 
-      {/* Crisp Dark Matte Charcoal Architectural Parapet Coping wrapping all 4 edges */}
-      {/* Front (South) Fascia Coping */}
-      <mesh position={[0, 3.98, 5.45]} castShadow>
-        <boxGeometry args={[13.66, 0.56, 0.22]} />
-        <meshStandardMaterial color="#222429" roughness={0.55} metalness={0.25} />
-      </mesh>
-      {/* Rear (North) Coping */}
-      <mesh position={[0, 4.02, -5.75]} castShadow={false}>
-        <boxGeometry args={[13.66, 0.46, 0.22]} />
-        <meshStandardMaterial color="#222429" roughness={0.55} metalness={0.25} />
-      </mesh>
-      {/* Left (West) Coping */}
-      <mesh position={[-6.72, 4.02, -0.15]} castShadow={false}>
-        <boxGeometry args={[0.22, 0.46, 11.42]} />
-        <meshStandardMaterial color="#222429" roughness={0.55} metalness={0.25} />
-      </mesh>
-      {/* Right (East) Coping */}
-      <mesh position={[6.72, 4.02, -0.15]} castShadow={false}>
-        <boxGeometry args={[0.22, 0.46, 11.42]} />
-        <meshStandardMaterial color="#222429" roughness={0.55} metalness={0.25} />
-      </mesh>
+      {/* Instanced Charcoal Parapet Coping, Skylight Curb/Mullions, Terracotta Trim & Screens (1 draw call) */}
+      <instancedMesh ref={steelRef} args={[undefined, undefined, ROOF_STEEL_SPECS.length]} castShadow={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#FFFFFF" roughness={0.5} metalness={0.3} />
+      </instancedMesh>
 
-      {/* Warm Cedar Wood-Slat Underside Soffit under the front overhang + warm LED spots */}
-      <mesh position={[0, 3.69, 5.08]} castShadow={false}>
-        <boxGeometry args={[13.1, 0.05, 0.72]} />
-        <meshStandardMaterial color="#C89660" roughness={0.72} />
-      </mesh>
-      {[-5.0, -3.0, -1.0, 1.0, 3.0, 5.0].map((lx) => (
-        <mesh key={lx} position={[lx, 3.66, 5.12]} castShadow={false}>
-          <cylinderGeometry args={[0.06, 0.06, 0.02, 8]} />
-          <meshStandardMaterial color="#FFF4D6" emissive="#FFD584" emissiveIntensity={1.6} />
-        </mesh>
-      ))}
+      {/* Instanced Rooftop Planter Greenery (1 draw call) */}
+      <instancedMesh ref={bushRef} args={[undefined, undefined, ROOF_BUSH_XS.length]} castShadow={false}>
+        <icosahedronGeometry args={[1, 0]} />
+        <meshStandardMaterial color="#FFFFFF" roughness={0.86} flatShading />
+      </instancedMesh>
 
-      {/* Subtle Terracotta Architectural Accent Line along front & east fascia */}
-      <mesh position={[2.6, 3.74, 5.57]} castShadow={false}>
-        <boxGeometry args={[7.8, 0.07, 0.04]} />
-        <meshStandardMaterial color="#EA580C" roughness={0.45} />
-      </mesh>
-      <mesh position={[6.84, 3.82, 0.2]} castShadow={false}>
-        <boxGeometry args={[0.04, 0.08, 9.6]} />
-        <meshStandardMaterial color="#EA580C" roughness={0.45} />
-      </mesh>
-
-      {/* Illuminated "GTU — Gerado Timothy Udara" Architectural Fascia Sign above entrance */}
-      <group position={[-2.1, 4.08, 5.62]}>
-        <mesh castShadow={false}>
-          <boxGeometry args={[4.15, 0.72, 0.14]} />
-          <meshStandardMaterial color="#18181B" roughness={0.42} metalness={0.2} />
-        </mesh>
-        {signTex && (
-          <mesh position={[0, 0, 0.075]} castShadow={false}>
-            <planeGeometry args={[4.05, 0.66]} />
-            <meshStandardMaterial
-              map={signTex}
-              emissive="#FFF5E6"
-              emissiveMap={signTex}
-              emissiveIntensity={0.35}
-              roughness={0.35}
-            />
-          </mesh>
-        )}
-      </group>
-
-      {/* Central Architectural Glass Atrium Skylight (lets you see into the warm café!) */}
-      <group position={[-0.2, 4.08, -0.15]}>
-        {/* Raised dark steel curb frame */}
-        <mesh position={[0, 0.04, -2.12]} castShadow={false}>
-          <boxGeometry args={[6.56, 0.24, 0.14]} />
-          <meshStandardMaterial color="#27292E" roughness={0.45} metalness={0.4} />
-        </mesh>
-        <mesh position={[0, 0.04, 2.12]} castShadow={false}>
-          <boxGeometry args={[6.56, 0.24, 0.14]} />
-          <meshStandardMaterial color="#27292E" roughness={0.45} metalness={0.4} />
-        </mesh>
-        <mesh position={[-3.22, 0.04, 0]} castShadow={false}>
-          <boxGeometry args={[0.14, 0.24, 4.38]} />
-          <meshStandardMaterial color="#27292E" roughness={0.45} metalness={0.4} />
-        </mesh>
-        <mesh position={[3.22, 0.04, 0]} castShadow={false}>
-          <boxGeometry args={[0.14, 0.24, 4.38]} />
-          <meshStandardMaterial color="#27292E" roughness={0.45} metalness={0.4} />
-        </mesh>
-        {/* Center spine beam + cross structural mullions */}
-        <mesh position={[0, 0.15, 0]} castShadow={false}>
-          <boxGeometry args={[6.4, 0.08, 0.09]} />
-          <meshStandardMaterial color="#27292E" roughness={0.45} metalness={0.4} />
-        </mesh>
-        {skylightMullionXs.map((mx) => (
-          <mesh key={mx} position={[mx, 0.14, 0]} castShadow={false}>
-            <boxGeometry args={[0.07, 0.08, 4.22]} />
-            <meshStandardMaterial color="#2F3238" roughness={0.45} metalness={0.35} />
-          </mesh>
-        ))}
-        {/* Semi-transparent sky-tinted glass pane */}
-        <mesh position={[0, 0.13, 0]} castShadow={false}>
-          <boxGeometry args={[6.36, 0.03, 4.18]} />
+      {/* Illuminated "GTU — Gerado Timothy Udara" Architectural Fascia Sign (1 draw call) */}
+      {signTex && (
+        <mesh position={[-2.1, 4.08, 5.695]} castShadow={false}>
+          <planeGeometry args={[4.05, 0.66]} />
           <meshStandardMaterial
-            color="#D7E7F0"
-            transparent
-            opacity={0.34}
-            roughness={0.12}
-            metalness={0.25}
+            map={signTex}
+            emissive="#FFF5E6"
+            emissiveMap={signTex}
+            emissiveIntensity={0.35}
+            roughness={0.35}
           />
         </mesh>
-      </group>
+      )}
 
-      {/* Detailed Louvered Rooftop Mechanical Screen + Dual HVAC Units */}
-      <group position={[4.55, 4.02, -3.7]}>
-        {/* Concrete equipment pad */}
-        <mesh position={[0, 0.05, 0]} castShadow={false}>
-          <boxGeometry args={[2.55, 0.1, 1.9]} />
-          <meshStandardMaterial color="#D5D0C7" roughness={0.9} />
-        </mesh>
-        {/* Louvered privacy screen walls */}
-        <mesh position={[0, 0.34, 0.92]} castShadow={false}>
-          <boxGeometry args={[2.46, 0.56, 0.06]} />
-          <meshStandardMaterial color="#3A3D44" roughness={0.55} metalness={0.3} />
-        </mesh>
-        <mesh position={[-1.2, 0.34, 0]} castShadow={false}>
-          <boxGeometry args={[0.06, 0.56, 1.84]} />
-          <meshStandardMaterial color="#3A3D44" roughness={0.55} metalness={0.3} />
-        </mesh>
-        {/* Horizontal cedar louver slats on east face */}
-        {[0.18, 0.34, 0.5].map((ly) => (
-          <mesh key={ly} position={[1.2, ly, 0]} castShadow={false}>
-            <boxGeometry args={[0.06, 0.08, 1.84]} />
-            <meshStandardMaterial color="#B88B5D" roughness={0.75} />
-          </mesh>
-        ))}
-        {/* Two cylindrical HVAC condenser units + dark fan grilles */}
-        {[-0.54, 0.54].map((ux) => (
-          <group key={ux} position={[ux, 0.32, -0.05]}>
-            <mesh castShadow={false}>
-              <boxGeometry args={[0.88, 0.44, 0.88]} />
-              <meshStandardMaterial color="#C8C4BC" roughness={0.72} metalness={0.15} />
-            </mesh>
-            <mesh position={[0, 0.23, 0]} castShadow={false}>
-              <cylinderGeometry args={[0.31, 0.31, 0.03, 14]} />
-              <meshStandardMaterial color="#27272A" roughness={0.6} metalness={0.3} />
-            </mesh>
-          </group>
-        ))}
-        {/* Subtle skylight-style louver accents on north side */}
-        {louverZs.slice(0, 2).map((lz, i) => (
-          <mesh key={lz} position={[-1.9 - i * 0.45, 0.14, 0.35]} castShadow={false}>
-            <cylinderGeometry args={[0.12, 0.12, 0.28, 10]} />
-            <meshStandardMaterial color="#B8B3AA" roughness={0.65} metalness={0.25} />
-          </mesh>
-        ))}
-      </group>
-
-      {/* Rooftop Architectural Planter Trough with Sage Greenery (front-right corner) */}
-      <group position={[4.5, 4.06, 4.35]}>
-        <mesh position={[0, 0.16, 0]} castShadow={false}>
-          <boxGeometry args={[3.4, 0.32, 0.62]} />
-          <meshStandardMaterial color="#34373D" roughness={0.65} />
-        </mesh>
-        <mesh position={[0, 0.3, 0]} castShadow={false}>
-          <boxGeometry args={[3.24, 0.06, 0.48]} />
-          <meshStandardMaterial color="#5C493A" roughness={0.95} />
-        </mesh>
-        {[-1.25, -0.62, 0, 0.65, 1.25].map((bx, i) => (
-          <mesh key={bx} position={[bx, 0.48 + (i % 2) * 0.06, (i % 2 === 0 ? 0.04 : -0.04)]} castShadow={false}>
-            <icosahedronGeometry args={[0.26 + (i % 2) * 0.04, 0]} />
-            <meshStandardMaterial color={i % 2 === 0 ? "#7EA89A" : "#6D9789"} roughness={0.86} flatShading />
-          </mesh>
-        ))}
-      </group>
+      {/* Central Atrium Skylight Glass Pane (1 draw call) */}
+      <mesh position={[-0.2, 4.21, -0.15]} castShadow={false}>
+        <boxGeometry args={[6.36, 0.03, 4.18]} />
+        <meshStandardMaterial
+          color="#D7E7F0"
+          transparent
+          opacity={0.34}
+          depthWrite={false}
+          roughness={0.12}
+          metalness={0.25}
+        />
+      </mesh>
     </group>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Architectural Exterior Facade, Corner Glass Pavilion, Entryway & Patio
+// Architectural Exterior Facade, Corner Glass Pavilion, Entryway & Patio (~14 draw calls!)
 // ---------------------------------------------------------------------------
-export function CafeExteriorFacade() {
-  const eastSlatsRef = useRef<THREE.InstancedMesh>(null);
-  const frontFlutesRef = useRef<THREE.InstancedMesh>(null);
+const FRONT_MULLION_XS = [-6.24, -4.45, -2.68, -0.42, 1.45, 3.85, 6.24];
+const EAST_MULLION_ZS = [1.12, 2.94, 4.74];
+
+const FACADE_STEEL_SPECS: BoxSpec[] = [
+  // Front header & mid transom
+  { pos: [0, 3.63, 4.76], scale: [12.82, 0.16, 0.16], color: "#23252A" },
+  { pos: [0, 2.72, 4.76], scale: [12.6, 0.1, 0.13], color: "#23252A" },
+  // 7 front mullions
+  ...FRONT_MULLION_XS.map((mx): BoxSpec => ({ pos: [mx, 1.84, 4.76], scale: [0.11, 3.68, 0.14], color: "#23252A" })),
+  // Kneewall steel caps
+  { pos: [-4.46, 0.61, 4.75], scale: [3.56, 0.05, 0.16], color: "#23252A" },
+  { pos: [2.91, 0.61, 4.75], scale: [6.66, 0.05, 0.16], color: "#23252A" },
+  // Entrance canopy + terracotta lip
+  { pos: [-1.55, 2.72, 5.3], scale: [2.56, 0.1, 1.02], color: "#23252A" },
+  { pos: [-1.55, 2.72, 5.82], scale: [2.58, 0.11, 0.06], color: "#EA580C" },
+  // East corner glass framing
+  { pos: [6.3, 3.63, 2.93], scale: [0.16, 0.16, 3.74], color: "#23252A" },
+  { pos: [6.3, 2.72, 2.93], scale: [0.13, 0.1, 3.62], color: "#23252A" },
+  ...EAST_MULLION_ZS.map((mz): BoxSpec => ({ pos: [6.3, 1.84, mz], scale: [0.14, 3.68, 0.11], color: "#23252A" })),
+  { pos: [6.3, 0.61, 2.93], scale: [0.16, 0.05, 3.66], color: "#23252A" },
+  // East clerestory frame + 3 mullions + 2 wall sconce housings
+  { pos: [6.48, 2.66, -1.8], scale: [0.12, 0.84, 3.24], color: "#23252A" },
+  { pos: [6.548, 2.66, -2.78], scale: [0.03, 0.72, 0.05], color: "#23252A" },
+  { pos: [6.548, 2.66, -1.8], scale: [0.03, 0.72, 0.05], color: "#23252A" },
+  { pos: [6.548, 2.66, -0.82], scale: [0.03, 0.72, 0.05], color: "#23252A" },
+  { pos: [6.46, 2.25, -4.78], scale: [0.12, 0.34, 0.12], color: "#1F2126" },
+  { pos: [6.46, 2.25, 0.88], scale: [0.12, 0.34, 0.12], color: "#1F2126" },
+  // Welcome mat + patio planter boxes + east clerestory glass tint + sconce bulbs
+  { pos: [-1.55, -0.008, 5.16], scale: [1.95, 0.016, 0.68], color: "#34363C" },
+  { pos: [3.85, 0.24, 7.5], scale: [4.4, 0.46, 0.38], color: "#2F3136" },
+  { pos: [-4.85, 0.24, 7.1], scale: [2.3, 0.46, 0.42], color: "#2F3136" },
+  { pos: [6.544, 2.66, -1.8], scale: [0.02, 0.66, 3.04], color: "#2E3B46" },
+  { pos: [6.48, 2.43, -4.78], scale: [0.08, 0.04, 0.08], color: "#FFF3D1" },
+  { pos: [6.48, 2.07, -4.78], scale: [0.08, 0.04, 0.08], color: "#FFF3D1" },
+  { pos: [6.48, 2.43, 0.88], scale: [0.08, 0.04, 0.08], color: "#FFF3D1" },
+  { pos: [6.48, 2.07, 0.88], scale: [0.08, 0.04, 0.08], color: "#FFF3D1" },
+];
+
+const FRONT_FLUTE_SPECS: BoxSpec[] = (() => {
+  const out: BoxSpec[] = [];
+  for (let x = -6.0; x <= -2.85; x += 0.24) {
+    out.push({ pos: [x, 0.34, 4.81], scale: [0.05, 0.52, 0.04], color: "#B58454" });
+  }
+  for (let x = -0.25; x <= 6.0; x += 0.24) {
+    out.push({ pos: [x, 0.34, 4.81], scale: [0.05, 0.52, 0.04], color: "#B58454" });
+  }
+  return out;
+})();
+
+const FACADE_WOOD_SPECS: BoxSpec[] = [
+  // Front & east kneewalls + canopy soffit + east cedar backing + patio timber deck + east concrete planter + soil
+  { pos: [-4.46, 0.3, 4.74], scale: [3.52, 0.6, 0.12], color: "#C89B6C" },
+  { pos: [2.91, 0.3, 4.74], scale: [6.62, 0.6, 0.12], color: "#C89B6C" },
+  { pos: [6.3, 0.3, 2.93], scale: [0.12, 0.6, 3.62], color: "#C89B6C" },
+  { pos: [-1.55, 2.665, 5.3], scale: [2.44, 0.02, 0.94], color: "#C89660" },
+  { pos: [6.42, 1.98, -1.8], scale: [0.04, 3.16, 5.3], color: "#2E2B28" },
+  { pos: [6.8, 0.22, -1.85], scale: [0.64, 0.48, 5.6], color: "#DFDAD0" },
+  { pos: [6.8, 0.45, -1.85], scale: [0.52, 0.06, 5.44], color: "#5C493A" },
+  { pos: [0.2, -0.015, 6.2], scale: [12.4, 0.024, 2.75], color: "#CDB599" },
+  // 24 east vertical cedar slats
+  ...Array.from({ length: 24 }, (_, i): BoxSpec => ({
+    pos: [6.44, 1.98, -4.25 + i * 0.215],
+    scale: [0.06, 3.06, 0.11],
+    color: "#C89867",
+  })),
+  // Front vertical wood flutes
+  ...FRONT_FLUTE_SPECS,
+  // Outdoor bistro chair cushions & wooden backs (4 chairs across 2 tables)
+  ...[2.75, 4.95].flatMap((tx) =>
+    [-0.58, 0.58].flatMap((cx): BoxSpec[] => [
+      { pos: [tx + cx, 0.42, 6.38], scale: [0.36, 0.045, 0.36], color: "#3A3F45" },
+      { pos: [tx + cx + (cx < 0 ? -0.16 : 0.16), 0.66, 6.38], scale: [0.035, 0.2, 0.36], color: "#C89B6C" },
+    ]),
+  ),
+  // Wooden A-Frame chalkboard legs
+  { pos: [0.754, 0.45, 5.647], scale: [0.52, 0.88, 0.04], rot: [-0.22, -0.26, 0], color: "#B58454" },
+  { pos: [0.806, 0.45, 5.453], scale: [0.52, 0.88, 0.04], rot: [0.22, -0.26, 0], color: "#B58454" },
+];
+
+const PLANTER_BUSH_SPECS: { pos: [number, number, number]; scale: number; color: string }[] = [
+  // East wall planter (6 bushes)
+  ...[-2.2, -1.35, -0.5, 0.35, 1.2, 2.05].map((bz, i) => ({
+    pos: [6.8, 0.66 + (i % 2) * 0.07, -1.85 + bz] as [number, number, number],
+    scale: 0.28 + (i % 2) * 0.05,
+    color: i % 2 === 0 ? "#7EA89A" : "#6B9687",
+  })),
+  // Right patio planter (5 bushes)
+  ...[-1.7, -0.85, 0, 0.85, 1.7].map((bx, i) => ({
+    pos: [3.85 + bx, 0.6, 7.5] as [number, number, number],
+    scale: 0.22 + (i % 2) * 0.04,
+    color: i % 2 === 0 ? "#7EA89A" : "#6D9789",
+  })),
+  // Left patio planter (3 bushes)
+  ...[-0.7, 0, 0.7].map((bx, i) => ({
+    pos: [-4.85 + bx, 0.6, 7.1] as [number, number, number],
+    scale: 0.23 + (i % 2) * 0.04,
+    color: i % 2 === 0 ? "#7EA89A" : "#6D9789",
+  })),
+];
+
+const BISTRO_CYL_SPECS: { pos: [number, number, number]; scale: [number, number, number]; rot?: [number, number, number]; color: string }[] = [
+  // 2 canopy tension rods
+  { pos: [-2.67, 3.17, 5.24], scale: [0.014, 1.24, 0.014], rot: [0.76, 0, 0], color: "#27272A" },
+  { pos: [-0.43, 3.17, 5.24], scale: [0.014, 1.24, 0.014], rot: [0.76, 0, 0], color: "#27272A" },
+  // 2 bistro tabletops, stems, bases, cups & 4 chair stems
+  ...[2.75, 4.95].flatMap((tx, idx) => [
+    { pos: [tx, 0.72, 6.38] as [number, number, number], scale: [0.42, 0.04, 0.42] as [number, number, number], color: "#D4A97A" },
+    { pos: [tx, 0.36, 6.38] as [number, number, number], scale: [0.052, 0.68, 0.052] as [number, number, number], color: "#27272A" },
+    { pos: [tx, 0.02, 6.38] as [number, number, number], scale: [0.24, 0.04, 0.24] as [number, number, number], color: "#27272A" },
+    { pos: [tx + (idx === 0 ? 0.12 : -0.1), 0.78, 6.44] as [number, number, number], scale: [0.036, 0.085, 0.036] as [number, number, number], color: idx === 0 ? "#FAF8F4" : "#D47B52" },
+    { pos: [tx - 0.58, 0.21, 6.38] as [number, number, number], scale: [0.028, 0.42, 0.028] as [number, number, number], color: "#27272A" },
+    { pos: [tx + 0.58, 0.21, 6.38] as [number, number, number], scale: [0.028, 0.42, 0.028] as [number, number, number], color: "#27272A" },
+  ]),
+];
+
+const STOREFRONT_GLASS_SPECS: BoxSpec[] = [
+  { pos: [-4.46, 2.12, 4.74], scale: [3.44, 2.98, 0.035] },
+  { pos: [2.91, 2.12, 4.74], scale: [6.52, 2.98, 0.035] },
+  { pos: [-1.55, 3.16, 4.74], scale: [2.2, 0.84, 0.035] },
+  { pos: [6.3, 2.12, 2.93], scale: [0.035, 2.98, 3.54] },
+];
+
+/** Merge a sliding door leaf's stile, bottom rail, and brass pull handle into 1 geometry (saves 4 draw calls). */
+function buildDoorFrameGeometry(sign: -1 | 1): THREE.BufferGeometry {
+  const parts: { geo: THREE.BufferGeometry; color: string; offset: [number, number, number] }[] = [
+    { geo: new THREE.BoxGeometry(0.028, 2.66, 0.08), color: "#23252A", offset: [sign * 0.014, 1.34, 0.01] },
+    { geo: new THREE.BoxGeometry(1.09, 0.14, 0.08), color: "#23252A", offset: [sign * 0.545, 0.07, 0.01] },
+    { geo: new THREE.CylinderGeometry(0.018, 0.018, 0.64, 7), color: "#D9A86C", offset: [sign * 0.14, 1.18, 0.08] },
+  ];
+
+  let totalVerts = 0;
+  const prepared = parts.map((p) => {
+    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
+    g.translate(p.offset[0], p.offset[1], p.offset[2]);
+    totalVerts += g.attributes.position.count;
+    p.geo.dispose();
+    return { g, color: new THREE.Color(p.color) };
+  });
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  let cursor = 0;
+  for (const { g, color } of prepared) {
+    const pos = g.attributes.position;
+    const norm = g.attributes.normal;
+    positions.set(pos.array as Float32Array, cursor * 3);
+    if (norm) normals.set(norm.array as Float32Array, cursor * 3);
+    for (let i = 0; i < pos.count; i++) {
+      colors[(cursor + i) * 3] = color.r;
+      colors[(cursor + i) * 3 + 1] = color.g;
+      colors[(cursor + i) * 3 + 2] = color.b;
+    }
+    cursor += pos.count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return merged;
+}
+
+export function CafeExteriorFacade({
+  dampedProgressRef,
+}: {
+  dampedProgressRef?: MutableRefObject<number>;
+}) {
+  const steelRef = useRef<THREE.InstancedMesh>(null);
+  const woodRef = useRef<THREE.InstancedMesh>(null);
+  const bushesRef = useRef<THREE.InstancedMesh>(null);
+  const bistroCylRef = useRef<THREE.InstancedMesh>(null);
+  const storefrontGlassRef = useRef<THREE.InstancedMesh>(null);
+
+  const leftDoorLeafRef = useRef<THREE.Group>(null);
+  const rightDoorLeafRef = useRef<THREE.Group>(null);
+  const leftDoorGlassMeshRef = useRef<THREE.Mesh>(null);
+  const rightDoorGlassMeshRef = useRef<THREE.Mesh>(null);
+
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const menuTex = useMemo(() => createMenuBoardTexture(), []);
+  const leftDoorFrameGeo = useMemo(() => buildDoorFrameGeometry(-1), []);
+  const rightDoorFrameGeo = useMemo(() => buildDoorFrameGeometry(1), []);
 
   useEffect(() => {
     return () => {
       menuTex?.dispose();
+      leftDoorFrameGeo.dispose();
+      rightDoorFrameGeo.dispose();
     };
-  }, [menuTex]);
-
-  const eastSlatCount = 24;
-  const frontFluteXs = useMemo(() => {
-    const xs: number[] = [];
-    // Left bay flutes (x: -6.05 to -2.85)
-    for (let x = -6.0; x <= -2.85; x += 0.24) xs.push(x);
-    // Right bay flutes (x: -0.25 to 6.0)
-    for (let x = -0.25; x <= 6.0; x += 0.24) xs.push(x);
-    return xs;
-  }, []);
+  }, [menuTex, leftDoorFrameGeo, rightDoorFrameGeo]);
 
   useEffect(() => {
-    if (eastSlatsRef.current) {
-      for (let i = 0; i < eastSlatCount; i++) {
-        const z = -4.25 + i * 0.215;
-        dummy.position.set(6.44, 1.98, z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        eastSlatsRef.current.setMatrixAt(i, dummy.matrix);
-      }
-      eastSlatsRef.current.instanceMatrix.needsUpdate = true;
-    }
+    populateBoxes(steelRef.current, FACADE_STEEL_SPECS, dummy);
+    populateBoxes(woodRef.current, FACADE_WOOD_SPECS, dummy);
+    populateBoxes(storefrontGlassRef.current, STOREFRONT_GLASS_SPECS, dummy);
 
-    if (frontFlutesRef.current) {
-      frontFluteXs.forEach((x, i) => {
-        dummy.position.set(x, 0.34, 4.81);
+    if (bushesRef.current) {
+      const col = new THREE.Color();
+      PLANTER_BUSH_SPECS.forEach((b, i) => {
+        dummy.position.set(b.pos[0], b.pos[1], b.pos[2]);
         dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
+        dummy.scale.setScalar(b.scale);
         dummy.updateMatrix();
-        frontFlutesRef.current!.setMatrixAt(i, dummy.matrix);
+        bushesRef.current!.setMatrixAt(i, dummy.matrix);
+        bushesRef.current!.setColorAt(i, col.set(b.color));
       });
-      frontFlutesRef.current.instanceMatrix.needsUpdate = true;
+      bushesRef.current.instanceMatrix.needsUpdate = true;
+      if (bushesRef.current.instanceColor) bushesRef.current.instanceColor.needsUpdate = true;
     }
-  }, [dummy, frontFluteXs]);
 
-  const frontMullionXs = [-6.24, -4.45, -2.68, -0.42, 1.45, 3.85, 6.24];
-  const eastMullionZs = [1.12, 2.94, 4.74];
+    if (bistroCylRef.current) {
+      const col = new THREE.Color();
+      BISTRO_CYL_SPECS.forEach((c, i) => {
+        dummy.position.set(c.pos[0], c.pos[1], c.pos[2]);
+        if (c.rot) dummy.rotation.set(c.rot[0], c.rot[1], c.rot[2]);
+        else dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(c.scale[0], c.scale[1], c.scale[2]);
+        dummy.updateMatrix();
+        bistroCylRef.current!.setMatrixAt(i, dummy.matrix);
+        bistroCylRef.current!.setColorAt(i, col.set(c.color));
+      });
+      bistroCylRef.current.instanceMatrix.needsUpdate = true;
+      if (bistroCylRef.current.instanceColor) bistroCylRef.current.instanceColor.needsUpdate = true;
+    }
+  }, [dummy]);
+
+  // Deterministic sliding entrance doors + storefront glass fade (100% reversible when scrolling back to 0)
+  useFrame(() => {
+    const p = dampedProgressRef?.current ?? 0;
+    let doorOffset = 0;
+    let glassFactor = 1;
+    if (p > 0.001) {
+      computeScrollChoreography(p, _archChoreo);
+      doorOffset = _archChoreo.doorOpen * 0.98;
+      glassFactor = 1 - _archChoreo.glassFade;
+    }
+
+    if (leftDoorLeafRef.current) leftDoorLeafRef.current.position.x = -doorOffset;
+    if (rightDoorLeafRef.current) rightDoorLeafRef.current.position.x = doorOffset;
+
+    const applyGlass = (mesh: THREE.Mesh | THREE.InstancedMesh | null, baseOpacity: number) => {
+      if (!mesh) return;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      const nextOp = baseOpacity * glassFactor;
+      mat.opacity = nextOp;
+      mat.depthWrite = false;
+      mesh.visible = nextOp >= 0.01;
+    };
+
+    applyGlass(storefrontGlassRef.current, 0.22);
+    applyGlass(leftDoorGlassMeshRef.current, 0.28);
+    applyGlass(rightDoorGlassMeshRef.current, 0.28);
+  });
 
   return (
     <group>
-      {/* ===================== 1. FRONT STOREFRONT PORTAL (z = 4.74) ===================== */}
-      {/* Structural dark charcoal top header beam & mid transom */}
-      <mesh position={[0, 3.63, 4.76]} castShadow={false}>
-        <boxGeometry args={[12.82, 0.16, 0.16]} />
-        <meshStandardMaterial color="#23252A" metalness={0.55} roughness={0.36} />
-      </mesh>
-      <mesh position={[0, 2.72, 4.76]} castShadow={false}>
-        <boxGeometry args={[12.6, 0.1, 0.13]} />
-        <meshStandardMaterial color="#23252A" metalness={0.55} roughness={0.36} />
-      </mesh>
-      {/* Vertical portal mullions */}
-      {frontMullionXs.map((mx) => (
-        <mesh key={mx} position={[mx, 1.84, 4.76]} castShadow={false}>
-          <boxGeometry args={[0.11, 3.68, 0.14]} />
-          <meshStandardMaterial color="#23252A" metalness={0.55} roughness={0.36} />
-        </mesh>
-      ))}
-
-      {/* Warm Fluted Oak Low Kneewall Plinths (left & right of the entrance doorway) */}
-      {/* Left bay kneewall */}
-      <mesh position={[-4.46, 0.3, 4.74]} castShadow receiveShadow>
-        <boxGeometry args={[3.52, 0.6, 0.12]} />
-        <meshStandardMaterial color="#C89B6C" roughness={0.74} />
-      </mesh>
-      <mesh position={[-4.46, 0.61, 4.75]} castShadow={false}>
-        <boxGeometry args={[3.56, 0.05, 0.16]} />
-        <meshStandardMaterial color="#23252A" roughness={0.45} metalness={0.4} />
-      </mesh>
-      {/* Right bay kneewall */}
-      <mesh position={[2.91, 0.3, 4.74]} castShadow receiveShadow>
-        <boxGeometry args={[6.62, 0.6, 0.12]} />
-        <meshStandardMaterial color="#C89B6C" roughness={0.74} />
-      </mesh>
-      <mesh position={[2.91, 0.61, 4.75]} castShadow={false}>
-        <boxGeometry args={[6.66, 0.05, 0.16]} />
-        <meshStandardMaterial color="#23252A" roughness={0.45} metalness={0.4} />
-      </mesh>
-      {/* Instanced vertical wood flutes on front kneewalls */}
-      <instancedMesh ref={frontFlutesRef} args={[undefined, undefined, frontFluteXs.length]} castShadow={false}>
-        <boxGeometry args={[0.05, 0.52, 0.04]} />
-        <meshStandardMaterial color="#B58454" roughness={0.76} />
+      {/* 1. Instanced Dark Charcoal Steel Framing, Mullions, Canopy & Planters (1 draw call) */}
+      <instancedMesh ref={steelRef} args={[undefined, undefined, FACADE_STEEL_SPECS.length]} castShadow={false} receiveShadow>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#FFFFFF" metalness={0.5} roughness={0.4} />
       </instancedMesh>
 
-      {/* Storefront glass (cleanly split around the doorway) */}
-      <mesh position={[-4.46, 2.12, 4.74]} castShadow={false}>
-        <boxGeometry args={[3.44, 2.98, 0.035]} />
-        <meshStandardMaterial color="#E6F0F5" transparent opacity={0.22} roughness={0.08} metalness={0.22} />
-      </mesh>
-      <mesh position={[2.91, 2.12, 4.74]} castShadow={false}>
-        <boxGeometry args={[6.52, 2.98, 0.035]} />
-        <meshStandardMaterial color="#E6F0F5" transparent opacity={0.22} roughness={0.08} metalness={0.22} />
-      </mesh>
-      {/* Clerestory glass above the entrance doors */}
-      <mesh position={[-1.55, 3.16, 4.74]} castShadow={false}>
-        <boxGeometry args={[2.2, 0.84, 0.035]} />
-        <meshStandardMaterial color="#E6F0F5" transparent opacity={0.24} roughness={0.08} metalness={0.22} />
-      </mesh>
+      {/* 2. Instanced Warm Oak Kneewalls, Flutes, Cedar Slats, Patio Deck & Bistro Chairs (1 draw call) */}
+      <instancedMesh ref={woodRef} args={[undefined, undefined, FACADE_WOOD_SPECS.length]} castShadow={false} receiveShadow>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#FFFFFF" roughness={0.78} />
+      </instancedMesh>
 
-      {/* ===================== 2. DOUBLE GLASS ENTRANCE & CANOPY (x = -1.55) ===================== */}
+      {/* 3. Instanced Exterior Planter Greenery across East & Patio Planters (1 draw call) */}
+      <instancedMesh ref={bushesRef} args={[undefined, undefined, PLANTER_BUSH_SPECS.length]} castShadow={false}>
+        <icosahedronGeometry args={[1, 0]} />
+        <meshStandardMaterial color="#FFFFFF" roughness={0.86} flatShading />
+      </instancedMesh>
+
+      {/* 4. Instanced Cylindrical Bistro Tabletops, Stems, Cups & Canopy Tension Rods (1 draw call) */}
+      <instancedMesh ref={bistroCylRef} args={[undefined, undefined, BISTRO_CYL_SPECS.length]} castShadow={false} receiveShadow>
+        <cylinderGeometry args={[1, 1, 1, 12]} />
+        <meshStandardMaterial color="#FFFFFF" roughness={0.55} metalness={0.25} />
+      </instancedMesh>
+
+      {/* 5. Instanced Storefront & Corner Glass Panes (1 draw call, fades cleanly during zoom-in) */}
+      <instancedMesh ref={storefrontGlassRef} args={[undefined, undefined, STOREFRONT_GLASS_SPECS.length]} castShadow={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#E6F0F5" transparent opacity={0.22} depthWrite={false} roughness={0.08} metalness={0.22} />
+      </instancedMesh>
+
+      {/* 7–10. Sliding Double Glass Entrance Doors (4 draw calls total instead of 8) */}
       <group position={[-1.55, 0, 4.74]}>
-        {/* Center meeting stile + door kickplates */}
-        <mesh position={[0, 1.34, 0.01]} castShadow={false}>
-          <boxGeometry args={[0.055, 2.66, 0.08]} />
-          <meshStandardMaterial color="#23252A" metalness={0.55} roughness={0.36} />
-        </mesh>
-        <mesh position={[0, 0.07, 0.01]} castShadow={false}>
-          <boxGeometry args={[2.18, 0.14, 0.08]} />
-          <meshStandardMaterial color="#23252A" metalness={0.55} roughness={0.36} />
-        </mesh>
-        {/* Subtle tinted double-door glass */}
-        <mesh position={[0, 1.4, 0]} castShadow={false}>
-          <boxGeometry args={[2.14, 2.52, 0.03]} />
-          <meshStandardMaterial color="#DCEAF2" transparent opacity={0.28} roughness={0.08} metalness={0.22} />
-        </mesh>
-        {/* Warm brushed-brass vertical pull handles */}
-        {[-0.14, 0.14].map((hx) => (
-          <mesh key={hx} position={[hx, 1.18, 0.08]} castShadow={false}>
-            <cylinderGeometry args={[0.018, 0.018, 0.64, 8]} />
-            <meshStandardMaterial color="#D9A86C" metalness={0.78} roughness={0.25} />
+        <group ref={leftDoorLeafRef}>
+          <mesh geometry={leftDoorFrameGeo} castShadow={false}>
+            <meshStandardMaterial vertexColors metalness={0.58} roughness={0.34} />
           </mesh>
-        ))}
-        {/* Woven charcoal welcome mat right outside the double doors */}
-        <mesh position={[0, -0.008, 0.42]} receiveShadow>
-          <boxGeometry args={[1.95, 0.016, 0.68]} />
-          <meshStandardMaterial color="#34363C" roughness={0.96} />
-        </mesh>
-        {/* Structural entrance canopy anchored to the transom beam (y = 2.72) */}
-        <group position={[0, 2.72, 0.56]}>
-          <mesh castShadow>
-            <boxGeometry args={[2.56, 0.1, 1.02]} />
-            <meshStandardMaterial color="#23252A" roughness={0.48} metalness={0.35} />
+          <mesh ref={leftDoorGlassMeshRef} position={[-0.535, 1.4, 0]} castShadow={false}>
+            <boxGeometry args={[1.07, 2.52, 0.03]} />
+            <meshStandardMaterial color="#DCEAF2" transparent opacity={0.28} depthWrite={false} roughness={0.08} metalness={0.22} />
           </mesh>
-          {/* Warm terracotta front canopy lip */}
-          <mesh position={[0, 0, 0.52]} castShadow={false}>
-            <boxGeometry args={[2.58, 0.11, 0.06]} />
-            <meshStandardMaterial color="#EA580C" roughness={0.45} />
+        </group>
+
+        <group ref={rightDoorLeafRef}>
+          <mesh geometry={rightDoorFrameGeo} castShadow={false}>
+            <meshStandardMaterial vertexColors metalness={0.58} roughness={0.34} />
           </mesh>
-          {/* Warm soffit underside */}
-          <mesh position={[0, -0.055, 0]} castShadow={false}>
-            <boxGeometry args={[2.44, 0.02, 0.94]} />
-            <meshStandardMaterial color="#C89660" roughness={0.75} />
+          <mesh ref={rightDoorGlassMeshRef} position={[0.535, 1.4, 0]} castShadow={false}>
+            <boxGeometry args={[1.07, 2.52, 0.03]} />
+            <meshStandardMaterial color="#DCEAF2" transparent opacity={0.28} depthWrite={false} roughness={0.08} metalness={0.22} />
           </mesh>
-          {/* Twin slender steel tension rods anchored up to the storefront header */}
-          {[-1.12, 1.12].map((rx) => (
-            <mesh key={rx} position={[rx, 0.45, -0.06]} rotation={[0.76, 0, 0]} castShadow={false}>
-              <cylinderGeometry args={[0.014, 0.014, 1.24, 6]} />
-              <meshStandardMaterial color="#27272A" metalness={0.65} roughness={0.35} />
-            </mesh>
-          ))}
         </group>
       </group>
 
-      {/* ===================== 3. EAST CORNER GLASS BAY & FEATURE WALL (x = 6.3) ===================== */}
-      {/* Corner wrap-around glass bay (z: 1.12 to 4.74) */}
-      <mesh position={[6.3, 3.63, 2.93]} castShadow={false}>
-        <boxGeometry args={[0.16, 0.16, 3.74]} />
-        <meshStandardMaterial color="#23252A" metalness={0.55} roughness={0.36} />
-      </mesh>
-      <mesh position={[6.3, 2.72, 2.93]} castShadow={false}>
-        <boxGeometry args={[0.13, 0.1, 3.62]} />
-        <meshStandardMaterial color="#23252A" metalness={0.55} roughness={0.36} />
-      </mesh>
-      {eastMullionZs.map((mz) => (
-        <mesh key={mz} position={[6.3, 1.84, mz]} castShadow={false}>
-          <boxGeometry args={[0.14, 3.68, 0.11]} />
-          <meshStandardMaterial color="#23252A" metalness={0.55} roughness={0.36} />
+      {/* 11. Chalkboard Menu Face on A-Frame Stand */}
+      {menuTex && (
+        <mesh position={[0.747, 0.47, 5.671]} rotation={[-0.22, -0.26, 0]} castShadow={false}>
+          <planeGeometry args={[0.42, 0.68]} />
+          <meshStandardMaterial map={menuTex} roughness={0.88} />
         </mesh>
-      ))}
-      <mesh position={[6.3, 0.3, 2.93]} castShadow receiveShadow>
-        <boxGeometry args={[0.12, 0.6, 3.62]} />
-        <meshStandardMaterial color="#C89B6C" roughness={0.74} />
-      </mesh>
-      <mesh position={[6.3, 0.61, 2.93]} castShadow={false}>
-        <boxGeometry args={[0.16, 0.05, 3.66]} />
-        <meshStandardMaterial color="#23252A" roughness={0.45} metalness={0.4} />
-      </mesh>
-      <mesh position={[6.3, 2.12, 2.93]} castShadow={false}>
-        <boxGeometry args={[0.035, 2.98, 3.54]} />
-        <meshStandardMaterial color="#E6F0F5" transparent opacity={0.22} roughness={0.08} metalness={0.22} />
-      </mesh>
-
-      {/* Exterior Cedar Wood-Slat Feature Cladding on the solid east wall (z: -4.4 to 0.7) */}
-      <mesh position={[6.42, 1.98, -1.8]} castShadow={false}>
-        <boxGeometry args={[0.04, 3.16, 5.3]} />
-        <meshStandardMaterial color="#2E2B28" roughness={0.85} />
-      </mesh>
-      <instancedMesh ref={eastSlatsRef} args={[undefined, undefined, eastSlatCount]} castShadow={false}>
-        <boxGeometry args={[0.06, 3.06, 0.11]} />
-        <meshStandardMaterial color="#C89867" roughness={0.74} />
-      </instancedMesh>
-
-      {/* Sleek Horizontal Feature Clerestory Window Box on the east wall */}
-      <group position={[6.48, 2.66, -1.8]}>
-        <mesh castShadow={false}>
-          <boxGeometry args={[0.12, 0.84, 3.24]} />
-          <meshStandardMaterial color="#23252A" metalness={0.45} roughness={0.4} />
-        </mesh>
-        <mesh position={[0.064, 0, 0]} rotation={[0, Math.PI / 2, 0]} castShadow={false}>
-          <planeGeometry args={[3.04, 0.66]} />
-          <meshStandardMaterial
-            color="#2E3B46"
-            emissive="#FFD89E"
-            emissiveIntensity={0.12}
-            roughness={0.14}
-            metalness={0.38}
-          />
-        </mesh>
-        {[-0.98, 0, 0.98].map((mz) => (
-          <mesh key={mz} position={[0.068, 0, mz]} castShadow={false}>
-            <boxGeometry args={[0.03, 0.72, 0.05]} />
-            <meshStandardMaterial color="#23252A" metalness={0.5} roughness={0.38} />
-          </mesh>
-        ))}
-      </group>
-
-      {/* Two Modern Matte-Black Architectural Wall Sconces on the east facade */}
-      {[-4.78, 0.88].map((sz) => (
-        <group key={sz} position={[6.46, 2.25, sz]}>
-          <mesh castShadow={false}>
-            <boxGeometry args={[0.12, 0.34, 0.12]} />
-            <meshStandardMaterial color="#1F2126" metalness={0.5} roughness={0.4} />
-          </mesh>
-          <mesh position={[0.02, 0.18, 0]} castShadow={false}>
-            <boxGeometry args={[0.08, 0.04, 0.08]} />
-            <meshStandardMaterial color="#FFF3D1" emissive="#FFD584" emissiveIntensity={1.7} />
-          </mesh>
-          <mesh position={[0.02, -0.18, 0]} castShadow={false}>
-            <boxGeometry args={[0.08, 0.04, 0.08]} />
-            <meshStandardMaterial color="#FFF3D1" emissive="#FFD584" emissiveIntensity={1.7} />
-          </mesh>
-        </group>
-      ))}
-
-      {/* Long Architectural Concrete Planter Box hugging the east wall */}
-      <group position={[6.8, 0.22, -1.85]}>
-        <mesh castShadow receiveShadow>
-          <boxGeometry args={[0.64, 0.48, 5.6]} />
-          <meshStandardMaterial color="#DFDAD0" roughness={0.85} />
-        </mesh>
-        <mesh position={[0, 0.23, 0]} castShadow={false}>
-          <boxGeometry args={[0.52, 0.06, 5.44]} />
-          <meshStandardMaterial color="#5C493A" roughness={0.95} />
-        </mesh>
-        {[-2.2, -1.35, -0.5, 0.35, 1.2, 2.05].map((bz, i) => (
-          <mesh key={bz} position={[0, 0.44 + (i % 2) * 0.07, bz]} castShadow={false}>
-            <icosahedronGeometry args={[0.28 + (i % 2) * 0.05, 0]} />
-            <meshStandardMaterial color={i % 2 === 0 ? "#7EA89A" : "#6B9687"} roughness={0.86} flatShading />
-          </mesh>
-        ))}
-      </group>
-
-      {/* ===================== 4. COZY FRONT PATIO DECK, MENU STAND & OUTDOOR BISTRO ===================== */}
-      {/* Warm Timber Deck Apron outside the storefront */}
-      <mesh position={[0.2, -0.015, 6.2]} receiveShadow>
-        <boxGeometry args={[12.4, 0.024, 2.75]} />
-        <meshStandardMaterial color="#CDB599" roughness={0.84} />
-      </mesh>
-
-      {/* Wooden A-Frame Chalkboard Menu Stand beside the waiting queue */}
-      <group position={[0.78, 0, 5.55]} rotation={[0, -0.26, 0]}>
-        {/* Front & back tilted boards */}
-        <mesh position={[0, 0.45, 0.1]} rotation={[-0.22, 0, 0]} castShadow>
-          <boxGeometry args={[0.52, 0.88, 0.04]} />
-          <meshStandardMaterial color="#B58454" roughness={0.76} />
-        </mesh>
-        <mesh position={[0, 0.45, -0.1]} rotation={[0.22, 0, 0]} castShadow>
-          <boxGeometry args={[0.52, 0.88, 0.04]} />
-          <meshStandardMaterial color="#B58454" roughness={0.76} />
-        </mesh>
-        {menuTex && (
-          <mesh position={[0, 0.47, 0.125]} rotation={[-0.22, 0, 0]} castShadow={false}>
-            <planeGeometry args={[0.42, 0.68]} />
-            <meshStandardMaterial map={menuTex} roughness={0.88} />
-          </mesh>
-        )}
-      </group>
-
-      {/* Two Cozy Outdoor Sidewalk Bistro Tables on the right patio (well clear of queue & interior) */}
-      {[2.75, 4.95].map((tx, idx) => (
-        <group key={tx} position={[tx, 0, 6.38]}>
-          {/* Round white-oak bistro tabletop */}
-          <mesh position={[0, 0.72, 0]} castShadow receiveShadow>
-            <cylinderGeometry args={[0.42, 0.42, 0.04, 16]} />
-            <meshStandardMaterial color="#D4A97A" roughness={0.7} />
-          </mesh>
-          <mesh position={[0, 0.36, 0]} castShadow>
-            <cylinderGeometry args={[0.045, 0.06, 0.68, 8]} />
-            <meshStandardMaterial color="#27272A" metalness={0.6} roughness={0.35} />
-          </mesh>
-          <mesh position={[0, 0.02, 0]} receiveShadow>
-            <cylinderGeometry args={[0.22, 0.25, 0.04, 12]} />
-            <meshStandardMaterial color="#27272A" metalness={0.6} roughness={0.35} />
-          </mesh>
-          {/* Mini coffee cup on each outdoor table */}
-          <mesh position={[idx === 0 ? 0.12 : -0.1, 0.78, 0.06]} castShadow={false}>
-            <cylinderGeometry args={[0.04, 0.032, 0.085, 8]} />
-            <meshStandardMaterial color={idx === 0 ? "#FAF8F4" : "#D47B52"} roughness={0.4} />
-          </mesh>
-          {/* Pair of matching café chairs */}
-          {[-0.58, 0.58].map((cx) => (
-            <group key={cx} position={[cx, 0, 0]} rotation={[0, cx < 0 ? Math.PI / 2 : -Math.PI / 2, 0]}>
-              <mesh position={[0, 0.42, 0]} castShadow>
-                <boxGeometry args={[0.36, 0.045, 0.36]} />
-                <meshStandardMaterial color="#3A3F45" roughness={0.85} />
-              </mesh>
-              <mesh position={[0, 0.66, -0.16]} castShadow>
-                <boxGeometry args={[0.36, 0.2, 0.035]} />
-                <meshStandardMaterial color="#C89B6C" roughness={0.74} />
-              </mesh>
-              <mesh position={[0, 0.21, 0]} castShadow={false}>
-                <cylinderGeometry args={[0.025, 0.03, 0.42, 6]} />
-                <meshStandardMaterial color="#27272A" metalness={0.55} roughness={0.38} />
-              </mesh>
-            </group>
-          ))}
-        </group>
-      ))}
-
-      {/* Low Café Patio Planter Rail separating outdoor seating from the sidewalk */}
-      <group position={[3.85, 0.24, 7.5]}>
-        <mesh castShadow receiveShadow>
-          <boxGeometry args={[4.4, 0.46, 0.38]} />
-          <meshStandardMaterial color="#2F3136" roughness={0.68} />
-        </mesh>
-        {[-1.7, -0.85, 0, 0.85, 1.7].map((bx, i) => (
-          <mesh key={bx} position={[bx, 0.36, 0]} castShadow={false}>
-            <icosahedronGeometry args={[0.22 + (i % 2) * 0.04, 0]} />
-            <meshStandardMaterial color={i % 2 === 0 ? "#7EA89A" : "#6D9789"} roughness={0.86} flatShading />
-          </mesh>
-        ))}
-      </group>
-
-      {/* Matching Left Patio Planter framing the queue entrance */}
-      <group position={[-4.85, 0.24, 7.1]}>
-        <mesh castShadow receiveShadow>
-          <boxGeometry args={[2.3, 0.46, 0.42]} />
-          <meshStandardMaterial color="#2F3136" roughness={0.68} />
-        </mesh>
-        {[-0.7, 0, 0.7].map((bx, i) => (
-          <mesh key={bx} position={[bx, 0.36, 0]} castShadow={false}>
-            <icosahedronGeometry args={[0.23 + (i % 2) * 0.04, 0]} />
-            <meshStandardMaterial color={i % 2 === 0 ? "#7EA89A" : "#6D9789"} roughness={0.86} flatShading />
-          </mesh>
-        ))}
-      </group>
+      )}
     </group>
   );
 }

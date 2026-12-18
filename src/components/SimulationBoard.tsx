@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ChefHat, Hand, Pause, Play, RotateCcw, SlidersHorizontal, Sparkles, TrendingUp, Users } from "lucide-react";
 import { floorEngine } from "@/lib/floorEngine";
@@ -246,6 +246,31 @@ export default function SimulationBoard() {
   const [menu, setMenu] = useState<string | null>(null);
   const shown = sim.aiMode ? sim.ai : sim.manual;
 
+  const handleTableToggle = useCallback((id: string) => {
+    setMenu((cur) => (cur === id ? null : id));
+  }, []);
+
+  const sceneTables = useMemo(
+    () =>
+      tables.map((t) => {
+        const disp = getDisplayStatus(t, clock, settings, sim.queueDepth);
+        const m = getStatusMeta(disp);
+        const overdue = isResetOverdue(t, clock);
+        const stage = sim.stages?.[t.id];
+        return {
+          t,
+          disp,
+          hex: m.hex,
+          label: disp === "LOW_YIELD" ? "LOW-YIELD" : m.label.toUpperCase(),
+          timer: formatClock(activeTimerMs(t, clock)),
+          stage,
+          stageText: overdue && stage !== "clearing" ? "reset overdue" : stage ? STAGE_TEXT[stage] : "",
+          overdue,
+        };
+      }),
+    [tables, clock, settings, sim.queueDepth, sim.stages],
+  );
+
 
   return (
     <div className="space-y-2.5">
@@ -334,27 +359,12 @@ export default function SimulationBoard() {
       <div className="relative overflow-hidden rounded-xl border border-black/[0.09] bg-[#D9D4CC]">
         <div className="overflow-x-auto">
           <FloorScene
-            tables={tables.map((t) => {
-              const disp = getDisplayStatus(t, clock, settings, sim.queueDepth);
-              const m = getStatusMeta(disp);
-              const overdue = isResetOverdue(t, clock);
-              const stage = sim.stages?.[t.id];
-              return {
-                t,
-                disp,
-                hex: m.hex,
-                label: disp === "LOW_YIELD" ? "LOW-YIELD" : m.label.toUpperCase(),
-                timer: formatClock(activeTimerMs(t, clock)),
-                stage,
-                stageText: overdue && stage !== "clearing" ? "reset overdue" : stage ? STAGE_TEXT[stage] : "",
-                overdue,
-              };
-            })}
+            tables={sceneTables}
             scene={sim.scene}
             queueDepth={sim.queueDepth}
             aiMode={sim.aiMode}
             selected={menu}
-            onTable={(id) => setMenu(menu === id ? null : id)}
+            onTable={handleTableToggle}
           />
         </div>
 
@@ -371,7 +381,7 @@ export default function SimulationBoard() {
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.94 }}
                 transition={{ duration: 0.14 }}
-                className="relative z-10 m-2 rounded-xl border border-black/15 bg-white/95 p-1.5 shadow-xl backdrop-blur-md sm:absolute sm:m-0 sm:w-52 sm:[bottom:var(--mb)] sm:[left:var(--ml)] sm:[right:var(--mr)] sm:[top:var(--mt)]"
+                className="relative z-10 m-2 rounded-xl border border-black/15 bg-white p-1.5 shadow-xl sm:absolute sm:m-0 sm:w-52 sm:[bottom:var(--mb)] sm:[left:var(--ml)] sm:[right:var(--mr)] sm:[top:var(--mt)]"
                 style={menuPlacement(toSceneRoi(t.roi))}
               >
                 <div className="flex items-center justify-between border-b border-black/[0.06] px-2.5 py-1.5 text-xs font-semibold text-zinc-900">
@@ -428,7 +438,8 @@ export default function SimulationBoard() {
 }
 
 export function SimulationAnalytics() {
-  const sim = useFloorStore((s) => s.sim);
+  const ai = useFloorStore((s) => s.sim.ai);
+  const manual = useFloorStore((s) => s.sim.manual);
 
   return (
     <section className="panel space-y-3 p-4">
@@ -438,11 +449,11 @@ export function SimulationAnalytics() {
           <h2 className="panel-title !text-zinc-800">2D Rush A/B Comparison · With AI vs. Without AI</h2>
         </div>
         <span className="font-mono text-[11px] text-zinc-500">
-          Sim time {formatClock(sim.ai.simMs)}
+          Sim time {formatClock(ai.simMs)}
         </span>
       </div>
       <RushChart />
-      <Compare ai={sim.ai} manual={sim.manual} />
+      <Compare ai={ai} manual={manual} />
     </section>
   );
 }

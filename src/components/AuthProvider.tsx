@@ -2,20 +2,8 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import {
-  signOut as firebaseSignOut,
-  getRedirectResult,
-  onIdTokenChanged,
-  signInWithPopup,
-  signInWithRedirect,
-  type User as FirebaseUser,
-} from "firebase/auth";
+import type { User as FirebaseUser } from "firebase/auth";
 import type { SessionUser } from "@/lib/auth";
-import {
-  createGoogleAuthProvider,
-  getFirebaseAuth,
-  initFirebaseAnalytics,
-} from "@/lib/firebase";
 
 export interface SignInOutcome {
   ok: boolean;
@@ -48,7 +36,6 @@ interface SyncResult {
   reason?: string;
 }
 
-// Deduplicate concurrent session sync requests (e.g. signInWithPopup + onIdTokenChanged firing together)
 let inflightSync: { uid: string; promise: Promise<SyncResult> } | null = null;
 
 async function postIdTokenToServer(idToken: string): Promise<SyncResult> {
@@ -86,7 +73,6 @@ async function syncFirebaseTokenToCookie(fbUser: FirebaseUser): Promise<SyncResu
     const first = await postIdTokenToServer(idToken);
     if (first.user) return first;
 
-    // Retry once after force-refreshing the Firebase ID token (handles stale cached tokens & dev cold-start)
     await new Promise((r) => setTimeout(r, 350));
     const freshToken = await fbUser.getIdToken(true);
     return postIdTokenToServer(freshToken);
@@ -99,6 +85,15 @@ async function syncFirebaseTokenToCookie(fbUser: FirebaseUser): Promise<SyncResu
   });
   inflightSync = { uid: fbUser.uid, promise };
   return promise;
+}
+
+/** Lazily loads Firebase SDK chunks so the Landing Page (/) never bundles Firebase upfront. */
+async function loadFirebaseModules() {
+  const [fbAuth, fbLib] = await Promise.all([
+    import("firebase/auth"),
+    import("@/lib/firebase"),
+  ]);
+  return { fbAuth, fbLib };
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -120,63 +115,79 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
       if (data.authenticated && data.user) {
         setUser(data.user);
+      } else {
+        setUser(null);
       }
       setGoogleConfigured(data.googleConfigured);
     } catch {
-      // Fall back to Firebase client listener state
+      // Fall back to existing state
+    } finally {
+      setLoading(false);
     }
   }, []);
 
-  // Initialize Firebase Analytics + observe Firebase Auth ID token lifecycle
-  useEffect(() => {
-    void initFirebaseAnalytics();
-
-    const auth = getFirebaseAuth();
-
-    getRedirectResult(auth)
-      .then(async (cred) => {
-        if (cred?.user) {
-          const synced = await syncFirebaseTokenToCookie(cred.user);
-          if (synced.user) setUser(synced.user);
-        }
-      })
-      .catch(() => {
-        // Handled via normal auth flow
-      });
-
-    const unsub = onIdTokenChanged(auth, async (fbUser) => {
-      if (signingOutRef.current) return;
-      if (fbUser) {
-        try {
-          const synced = await syncFirebaseTokenToCookie(fbUser);
-          if (synced.user) {
-            setUser(synced.user);
-            setLoading(false);
-            return;
-          }
-        } catch {
-          // Wait for explicit signInWithGoogle error handling
-        }
-        setLoading(false);
-      } else {
-        await refresh();
-        setLoading(false);
-      }
-    });
-
-    return () => unsub();
-  }, [refresh]);
-
+  // Fast server-cookie check immediately on mount & route change (zero Firebase SDK needed on `/`)
   useEffect(() => {
     void refresh();
   }, [pathname, refresh]);
 
+  // Lazily observe Firebase Auth redirect results & token refreshes ONLY on /login or protected routes (never blocking `/` initial load)
+  useEffect(() => {
+    if (pathname === "/") return;
+
+    let cancelled = false;
+    let unsub: (() => void) | null = null;
+
+    void loadFirebaseModules()
+      .then(({ fbAuth, fbLib }) => {
+        if (cancelled) return;
+        void fbLib.initFirebaseAnalytics();
+        const auth = fbLib.getFirebaseAuth();
+
+        fbAuth
+          .getRedirectResult(auth)
+          .then(async (cred) => {
+            if (!cancelled && cred?.user) {
+              const synced = await syncFirebaseTokenToCookie(cred.user);
+              if (!cancelled && synced.user) setUser(synced.user);
+            }
+          })
+          .catch(() => {});
+
+        unsub = fbAuth.onIdTokenChanged(auth, async (fbUser) => {
+          if (cancelled || signingOutRef.current) return;
+          if (fbUser) {
+            try {
+              const synced = await syncFirebaseTokenToCookie(fbUser);
+              if (!cancelled && synced.user) {
+                setUser(synced.user);
+                setLoading(false);
+                return;
+              }
+            } catch {
+              // Handled on explicit sign-in
+            }
+            if (!cancelled) setLoading(false);
+          } else {
+            await refresh();
+          }
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [pathname, refresh]);
+
   const signInWithGoogle = useCallback(
     async (callbackUrl = "/dashboard"): Promise<SignInOutcome> => {
-      const auth = getFirebaseAuth();
-      const provider = createGoogleAuthProvider();
+      const { fbAuth, fbLib } = await loadFirebaseModules();
+      const auth = fbLib.getFirebaseAuth();
+      const provider = fbLib.createGoogleAuthProvider();
       try {
-        const result = await signInWithPopup(auth, provider);
+        const result = await fbAuth.signInWithPopup(auth, provider);
         const synced = await syncFirebaseTokenToCookie(result.user);
         if (!synced.user) {
           return {
@@ -198,7 +209,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           err instanceof Error ? err.message : "Google sign-in could not be completed.";
 
         if (code === "auth/popup-blocked") {
-          await signInWithRedirect(auth, provider);
+          await fbAuth.signInWithRedirect(auth, provider);
           return { ok: true };
         }
 
@@ -211,7 +222,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signOut = useCallback(async () => {
     signingOutRef.current = true;
     try {
-      await firebaseSignOut(getFirebaseAuth()).catch(() => {});
+      const { fbAuth, fbLib } = await loadFirebaseModules();
+      await fbAuth.signOut(fbLib.getFirebaseAuth()).catch(() => {});
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
       setUser(null);

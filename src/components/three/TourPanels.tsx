@@ -115,7 +115,7 @@ export function TourEventFeed({ onPick }: { onPick: (tableId: string) => void })
               className="flex w-full items-baseline gap-2 rounded-lg px-1 py-0.5 text-left hover:bg-[#EFECE7]"
             >
               <span className={`shrink-0 font-semibold ${bad ? "text-red-700" : "text-[#18181B]"}`}>{e.tableName}</span>
-              <span className="min-w-0 flex-1 truncate text-[#4E4844]">{EVENT_TEXT[e.kind](e)}</span>
+              <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug text-[#4E4844]">{EVENT_TEXT[e.kind](e)}</span>
               <span className="shrink-0 text-[10px] tabular-nums text-[#6E6761]">{ago < 60 ? `${ago}s` : `${Math.floor(ago / 60)}m`}</span>
             </motion.button>
           );

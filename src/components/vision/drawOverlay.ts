@@ -192,9 +192,16 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, a: OverlayArgs) {
     ctx.restore();
     if (a.editing) continue;
 
-    const top = Math.min(...q.map((p) => Y(p.y)));
-    const left = Math.min(...q.map((p) => X(p.x)));
-    const right = Math.max(...q.map((p) => X(p.x)));
+    let top = Infinity;
+    let left = Infinity;
+    let right = -Infinity;
+    for (let i = 0; i < q.length; i++) {
+      const sx = X(q[i].x);
+      const sy = Y(q[i].y);
+      if (sy < top) top = sy;
+      if (sx < left) left = sx;
+      if (sx > right) right = sx;
+    }
     const l = t.live;
     if (l && !many) drawPill(ctx, cr, t.name, l, (left + right) / 2, top, narrow);
     else drawTag(ctx, cr, t, l, left, top, narrow);

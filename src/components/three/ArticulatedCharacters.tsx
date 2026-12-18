@@ -64,6 +64,56 @@ function mergeColoredGeometries(
   return merged;
 }
 
+/** Merges geometries that already carry vertex colors (or applies a flat tint if missing). */
+function mergeVertexColoredGeometries(
+  parts: { geo: THREE.BufferGeometry; offset?: [number, number, number]; rotY?: number; tint?: string }[],
+): THREE.BufferGeometry {
+  const nonIndexed: THREE.BufferGeometry[] = [];
+  let totalVerts = 0;
+
+  for (const part of parts) {
+    const g = part.geo.index ? part.geo.toNonIndexed() : part.geo.clone();
+    if (part.rotY) g.rotateY(part.rotY);
+    if (part.offset) g.translate(...part.offset);
+    if (!g.getAttribute("normal")) g.computeVertexNormals();
+    const pos = g.getAttribute("position");
+    if (!g.getAttribute("color")) {
+      const c = new THREE.Color(part.tint ?? "#FFFFFF");
+      const colors = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        colors[i * 3] = c.r;
+        colors[i * 3 + 1] = c.g;
+        colors[i * 3 + 2] = c.b;
+      }
+      g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    }
+    nonIndexed.push(g);
+    totalVerts += pos.count;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  let cursor = 0;
+
+  for (const g of nonIndexed) {
+    const p = g.getAttribute("position");
+    const n = g.getAttribute("normal");
+    const col = g.getAttribute("color");
+    positions.set(p.array as Float32Array, cursor * 3);
+    normals.set(n.array as Float32Array, cursor * 3);
+    colors.set(col.array as Float32Array, cursor * 3);
+    cursor += p.count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return merged;
+}
+
 // ---------------------------------------------------------------------------
 // Realistic 1.70m Human-Proportioned Reusable Character Part Geometries
 // Standing: shoes bottom y=0.00, hips 0.88, shoulders 1.40, head center 1.58, crown 1.70
@@ -72,6 +122,8 @@ function mergeColoredGeometries(
 interface SharedCharacterGeos {
   headPack: (hairColor: string, skinColor: string) => THREE.BufferGeometry;
   seatedLower: (pantsColor: string, shoeColor: string) => THREE.BufferGeometry;
+  seatedBodyMerged: (outfit: { shirt: string; pants: string; hair: string; skin: string }, includeRightArm: boolean) => THREE.BufferGeometry;
+  standingMerged: (outfit: { shirt: string; pants: string; hair: string; skin: string }, role: "queue" | "barista", bentLeft: boolean) => THREE.BufferGeometry;
   standingLeg: (pantsColor: string, shoeColor: string) => THREE.BufferGeometry;
   standingLegsPair: (pantsColor: string, shoeColor: string) => THREE.BufferGeometry;
   armBent: (sleeveColor: string, skinColor: string) => THREE.BufferGeometry;
@@ -84,6 +136,8 @@ interface SharedCharacterGeos {
 function buildCharacterGeometryFactory(): SharedCharacterGeos {
   const headCache = new Map<string, THREE.BufferGeometry>();
   const seatedLowerCache = new Map<string, THREE.BufferGeometry>();
+  const seatedMergedCache = new Map<string, THREE.BufferGeometry>();
+  const standingMergedCache = new Map<string, THREE.BufferGeometry>();
   const standingLegCache = new Map<string, THREE.BufferGeometry>();
   const standingPairCache = new Map<string, THREE.BufferGeometry>();
   const armBentCache = new Map<string, THREE.BufferGeometry>();
@@ -260,6 +314,48 @@ function buildCharacterGeometryFactory(): SharedCharacterGeos {
       armStraightCache.set(key, g);
       return g;
     },
+
+    seatedBodyMerged(outfit, includeRightArm) {
+      const key = `${outfit.shirt}|${outfit.pants}|${outfit.hair}|${outfit.skin}|${includeRightArm ? 1 : 0}`;
+      let g = seatedMergedCache.get(key);
+      if (g) return g;
+      const lower = this.seatedLower(outfit.pants, "#262321");
+      const head = this.headPack(outfit.hair, outfit.skin);
+      const arm = this.armBent(outfit.shirt, outfit.skin);
+      const parts: { geo: THREE.BufferGeometry; offset?: [number, number, number]; tint?: string }[] = [
+        { geo: lower },
+        { geo: torsoGuest, offset: [0, 0.46, 0], tint: outfit.shirt },
+        { geo: head, offset: [0, 0.98, 0] },
+        { geo: arm, offset: [-0.19, 1.01, 0.02] },
+      ];
+      if (includeRightArm) {
+        parts.push({ geo: arm, offset: [0.19, 1.01, 0.02] });
+      }
+      g = mergeVertexColoredGeometries(parts);
+      seatedMergedCache.set(key, g);
+      return g;
+    },
+
+    standingMerged(outfit, role, bentLeft) {
+      const key = `${outfit.shirt}|${outfit.pants}|${outfit.hair}|${outfit.skin}|${role}|${bentLeft ? 1 : 0}`;
+      let g = standingMergedCache.get(key);
+      if (g) return g;
+      const legs = this.standingLegsPair(outfit.pants, "#22201E");
+      const head = this.headPack(outfit.hair, outfit.skin);
+      const leftArm = bentLeft ? this.armBent(outfit.shirt, outfit.skin) : this.armStraight(outfit.shirt, outfit.skin);
+      const rightArm = role === "barista" ? this.armBent(outfit.shirt, outfit.skin) : this.armStraight(outfit.shirt, outfit.skin);
+      g = mergeVertexColoredGeometries([
+        { geo: legs },
+        role === "barista"
+          ? { geo: torsoWaiter, offset: [0, 0.88, 0] }
+          : { geo: torsoGuest, offset: [0, 0.88, 0], tint: outfit.shirt },
+        { geo: head, offset: [0, 1.4, 0] },
+        { geo: leftArm, offset: [-0.19, 1.38, 0] },
+        { geo: rightArm, offset: [0.19, 1.38, 0] },
+      ]);
+      standingMergedCache.set(key, g);
+      return g;
+    },
   };
 }
 
@@ -285,7 +381,6 @@ function CashierCharacter({ geos }: { geos: SharedCharacterGeos }) {
   const rootRef = useRef<THREE.Group>(null);
   const torsoRef = useRef<THREE.Group>(null);
   const headRef = useRef<THREE.Mesh>(null);
-  const leftArmRef = useRef<THREE.Mesh>(null);
   const rightArmRef = useRef<THREE.Mesh>(null);
 
   // Approval tap progress in seconds (< 0 means inactive; 0..0.65 active decisive POS tap)
@@ -295,6 +390,15 @@ function CashierCharacter({ geos }: { geos: SharedCharacterGeos }) {
   const headGeo = useMemo(() => geos.headPack(outfit.hair, outfit.skin), [geos, outfit.hair, outfit.skin]);
   const legsPairGeo = useMemo(() => geos.standingLegsPair(outfit.pants, "#18181B"), [geos, outfit.pants]);
   const counterArmGeo = useMemo(() => geos.armCounterRest(outfit.shirt, outfit.skin), [geos, outfit.shirt, outfit.skin]);
+  const torsoWithLeftArmGeo = useMemo(
+    () =>
+      mergeVertexColoredGeometries([
+        { geo: geos.torsoGuest, tint: outfit.shirt },
+        { geo: counterArmGeo, offset: [-0.19, 0.5, 0] },
+      ]),
+    [geos.torsoGuest, counterArmGeo, outfit.shirt],
+  );
+  useEffect(() => () => torsoWithLeftArmGeo.dispose(), [torsoWithLeftArmGeo]);
 
   // Zero-re-render HITL approval subscription (strictly ignores initial store values on mount)
   useEffect(() => {
@@ -317,7 +421,7 @@ function CashierCharacter({ geos }: { geos: SharedCharacterGeos }) {
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.08);
     const t = state.clock.elapsedTime;
-    if (!rootRef.current || !torsoRef.current || !headRef.current || !leftArmRef.current || !rightArmRef.current) {
+    if (!rootRef.current || !torsoRef.current || !headRef.current || !rightArmRef.current) {
       return;
     }
 
@@ -356,15 +460,6 @@ function CashierCharacter({ geos }: { geos: SharedCharacterGeos }) {
     headRef.current.rotation.y = THREE.MathUtils.damp(headRef.current.rotation.y, clampedHeadYaw, 7, dt);
     headRef.current.rotation.x = THREE.MathUtils.damp(headRef.current.rotation.x, desiredHeadPitch, 8, dt);
 
-    // Left hand rests naturally just above inner counter edge (y ≈ counterHeight + 0.02)
-    leftArmRef.current.rotation.x = THREE.MathUtils.damp(
-      leftArmRef.current.rotation.x,
-      -0.02 + Math.sin(t * 1.2) * 0.015,
-      8,
-      dt,
-    );
-    leftArmRef.current.rotation.y = 0.08;
-
     // Right forearm/hand alternates between resting on counter and tapping angled POS tablet
     const idleTapPulse = lookingAtPos ? Math.max(0, Math.sin(t * 4.4)) * 0.11 : 0;
     const decisiveTap = approvalEnv > 0 ? -0.24 * approvalEnv : 0;
@@ -384,23 +479,19 @@ function CashierCharacter({ geos }: { geos: SharedCharacterGeos }) {
       position={[CASHIER_STATION.cashierX, 0, CASHIER_STATION.cashierZ]}
       rotation={[0, 0, 0]}
     >
-      {/* Standing Legs grounded flush at y = 0.00 (merged pair = 1 draw call) */}
-      <mesh geometry={legsPairGeo} castShadow>
+      {/* Standing Legs grounded flush at y = 0.00 (merged pair = 1 draw call, static shadows baked) */}
+      <mesh geometry={legsPairGeo} castShadow={false}>
         <meshStandardMaterial vertexColors roughness={0.85} />
       </mesh>
 
       {/* Articulated Upper Body pivoted at hips y = 0.88 */}
       <group ref={torsoRef} position={[0, 0.88, 0]}>
-        <mesh geometry={geos.torsoGuest} castShadow>
-          <meshStandardMaterial color={outfit.shirt} roughness={0.78} />
+        <mesh geometry={torsoWithLeftArmGeo} castShadow={false}>
+          <meshStandardMaterial vertexColors roughness={0.78} />
         </mesh>
         {/* Head + Neck + Hair at shoulders (y = 0.52 -> world y = 1.40, head center 1.56, crown 1.70) */}
         <mesh ref={headRef} geometry={headGeo} position={[0, 0.52, 0]} castShadow={false}>
           <meshStandardMaterial vertexColors roughness={0.78} />
-        </mesh>
-        {/* Left arm resting just above inner counter edge */}
-        <mesh ref={leftArmRef} geometry={counterArmGeo} position={[-0.19, 0.5, 0]} castShadow={false}>
-          <meshStandardMaterial vertexColors roughness={0.8} />
         </mesh>
         {/* Right arm alternating between resting and tapping angled POS tablet */}
         <mesh ref={rightArmRef} geometry={counterArmGeo} position={[0.19, 0.5, 0]} castShadow={false}>
@@ -412,14 +503,12 @@ function CashierCharacter({ geos }: { geos: SharedCharacterGeos }) {
 }
 
 // ---------------------------------------------------------------------------
-// Seated Diner (hips y = 0.45, feet flat y = 0.00, forearms y = 0.77)
-// Micro-Animation 3: Cleanly REPLACED URGENT diner gesture with per-diner phase offset
+// Urgent Diner Polite Raised Right Arm (body is batched in BatchedSeatedDiners!)
 // ---------------------------------------------------------------------------
-function SeatedDiner({
+function UrgentDinerRaisedArm({
   x,
   z,
   facingY,
-  display,
   tableIndex,
   seatIndex,
   geos,
@@ -427,200 +516,109 @@ function SeatedDiner({
   x: number;
   z: number;
   facingY: number;
-  display: DisplayStatus;
   tableIndex: number;
   seatIndex: number;
   geos: SharedCharacterGeos;
 }) {
   const seed = tableIndex * 3 + seatIndex;
   const outfit = OUTFITS[seed % OUTFITS.length];
-  const torsoRef = useRef<THREE.Group>(null);
-  const headRef = useRef<THREE.Mesh>(null);
-  const leftArmRef = useRef<THREE.Mesh>(null);
   const rightArmRef = useRef<THREE.Mesh>(null);
-
-  const lowerGeo = useMemo(() => geos.seatedLower(outfit.pants, "#262321"), [geos, outfit.pants]);
-  const headGeo = useMemo(() => geos.headPack(outfit.hair, outfit.skin), [geos, outfit.hair, outfit.skin]);
   const armGeo = useMemo(() => geos.armBent(outfit.shirt, outfit.skin), [geos, outfit.shirt, outfit.skin]);
-
-  // Unique deterministic phase offset derived from tableIndex + seatIndex (prevents robotic unison)
   const uniquePhase = tableIndex * 2.17 + seatIndex * 1.43;
 
   useFrame((state) => {
     const t = state.clock.elapsedTime + uniquePhase;
-    if (!torsoRef.current || !headRef.current || !leftArmRef.current || !rightArmRef.current) return;
-
-    if (display === "LOW_YIELD") {
-      torsoRef.current.rotation.set(-0.07 + Math.sin(t * 1.1) * 0.012, 0, 0);
-      headRef.current.rotation.set(
-        0.22 + Math.sin(t * 1.6) * 0.03,
-        THREE.MathUtils.clamp(Math.sin(t * 0.7) * 0.08, -MAX_HEAD_YAW, MAX_HEAD_YAW),
-        0,
-      );
-      leftArmRef.current.rotation.set(-0.04 + Math.sin(t * 9.5) * 0.045, 0.18, 0);
-      rightArmRef.current.rotation.set(-0.04 + Math.cos(t * 10.2) * 0.045, -0.18, 0);
-    } else if (display === "URGENT") {
-      // REPLACED URGENT GESTURE (absolute pose set per frame — never stacked!)
-      // Smoothly alternates between glancing toward cashier/pass and a natural brief forearm raise.
-      const cycle = (t * 0.24) % 1; // ~4.15s per cycle, staggered uniquely per diner
-      const raiseWindow = cycle > 0.62 && cycle < 0.88 ? (cycle - 0.62) / 0.26 : 0;
-      const smoothRaise = raiseWindow > 0 ? Math.sin(raiseWindow * Math.PI) : 0;
-
-      // Subtle lean toward aisle/pass while glancing
-      torsoRef.current.rotation.set(0.03 + smoothRaise * 0.05, Math.sin(t * 0.8) * 0.06, 0);
-
-      // Head scans smoothly toward cashier/pass (strictly clamped within ±60°)
-      const lookYaw = THREE.MathUtils.clamp(
-        (seatIndex === 0 ? -0.35 : 0.35) + Math.sin(t * 1.15) * 0.32,
-        -MAX_HEAD_YAW,
-        MAX_HEAD_YAW,
-      );
-      headRef.current.rotation.set(-0.06 - smoothRaise * 0.06, lookYaw, 0);
-
-      // Left arm stays calmly anchored near table edge
-      leftArmRef.current.rotation.set(-0.04, 0.1, 0);
-
-      // Brief, natural polite forearm raise (not frantic flailing, never stacking rotations)
-      rightArmRef.current.rotation.set(
-        -0.05 - smoothRaise * 1.42,
-        -0.12 - smoothRaise * 0.12,
-        -smoothRaise * 0.18,
-      );
-    } else if (display === "WAITING") {
-      torsoRef.current.rotation.set(0.03 + Math.sin(t * 1.2) * 0.015, 0, 0);
-      headRef.current.rotation.set(
-        0.04,
-        THREE.MathUtils.clamp(0.26 + Math.sin(t * 0.85) * 0.18, -MAX_HEAD_YAW, MAX_HEAD_YAW),
-        0,
-      );
-      const checkWatch = Math.max(0, Math.sin(t * 0.85));
-      leftArmRef.current.rotation.set(-0.35 * checkWatch, 0.28 * checkWatch, 0);
-      rightArmRef.current.rotation.set(-0.04, -0.06, 0);
-    } else {
-      // DINING: conversational head turns + periodic eating/drinking arm lift
-      torsoRef.current.rotation.set(0.05 + Math.sin(t * 1.1) * 0.02, 0, 0);
-      headRef.current.rotation.set(
-        0.08 + Math.sin(t * 1.4) * 0.04,
-        THREE.MathUtils.clamp(Math.sin(t * 0.85) * 0.2, -MAX_HEAD_YAW, MAX_HEAD_YAW),
-        0,
-      );
-      const eat = Math.max(0, Math.sin(t * 1.15));
-      rightArmRef.current.rotation.set(-0.52 * eat, -0.18, 0);
-      leftArmRef.current.rotation.set(-0.06 - Math.max(0, Math.cos(t * 0.9)) * 0.18, 0.12, 0);
-    }
+    if (!rightArmRef.current) return;
+    const cycle = (t * 0.24) % 1;
+    const raiseWindow = cycle > 0.62 && cycle < 0.88 ? (cycle - 0.62) / 0.26 : 0;
+    const smoothRaise = raiseWindow > 0 ? Math.sin(raiseWindow * Math.PI) : 0;
+    rightArmRef.current.rotation.set(
+      -0.05 - smoothRaise * 1.42,
+      -0.12 - smoothRaise * 0.12,
+      -smoothRaise * 0.18,
+    );
   });
 
   return (
     <group position={[x, 0, z]} rotation={[0, facingY, 0]}>
-      <mesh geometry={lowerGeo} castShadow receiveShadow>
-        <meshStandardMaterial vertexColors roughness={0.85} />
+      <mesh ref={rightArmRef} geometry={armGeo} position={[0.19, 1.01, 0.02]} castShadow={false}>
+        <meshStandardMaterial vertexColors roughness={0.8} />
       </mesh>
-      <group ref={torsoRef} position={[0, 0.46, 0]}>
-        <mesh geometry={geos.torsoGuest} castShadow>
-          <meshStandardMaterial color={outfit.shirt} roughness={0.82} />
-        </mesh>
-        <mesh ref={headRef} geometry={headGeo} position={[0, 0.52, 0]} castShadow={false}>
-          <meshStandardMaterial vertexColors roughness={0.78} />
-        </mesh>
-        <mesh ref={leftArmRef} geometry={armGeo} position={[-0.19, 0.55, 0.02]} castShadow={false}>
-          <meshStandardMaterial vertexColors roughness={0.8} />
-        </mesh>
-        <mesh ref={rightArmRef} geometry={armGeo} position={[0.19, 0.55, 0.02]} castShadow={false}>
-          <meshStandardMaterial vertexColors roughness={0.8} />
-        </mesh>
-      </group>
     </group>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Standing Exterior Queue Guest & Barista (1.70m height, shoes at y = 0.00)
+// Batched Seated Diners (1 single draw call for ALL seated diner bodies!)
 // ---------------------------------------------------------------------------
-function StandingPerson({
-  position,
-  rotationY,
-  seed,
-  role,
+function BatchedSeatedDiners({
+  diners,
   geos,
 }: {
-  position: [number, number, number];
-  rotationY: number;
-  seed: number;
-  role: "queue" | "barista";
+  diners: { key: string; x: number; z: number; facingY: number; display: DisplayStatus; tableIndex: number; seatIndex: number }[];
   geos: SharedCharacterGeos;
 }) {
-  const outfit =
-    role === "barista"
-      ? { shirt: "#F5F3EE", pants: "#27272A", hair: "#2B211B", skin: "#DFBA9D" }
-      : OUTFITS[seed % OUTFITS.length];
+  const mergedGeo = useMemo(() => {
+    if (diners.length === 0) return null;
+    const parts = diners.map((d) => {
+      const seed = d.tableIndex * 3 + d.seatIndex;
+      const outfit = OUTFITS[seed % OUTFITS.length];
+      return {
+        geo: geos.seatedBodyMerged(outfit, d.display !== "URGENT"),
+        rotY: d.facingY,
+        offset: [d.x, 0, d.z] as [number, number, number],
+      };
+    });
+    return mergeVertexColoredGeometries(parts);
+  }, [diners, geos]);
 
-  const groupRef = useRef<THREE.Group>(null);
-  const headRef = useRef<THREE.Mesh>(null);
-  const leftArmRef = useRef<THREE.Mesh>(null);
-  const rightArmRef = useRef<THREE.Mesh>(null);
+  useEffect(() => () => mergedGeo?.dispose(), [mergedGeo]);
 
-  const headGeo = useMemo(() => geos.headPack(outfit.hair, outfit.skin), [geos, outfit.hair, outfit.skin]);
-  const legsPairGeo = useMemo(() => geos.standingLegsPair(outfit.pants, "#22201E"), [geos, outfit.pants]);
-  const armStraight = useMemo(() => geos.armStraight(outfit.shirt, outfit.skin), [geos, outfit.shirt, outfit.skin]);
-  const armBent = useMemo(() => geos.armBent(outfit.shirt, outfit.skin), [geos, outfit.shirt, outfit.skin]);
+  if (!mergedGeo) return null;
+  return (
+    <mesh geometry={mergedGeo} castShadow={false} receiveShadow>
+      <meshStandardMaterial vertexColors roughness={0.82} />
+    </mesh>
+  );
+}
 
-  const phase = seed * 1.9 + 0.3;
-
-  useFrame((state) => {
-    const t = state.clock.elapsedTime + phase;
-    if (groupRef.current) {
-      groupRef.current.rotation.z = Math.sin(t * 0.9) * 0.015;
+// ---------------------------------------------------------------------------
+// Batched Standing People (1 single draw call for Barista + all Exterior Queue Guests!)
+// ---------------------------------------------------------------------------
+function BatchedStandingPeople({
+  queueGuests,
+  geos,
+}: {
+  queueGuests: number;
+  geos: SharedCharacterGeos;
+}) {
+  const mergedGeo = useMemo(() => {
+    const baristaOutfit = { shirt: "#F5F3EE", pants: "#27272A", hair: "#2B211B", skin: "#DFBA9D" };
+    const parts: { geo: THREE.BufferGeometry; offset: [number, number, number]; rotY: number }[] = [
+      {
+        geo: geos.standingMerged(baristaOutfit, "barista", false),
+        offset: [2.95, 0, -4.92],
+        rotY: 0,
+      },
+    ];
+    for (let i = 0; i < queueGuests; i++) {
+      const seed = 20 + i;
+      const outfit = OUTFITS[seed % OUTFITS.length];
+      parts.push({
+        geo: geos.standingMerged(outfit, "queue", seed % 2 === 0),
+        offset: [-2.1 + i * 0.72, -0.02, 5.52 + (i % 2) * 0.14],
+        rotY: Math.PI + (i % 2 === 0 ? 0.18 : -0.14),
+      });
     }
-    if (headRef.current) {
-      if (role === "queue") {
-        headRef.current.rotation.y = THREE.MathUtils.clamp(Math.sin(t * 0.75) * 0.32, -MAX_HEAD_YAW, MAX_HEAD_YAW);
-        headRef.current.rotation.x = seed % 2 === 0 ? 0.16 + Math.sin(t * 0.6) * 0.08 : Math.sin(t * 0.5) * 0.05;
-      } else {
-        headRef.current.rotation.y = THREE.MathUtils.clamp(Math.sin(t * 0.65) * 0.22, -MAX_HEAD_YAW, MAX_HEAD_YAW);
-      }
-    }
-    if (rightArmRef.current && role === "barista") {
-      rightArmRef.current.rotation.x = -0.25 + Math.sin(t * 2.2) * 0.12;
-    }
-  });
+    return mergeVertexColoredGeometries(parts);
+  }, [queueGuests, geos]);
+
+  useEffect(() => () => mergedGeo.dispose(), [mergedGeo]);
 
   return (
-    <group ref={groupRef} position={position} rotation={[0, rotationY, 0]}>
-      <mesh geometry={legsPairGeo} castShadow>
-        <meshStandardMaterial vertexColors roughness={0.85} />
-      </mesh>
-
-      {role === "barista" ? (
-        <mesh geometry={geos.torsoWaiter} position={[0, 0.88, 0]} castShadow>
-          <meshStandardMaterial vertexColors roughness={0.82} />
-        </mesh>
-      ) : (
-        <mesh geometry={geos.torsoGuest} position={[0, 0.88, 0]} castShadow>
-          <meshStandardMaterial color={outfit.shirt} roughness={0.82} />
-        </mesh>
-      )}
-
-      <mesh ref={headRef} geometry={headGeo} position={[0, 1.4, 0]} castShadow={false}>
-        <meshStandardMaterial vertexColors roughness={0.78} />
-      </mesh>
-
-      <mesh
-        ref={leftArmRef}
-        geometry={role === "queue" && seed % 2 === 0 ? armBent : armStraight}
-        position={[-0.19, 1.38, 0]}
-        castShadow={false}
-      >
-        <meshStandardMaterial vertexColors roughness={0.8} />
-      </mesh>
-      <mesh
-        ref={rightArmRef}
-        geometry={role === "barista" ? armBent : armStraight}
-        position={[0.19, 1.38, 0]}
-        castShadow={false}
-      >
-        <meshStandardMaterial vertexColors roughness={0.8} />
-      </mesh>
-    </group>
+    <mesh geometry={mergedGeo} castShadow={false}>
+      <meshStandardMaterial vertexColors roughness={0.82} />
+    </mesh>
   );
 }
 
@@ -777,17 +775,57 @@ function ArticulatedWaiter({
   const leftLegRef = useRef<THREE.Mesh>(null);
   const rightLegRef = useRef<THREE.Mesh>(null);
   const leftArmRef = useRef<THREE.Mesh>(null);
-  const rightArmRef = useRef<THREE.Group>(null);
-  const serveTrayPropsRef = useRef<THREE.Group>(null);
-  const dirtyTrayPropsRef = useRef<THREE.Group>(null);
+  const serveTrayPropsRef = useRef<THREE.Mesh>(null);
+  const dirtyTrayPropsRef = useRef<THREE.Mesh>(null);
 
-  const headGeo = useMemo(
-    () => geos.headPack(waiterIndex === 0 ? "#1F1B18" : "#3A281E", waiterIndex === 0 ? "#E4C0A4" : "#D6AA88"),
-    [geos, waiterIndex],
-  );
   const legGeo = useMemo(() => geos.standingLeg("#1F2227", "#18181B"), [geos]);
   const armStraight = useMemo(() => geos.armStraight("#F7F5F0", waiterIndex === 0 ? "#E4C0A4" : "#D6AA88"), [geos, waiterIndex]);
-  const armBent = useMemo(() => geos.armBent("#F7F5F0", waiterIndex === 0 ? "#E4C0A4" : "#D6AA88"), [geos, waiterIndex]);
+
+  const { torsoHeadTrayGeo, servePropsGeo, dirtyPropsGeo } = useMemo(() => {
+    const head = geos.headPack(waiterIndex === 0 ? "#1F1B18" : "#3A281E", waiterIndex === 0 ? "#E4C0A4" : "#D6AA88");
+    const arm = geos.armBent("#F7F5F0", waiterIndex === 0 ? "#E4C0A4" : "#D6AA88");
+    const tray = new THREE.CylinderGeometry(0.175, 0.155, 0.02, 10);
+    const torsoHeadTray = mergeVertexColoredGeometries([
+      { geo: geos.torsoWaiter },
+      { geo: head, offset: [0, 0.52, 0] },
+      { geo: arm, offset: [0.19, 0.5, 0] },
+      { geo: tray, offset: [0.21, 0.28, 0.28], tint: "#272422" },
+    ]);
+    tray.dispose();
+
+    const mug = new THREE.CylinderGeometry(0.036, 0.032, 0.08, 7);
+    const pastry = new THREE.CapsuleGeometry(0.028, 0.045, 3, 5);
+    pastry.rotateZ(Math.PI / 2);
+    pastry.rotateY(0.4);
+    const serveProps = mergeColoredGeometries([
+      { geo: mug, color: "#F7F4EE", offset: [-0.045, 0.04, 0.01] },
+      { geo: pastry, color: "#CA8542", offset: [0.055, 0.025, -0.01] },
+    ]);
+    mug.dispose();
+    pastry.dispose();
+
+    const p1 = new THREE.CylinderGeometry(0.105, 0.085, 0.022, 8);
+    const p2 = new THREE.CylinderGeometry(0.095, 0.08, 0.02, 8);
+    const dmug = new THREE.CylinderGeometry(0.035, 0.031, 0.078, 7);
+    const dirtyProps = mergeColoredGeometries([
+      { geo: p1, color: "#D6CFC4", offset: [-0.02, 0.016, 0] },
+      { geo: p2, color: "#CFC8BC", offset: [-0.01, 0.038, 0.01] },
+      { geo: dmug, color: "#D47B52", offset: [0.07, 0.042, -0.02] },
+    ]);
+    p1.dispose();
+    p2.dispose();
+    dmug.dispose();
+
+    return { torsoHeadTrayGeo: torsoHeadTray, servePropsGeo: serveProps, dirtyPropsGeo: dirtyProps };
+  }, [geos, waiterIndex]);
+
+  useEffect(() => {
+    return () => {
+      torsoHeadTrayGeo.dispose();
+      servePropsGeo.dispose();
+      dirtyPropsGeo.dispose();
+    };
+  }, [torsoHeadTrayGeo, servePropsGeo, dirtyPropsGeo]);
 
   const dropInfo = TABLE_TO_DROP[targetTableId] ?? TABLE_TO_DROP.T2;
   const outNodes = useMemo(() => shortestAislePath("PASS", dropInfo.node), [dropInfo.node]);
@@ -939,14 +977,6 @@ function ArticulatedWaiter({
     if (torsoGroupRef.current) {
       torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, bowPitch, 10, dt);
     }
-    if (rightArmRef.current) {
-      rightArmRef.current.rotation.x = THREE.MathUtils.damp(
-        rightArmRef.current.rotation.x,
-        a.phase === "serving" ? -0.22 : -0.06,
-        10,
-        dt,
-      );
-    }
   });
 
   return (
@@ -955,61 +985,28 @@ function ArticulatedWaiter({
         <Line points={outRoute.linePts} color="#EA580C" lineWidth={2.2} transparent opacity={0.78} />
       )}
       <group ref={rootRef} position={[AISLE_NODES.PASS[0], 0, AISLE_NODES.PASS[1]]}>
-        <mesh ref={leftLegRef} geometry={legGeo} position={[-0.085, 0.88, 0]} castShadow>
+        <mesh ref={leftLegRef} geometry={legGeo} position={[-0.085, 0.88, 0]} castShadow={false}>
           <meshStandardMaterial vertexColors roughness={0.85} />
         </mesh>
-        <mesh ref={rightLegRef} geometry={legGeo} position={[0.085, 0.88, 0]} castShadow>
+        <mesh ref={rightLegRef} geometry={legGeo} position={[0.085, 0.88, 0]} castShadow={false}>
           <meshStandardMaterial vertexColors roughness={0.85} />
         </mesh>
 
         <group ref={torsoGroupRef} position={[0, 0.88, 0]}>
-          <mesh geometry={geos.torsoWaiter} castShadow>
-            <meshStandardMaterial vertexColors roughness={0.8} />
-          </mesh>
-          <mesh geometry={headGeo} position={[0, 0.52, 0]} castShadow={false}>
-            <meshStandardMaterial vertexColors roughness={0.78} />
+          <mesh geometry={torsoHeadTrayGeo} castShadow={false}>
+            <meshStandardMaterial vertexColors roughness={0.76} metalness={0.08} />
           </mesh>
           <mesh ref={leftArmRef} geometry={armStraight} position={[-0.19, 0.5, 0]} castShadow={false}>
             <meshStandardMaterial vertexColors roughness={0.8} />
           </mesh>
-          <group ref={rightArmRef} position={[0.19, 0.5, 0]}>
-            <mesh geometry={armBent} castShadow={false}>
-              <meshStandardMaterial vertexColors roughness={0.8} />
-            </mesh>
-            {/* Serving Tray */}
-            <mesh position={[0.02, -0.22, 0.28]} castShadow={false}>
-              <cylinderGeometry args={[0.175, 0.155, 0.02, 12]} />
-              <meshStandardMaterial color="#272422" metalness={0.5} roughness={0.35} />
-            </mesh>
-
-            {/* Serve / Upsell Tray Props: Coffee Mug + Warm Golden Pastry */}
-            <group ref={serveTrayPropsRef} position={[0.02, -0.21, 0.28]}>
-              <mesh position={[-0.045, 0.04, 0.01]} castShadow={false}>
-                <cylinderGeometry args={[0.036, 0.032, 0.08, 8]} />
-                <meshStandardMaterial color="#F7F4EE" roughness={0.3} />
-              </mesh>
-              <mesh position={[0.055, 0.025, -0.01]} rotation={[0, 0.4, Math.PI / 2]} castShadow={false}>
-                <capsuleGeometry args={[0.028, 0.045, 4, 6]} />
-                <meshStandardMaterial color="#CA8542" roughness={0.76} />
-              </mesh>
-            </group>
-
-            {/* Dirty Pickup Tray Props: Stacked Cleared Plates + Terracotta Mug */}
-            <group ref={dirtyTrayPropsRef} position={[0.02, -0.21, 0.28]} visible={false}>
-              <mesh position={[-0.02, 0.016, 0]} castShadow={false}>
-                <cylinderGeometry args={[0.105, 0.085, 0.022, 10]} />
-                <meshStandardMaterial color="#D6CFC4" roughness={0.38} />
-              </mesh>
-              <mesh position={[-0.01, 0.038, 0.01]} castShadow={false}>
-                <cylinderGeometry args={[0.095, 0.08, 0.02, 10]} />
-                <meshStandardMaterial color="#CFC8BC" roughness={0.4} />
-              </mesh>
-              <mesh position={[0.07, 0.042, -0.02]} castShadow={false}>
-                <cylinderGeometry args={[0.035, 0.031, 0.078, 8]} />
-                <meshStandardMaterial color="#D47B52" roughness={0.35} />
-              </mesh>
-            </group>
-          </group>
+          {/* Serve / Upsell Tray Props (1 merged draw call) */}
+          <mesh ref={serveTrayPropsRef} geometry={servePropsGeo} position={[0.21, 0.29, 0.28]} castShadow={false}>
+            <meshStandardMaterial vertexColors roughness={0.55} />
+          </mesh>
+          {/* Dirty Pickup Tray Props (1 merged draw call, mutually exclusive visibility) */}
+          <mesh ref={dirtyTrayPropsRef} geometry={dirtyPropsGeo} position={[0.21, 0.29, 0.28]} visible={false} castShadow={false}>
+            <meshStandardMaterial vertexColors roughness={0.38} />
+          </mesh>
         </group>
       </group>
     </group>
@@ -1093,16 +1090,23 @@ export default function ArticulatedCharacters({
   const queueGuests = Math.max(2, Math.min(queueDepth, 4));
   const showTerracottaPaths = station === 3 || station === 4 || activeDispatches.length > 0;
 
+  const urgentSeatedDiners = useMemo(
+    () => seatedDiners.filter((d) => d.display === "URGENT"),
+    [seatedDiners],
+  );
+
   return (
     <group>
-      {/* Seated Diners dynamically bound to every table's store state */}
-      {seatedDiners.map((d) => (
-        <SeatedDiner
-          key={d.key}
+      {/* ALL seated diner bodies merged into 1 single draw call */}
+      <BatchedSeatedDiners diners={seatedDiners} geos={geos} />
+
+      {/* Urgent seated diners keep articulated hand-raise arm (1 mesh each) */}
+      {urgentSeatedDiners.map((d) => (
+        <UrgentDinerRaisedArm
+          key={`arm-${d.key}`}
           x={d.x}
           z={d.z}
           facingY={d.facingY}
-          display={d.display}
           tableIndex={d.tableIndex}
           seatIndex={d.seatIndex}
           geos={geos}
@@ -1136,26 +1140,8 @@ export default function ArticulatedCharacters({
       {/* Grounded Cashier / Manager behind the POS Counter (y = 0.00, ±60° clamped head, HITL tap trigger) */}
       <CashierCharacter geos={geos} />
 
-      {/* Barista behind the espresso pass (feet on y = 0.00) */}
-      <StandingPerson
-        position={[2.95, 0, -4.92]}
-        rotationY={0}
-        seed={11}
-        role="barista"
-        geos={geos}
-      />
-
-      {/* Exterior Waiting Queue Guests standing outside the glass storefront */}
-      {Array.from({ length: queueGuests }).map((_, i) => (
-        <StandingPerson
-          key={i}
-          position={[-2.1 + i * 0.72, -0.02, 5.52 + (i % 2) * 0.14]}
-          rotationY={Math.PI + (i % 2 === 0 ? 0.18 : -0.14)}
-          seed={20 + i}
-          role="queue"
-          geos={geos}
-        />
-      ))}
+      {/* Barista + Exterior Queue Guests batched into 1 single draw call */}
+      <BatchedStandingPeople queueGuests={queueGuests} geos={geos} />
     </group>
   );
 }
