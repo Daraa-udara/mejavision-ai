@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mejavision-connect-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-04-01",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CONNECT_ROOMS",
+        "class_name": "ConnectRoomDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ConnectRoomDO"]
+    }
+  ],
+  "vars": {
+    // Comma-separated exact allowed web app origins (update for your hosted app origin before deploying)
+    "ALLOWED_ORIGINS": "https://mejavision-ai.dara-1205127.workers.dev,http://localhost:3000,http://localhost:3001,http://127.0.0.1:3000,http://127.0.0.1:3001"
+  }
+}

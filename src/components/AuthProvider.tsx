@@ -126,14 +126,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Fast server-cookie check immediately on mount & route change (zero Firebase SDK needed on `/`)
+  // Fast server-cookie check immediately on mount & route change (skip completely on standalone public /chaos, /connect, and /time-machine demos)
   useEffect(() => {
+    if (
+      pathname === "/chaos" ||
+      pathname === "/connect" ||
+      pathname === "/connect/join" ||
+      pathname === "/time-machine"
+    ) {
+      setLoading(false);
+      return;
+    }
     void refresh();
   }, [pathname, refresh]);
 
-  // Lazily observe Firebase Auth redirect results & token refreshes ONLY on /login or protected routes (never blocking `/` initial load)
+  // Lazily observe Firebase Auth redirect results & token refreshes ONLY on /login or protected routes (never on `/`, `/chaos`, `/connect*`, or `/time-machine`)
   useEffect(() => {
-    if (pathname === "/") return;
+    if (
+      pathname === "/" ||
+      pathname === "/chaos" ||
+      pathname === "/connect" ||
+      pathname === "/connect/join" ||
+      pathname === "/time-machine"
+    )
+      return;
 
     let cancelled = false;
     let unsub: (() => void) | null = null;

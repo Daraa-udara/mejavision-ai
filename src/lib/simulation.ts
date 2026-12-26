@@ -30,6 +30,14 @@ import { MEAL_MINUTES, MINUTE, tableWalkawayMs } from "./timing";
 
 export type SimPhase = "empty" | "seated" | "eating" | "dirty";
 
+export type SimWorldEvent =
+  | { kind: "SEATED"; t: number; tableId: string; guests: number }
+  | { kind: "SERVED"; t: number; tableId: string; guests: number; waitMs: number; slaMet: boolean }
+  | { kind: "LEFT"; t: number; tableId: string; guests: number; revenueIdr: number; wasLongStay: boolean }
+  | { kind: "CLEANED"; t: number; tableId: string; dirtyMs: number }
+  | { kind: "TABLE_WALKAWAY"; t: number; tableId: string; guests: number; lostIdr: number }
+  | { kind: "QUEUE_WALKAWAY"; t: number; guests: number; lostIdr: number };
+
 export interface SimTable {
   id: string;
   name: string;
@@ -43,6 +51,12 @@ export interface SimTable {
   dirtyAt: number;
   priority: KitchenPriority;
   voucher: boolean;
+  /** Optional opt-in override check (IDR) charged once upon departure, then cleared. */
+  checkOverrideIdr?: number;
+  /** True while this seating represents an opt-in long-stay override party. */
+  longStayOverride?: boolean;
+  /** Guards against compounding kitchen priority speed-ups on the same order. */
+  priorityAppliedToOrder?: boolean;
 }
 
 export interface SimConfig {
@@ -53,6 +67,8 @@ export interface SimConfig {
   seed: number;
   rush: boolean;
   assumptions?: RushAssumptions;
+  /** Optional typed event hook (unused by default so zero overhead for existing callers). */
+  onEvent?: (ev: SimWorldEvent) => void;
 }
 
 /** Scenario presets. The preset also picks the arrival curve. */
@@ -228,6 +244,15 @@ export class SimWorld {
   private cooks: Cook[] = [];
   /** Extra staff sent by the copilot (on top of the scenario's waiters). */
   private extraWaiters = 0;
+  /** Opt-in timed base-staff unavailability (e.g. staff shortage incident). */
+  private baseWaiterReduction = 0;
+  /** Opt-in temporary relief runners tracked separately from base roster. */
+  private tempReliefWaiters = 0;
+  /** Opt-in kitchen hold: waiters keep taking orders & queuing tickets, cooks pause starting new ones. */
+  private kitchenHeld = false;
+  /** Exact first-service delivery accumulator (independent of departure-based stats.served). */
+  private firstServiceCount = 0;
+  private firstServiceWaitTotalMs = 0;
   private arrivals: () => number;
   private service: () => number;
   private nextArrivalAt: number;
@@ -270,7 +295,10 @@ export class SimWorld {
   }
 
   private resizeStaff() {
-    const nW = Math.max(1, Math.round(this.a.waiters) + this.extraWaiters);
+    const nW = Math.max(
+      1,
+      Math.round(this.a.waiters) - this.baseWaiterReduction + this.extraWaiters + this.tempReliefWaiters,
+    );
     const nC = Math.max(1, Math.round(this.a.cooks));
     // Adding staff: they start free. Removing: idle ones go first; a busy one
     // hands its job back to the list.
@@ -386,44 +414,75 @@ export class SimWorld {
     tb.guests = guests;
     tb.seatedAt = this.t;
     tb.leaveAt = Infinity;
+    tb.priority = "normal";
+    tb.priorityAppliedToOrder = false;
+    tb.voucher = false;
+    tb.checkOverrideIdr = undefined;
+    tb.longStayOverride = false;
     this.addTask("order", tb.id);
+    this.cfg.onEvent?.({ kind: "SEATED", t: this.t, tableId: tb.id, guests });
   }
 
   private serve(tb: SimTable) {
     const wait = this.t - tb.seatedAt;
+    const slaMet = wait <= this.cfg.slaMs;
     this.stats.slaTotal++;
-    if (wait <= this.cfg.slaMs) this.stats.slaMet++;
+    if (slaMet) this.stats.slaMet++;
+    this.firstServiceCount++;
+    this.firstServiceWaitTotalMs += wait;
     tb.phase = "eating";
+    tb.priority = "normal";
+    tb.priorityAppliedToOrder = false;
     tb.leaveAt = this.t + uni(this.service, ...MEAL_MINUTES) * MINUTE;
+    this.cfg.onEvent?.({ kind: "SERVED", t: this.t, tableId: tb.id, guests: tb.guests, waitMs: wait, slaMet });
   }
 
   private leave(tb: SimTable) {
+    const guests = tb.guests;
+    const wasLongStay = Boolean(tb.longStayOverride);
+    const revenueIdr = tb.checkOverrideIdr !== undefined ? tb.checkOverrideIdr : guests * this.cfg.avgCheckIdr;
     this.stats.served++;
     this.stats.turns++;
-    this.stats.revenueIdr += tb.guests * this.cfg.avgCheckIdr;
+    this.stats.revenueIdr += revenueIdr;
     tb.phase = "dirty";
     tb.dirtyAt = this.t;
     tb.leaveAt = Infinity;
+    tb.checkOverrideIdr = undefined;
+    tb.longStayOverride = false;
+    tb.priority = "normal";
+    tb.priorityAppliedToOrder = false;
     this.addTask("clear", tb.id);
+    this.cfg.onEvent?.({ kind: "LEFT", t: this.t, tableId: tb.id, guests, revenueIdr, wasLongStay });
   }
 
   private clean(tb: SimTable) {
-    this.stats.dirtyIdleMs += this.t - tb.dirtyAt;
+    const dirtyMs = this.t - tb.dirtyAt;
+    this.stats.dirtyIdleMs += dirtyMs;
     this.stats.dirtyCount++;
     tb.phase = "empty";
     tb.guests = 0;
     tb.priority = "normal";
+    tb.priorityAppliedToOrder = false;
     tb.voucher = false;
+    tb.checkOverrideIdr = undefined;
+    tb.longStayOverride = false;
+    this.cfg.onEvent?.({ kind: "CLEANED", t: this.t, tableId: tb.id, dirtyMs });
   }
 
   private walkaway(tb: SimTable) {
+    const guests = tb.guests;
+    const lostIdr = guests * this.cfg.avgCheckIdr;
     this.dropWork(tb.id);
     this.stats.walkaways++;
-    this.stats.lostRevenueIdr += tb.guests * this.cfg.avgCheckIdr;
+    this.stats.lostRevenueIdr += lostIdr;
     tb.phase = "empty";
     tb.guests = 0;
     tb.priority = "normal";
+    tb.priorityAppliedToOrder = false;
     tb.voucher = false;
+    tb.checkOverrideIdr = undefined;
+    tb.longStayOverride = false;
+    this.cfg.onEvent?.({ kind: "TABLE_WALKAWAY", t: this.t, tableId: tb.id, guests, lostIdr });
   }
 
   /** Seated guests with nothing served leave after this long (about twice the SLA). */
@@ -449,7 +508,10 @@ export class SimWorld {
       // A party already eating finishes the rest of its meal.
       tb.leaveAt = f.phase === "eating" ? this.t + Math.max(2 * MINUTE, uni(this.service, ...MEAL_MINUTES) * MINUTE - f.sinceMs) : Infinity;
       tb.priority = "normal";
+      tb.priorityAppliedToOrder = false;
       tb.voucher = false;
+      tb.checkOverrideIdr = undefined;
+      tb.longStayOverride = false;
       if (f.phase === "seated") this.addTask("order", tb.id);
       if (f.phase === "dirty") this.addTask("clear", tb.id);
     }
@@ -498,6 +560,7 @@ export class SimWorld {
         this.stats.walkaways++;
         this.stats.lostRevenueIdr += lost;
         this.stats.queueLostIdr += lost;
+        this.cfg.onEvent?.({ kind: "QUEUE_WALKAWAY", t: this.t, guests: p.guests, lostIdr: lost });
       } else keep.push(p);
     }
     this.queue = keep;
@@ -538,14 +601,16 @@ export class SimWorld {
       c.ticket = null;
       if (tb?.phase === "seated") this.addTask("deliver", tb.id);
     }
-    // Free cooks start the next order.
-    for (const c of this.cooks) {
-      if (c.ticket || this.kitchen.length === 0) continue;
-      const i = this.pickTicket();
-      if (i < 0) break;
-      const [ticket] = this.kitchen.splice(i, 1);
-      c.ticket = ticket;
-      c.doneAt = this.t + ticket.cookMs;
+    // Free cooks start the next order (unless kitchen hold is active).
+    if (!this.kitchenHeld) {
+      for (const c of this.cooks) {
+        if (c.ticket || this.kitchen.length === 0) continue;
+        const i = this.pickTicket();
+        if (i < 0) break;
+        const [ticket] = this.kitchen.splice(i, 1);
+        c.ticket = ticket;
+        c.doneAt = this.t + ticket.cookMs;
+      }
     }
     // Free waiters take the next job they know about.
     for (const w of this.waiters) {
@@ -600,6 +665,109 @@ export class SimWorld {
     void _zone;
     this.extraWaiters = Math.min(3, this.extraWaiters + 1);
     this.resizeStaff();
+    this.updateStats();
+  }
+
+  // -------------------------------------------------------------------------
+  // Opt-in Timed Incident & Recovery Hooks (disabled unless explicitly called)
+  // -------------------------------------------------------------------------
+
+  /** Append additional parties to the door queue at current time without altering existing arrivals. */
+  appendQueuedParties(partySizes: readonly number[]) {
+    for (const raw of partySizes) {
+      const guests = Math.max(1, Math.round(raw));
+      this.queue.push({ guests, arrivedAt: this.t });
+    }
+    this.updateStats();
+  }
+
+  /** Hold or resume starting new kitchen tickets while waiters continue taking orders. */
+  setKitchenHold(held: boolean) {
+    this.kitchenHeld = held;
+    this.updateStats();
+  }
+
+  isKitchenHeld(): boolean {
+    return this.kitchenHeld;
+  }
+
+  getKitchenQueue(): readonly { table: string; queuedAt: number; cookMs: number }[] {
+    return this.kitchen;
+  }
+
+  /** Temporarily mark base waiters unavailable (e.g. staff shortage incident). */
+  setBaseWaiterReduction(unavailable: number) {
+    const maxUnavailable = Math.max(0, Math.round(this.a.waiters) - 1);
+    this.baseWaiterReduction = Math.max(0, Math.min(maxUnavailable, Math.round(unavailable)));
+    this.resizeStaff();
+    this.updateStats();
+  }
+
+  /** Set temporary relief runner count explicitly (so expiry cleanly removes only the relief capacity). */
+  setTempReliefWaiters(relief: number) {
+    this.tempReliefWaiters = Math.max(0, Math.min(3, Math.round(relief)));
+    this.resizeStaff();
+    this.updateStats();
+  }
+
+  getWaiterBreakdown() {
+    const base = Math.max(1, Math.round(this.a.waiters));
+    return {
+      base,
+      unavailable: this.baseWaiterReduction,
+      relief: this.tempReliefWaiters,
+      active: this.waiters.length,
+    };
+  }
+
+  /**
+   * Model an already-eating table with an explicit elapsed dwell, remaining time
+   * until departure, and one-time check override. Cleared automatically on departure.
+   */
+  setEatingOverride(
+    id: string,
+    opts: { elapsedMs: number; remainingMs: number; checkIdr: number },
+  ): boolean {
+    const tb = this.table(id);
+    if (!tb || tb.phase !== "eating") return false;
+    tb.seatedAt = this.t - Math.max(0, opts.elapsedMs);
+    tb.leaveAt = this.t + Math.max(STEP_MS, opts.remainingMs);
+    tb.checkOverrideIdr = Math.max(0, Math.round(opts.checkIdr));
+    tb.longStayOverride = true;
+    this.updateStats();
+    return true;
+  }
+
+  /**
+   * Apply kitchen priority ONCE for a seated party's current order.
+   * Repeated calls for the same seating are rejected so cooking speed never compounds
+   * and priority never leaks into the next seating. Respects active kitchen holds.
+   */
+  applyOrderPriorityOnce(id: string, level: Exclude<KitchenPriority, "normal">): boolean {
+    const tb = this.table(id);
+    if (!tb || tb.phase !== "seated" || tb.priorityAppliedToOrder) return false;
+    tb.priority = level;
+    tb.priorityAppliedToOrder = true;
+    const mult = level === "critical" ? 0.4 : 0.6;
+    for (const ticket of this.kitchen) {
+      if (ticket.table === id) {
+        ticket.cookMs = Math.max(STEP_MS, ticket.cookMs * mult);
+      }
+    }
+    for (const c of this.cooks) {
+      if (c.ticket?.table === id) {
+        c.doneAt = this.t + Math.max(0, c.doneAt - this.t) * mult;
+      }
+    }
+    return true;
+  }
+
+  /** Exact first-service delivery count and total seating-to-delivery wait (includes pre-start elapsed wait). */
+  getDeliveryMetrics(): { count: number; totalWaitMs: number } {
+    return {
+      count: this.firstServiceCount,
+      totalWaitMs: this.firstServiceWaitTotalMs,
+    };
   }
 
   // -------------------------------------------------------------------------

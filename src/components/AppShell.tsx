@@ -10,6 +10,8 @@ import {
   ArrowLeft,
   BarChart3,
   ChevronDown,
+  Flame,
+  History,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -26,6 +28,9 @@ const DASHBOARD_LINKS = [
   { href: "/dashboard", label: "Command Center", icon: LayoutDashboard },
   { href: "/analytics", label: "Analytics", icon: BarChart3 },
   { href: "/staff", label: "Staff View", icon: Smartphone },
+  { href: "/chaos", label: "Chaos Mode", icon: Flame },
+  { href: "/connect", label: "Connect", icon: Smartphone },
+  { href: "/time-machine", label: "Time Machine", icon: History },
 ];
 
 const LANDING_ANCHORS = [
@@ -324,10 +329,142 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
   );
 }
 
+function ChaosShell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="min-h-screen bg-[#F6F6F4] text-[#18181B]">
+      <header className="sticky top-0 z-40 h-12 border-b border-[#DFDAD2] bg-white">
+        <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <BrandMark href="/" compact />
+            <span className="h-4 w-px bg-[#DFDAD2]" aria-hidden />
+            <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold tracking-tight text-[#18181B] sm:text-sm">
+              <Flame className="h-3.5 w-3.5 text-[#EA580C]" />
+              Chaos Mode
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="hidden items-center gap-1.5 rounded-full border border-[#DFDAD2] bg-[#F6F6F4] px-2.5 py-0.5 text-[11px] font-medium text-[#4E4844] md:inline-flex">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#EA580C]" aria-hidden />
+              Simulation · No live operations affected
+            </span>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#DFDAD2] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              <span>Overview</span>
+            </Link>
+            <Link
+              href="/dashboard"
+              className="hidden items-center gap-1 rounded-lg bg-[#18181B] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#EA580C] sm:inline-flex"
+            >
+              <span>Dashboard</span>
+            </Link>
+          </div>
+        </div>
+      </header>
+      <main className="relative z-10">{children}</main>
+    </div>
+  );
+}
+
+function ConnectShell({ children, isJoin }: { children: React.ReactNode; isJoin: boolean }) {
+  if (isJoin) {
+    return (
+      <div className="min-h-screen bg-[#F6F6F4] text-[#18181B]">
+        <main className="relative z-10">{children}</main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F6F6F4] text-[#18181B]">
+      <header className="sticky top-0 z-40 h-12 border-b border-[#DFDAD2] bg-white">
+        <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <BrandMark href="/" compact />
+            <span className="h-4 w-px bg-[#DFDAD2]" aria-hidden />
+            <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold tracking-tight text-[#18181B] sm:text-sm">
+              <Smartphone className="h-3.5 w-3.5 text-[#EA580C]" />
+              Connect
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="hidden items-center gap-1.5 rounded-full border border-[#DFDAD2] bg-[#F6F6F4] px-2.5 py-0.5 text-[11px] font-medium text-[#4E4844] md:inline-flex">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#EA580C]" aria-hidden />
+              Simulated restaurant · No real orders or payments
+            </span>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#DFDAD2] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              <span>Overview</span>
+            </Link>
+            <Link
+              href="/dashboard"
+              className="hidden items-center gap-1 rounded-lg bg-[#18181B] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#EA580C] sm:inline-flex"
+            >
+              <span>Dashboard</span>
+            </Link>
+          </div>
+        </div>
+      </header>
+      <main className="relative z-10">{children}</main>
+    </div>
+  );
+}
+
+function TimeMachineShell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="min-h-screen bg-[#F6F6F4] text-[#18181B]">
+      <header className="sticky top-0 z-40 h-12 border-b border-[#DFDAD2] bg-white">
+        <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <BrandMark href="/" compact />
+            <span className="h-4 w-px bg-[#DFDAD2]" aria-hidden />
+            <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold tracking-tight text-[#18181B] sm:text-sm">
+              <History className="h-3.5 w-3.5 text-[#EA580C]" />
+              Time Machine
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="hidden items-center gap-1.5 rounded-full border border-[#DFDAD2] bg-[#F6F6F4] px-2.5 py-0.5 text-[11px] font-medium text-[#4E4844] md:inline-flex">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#EA580C]" aria-hidden />
+              Simulated shift · Original vs. What if
+            </span>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#DFDAD2] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              <span>Overview</span>
+            </Link>
+            <Link
+              href="/dashboard"
+              className="hidden items-center gap-1 rounded-lg bg-[#18181B] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#EA580C] sm:inline-flex"
+            >
+              <span>Dashboard</span>
+            </Link>
+          </div>
+        </div>
+      </header>
+      <main className="relative z-10">{children}</main>
+    </div>
+  );
+}
+
 function ShellRouter({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const isLanding = path === "/";
   const isLogin = path === "/login";
+  const isChaos = path === "/chaos";
+  const isConnect = path === "/connect";
+  const isConnectJoin = path === "/connect/join";
+  const isTimeMachine = path === "/time-machine";
 
   // Keep passive preview telemetry alive for the 3D Tour on the public landing page.
   useEffect(() => {
@@ -346,6 +483,18 @@ function ShellRouter({ children }: { children: React.ReactNode }) {
     }, 900);
     return () => clearTimeout(t);
   }, [isLanding]);
+
+  if (isChaos) {
+    return <ChaosShell>{children}</ChaosShell>;
+  }
+
+  if (isConnect || isConnectJoin) {
+    return <ConnectShell isJoin={isConnectJoin}>{children}</ConnectShell>;
+  }
+
+  if (isTimeMachine) {
+    return <TimeMachineShell>{children}</TimeMachineShell>;
+  }
 
   if (isLanding || isLogin) {
     return (

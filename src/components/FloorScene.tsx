@@ -6,7 +6,7 @@
 // dishes after they leave), where each waiter is working, what is on the
 // stove and at the pass, and who is waiting at the door.
 
-import { memo } from "react";
+import { memo, useId } from "react";
 import type { DisplayStatus, ROI, SimScene, SimStage, TableState } from "@/lib/types";
 
 export const SCENE_W = 1000;
@@ -178,6 +178,11 @@ function workSpot(b: { x: number; y: number; w: number; h: number }) {
 }
 
 function FloorScene({ tables, scene, queueDepth, aiMode, selected, onTable }: Props) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const idWood = `fs-wood-${uid}`;
+  const idTile = `fs-tile-${uid}`;
+  const idTable = `fs-table-${uid}`;
+  const idLamp = `fs-lamp-${uid}`;
   const byId = new Map(tables.map((s) => [s.t.id, s]));
   const waiters = scene?.waiters ?? [];
   const cooks = scene?.cooks ?? [null, null];
@@ -193,20 +198,20 @@ function FloorScene({ tables, scene, queueDepth, aiMode, selected, onTable }: Pr
       aria-label="Restaurant floor plan, seen from above"
     >
       <defs>
-        <pattern id="fs-wood" width="160" height="28" patternUnits="userSpaceOnUse">
+        <pattern id={idWood} width="160" height="28" patternUnits="userSpaceOnUse">
           <rect width="160" height="28" fill="#E8D5B7" />
           <rect y="14" width="160" height="14" fill="#E3CEAD" />
           <path d="M0 13.5H160M0 27.5H160M100 0V14M40 14V28" stroke="#D2B990" strokeWidth="1" />
         </pattern>
-        <pattern id="fs-tile" width="22" height="22" patternUnits="userSpaceOnUse">
+        <pattern id={idTile} width="22" height="22" patternUnits="userSpaceOnUse">
           <rect width="22" height="22" fill="#E7E5E4" />
           <path d="M22 0H0V22" fill="none" stroke="#D6D3D1" strokeWidth="1" />
         </pattern>
-        <linearGradient id="fs-table" x1="0" y1="0" x2="1" y2="1">
+        <linearGradient id={idTable} x1="0" y1="0" x2="1" y2="1">
           <stop offset="0" stopColor="#C08A5B" />
           <stop offset="1" stopColor="#A87447" />
         </linearGradient>
-        <radialGradient id="fs-lamp">
+        <radialGradient id={idLamp}>
           <stop offset="0" stopColor="#FDBA74" stopOpacity="0.55" />
           <stop offset="1" stopColor="#FDBA74" stopOpacity="0" />
         </radialGradient>
@@ -214,8 +219,8 @@ function FloorScene({ tables, scene, queueDepth, aiMode, selected, onTable }: Pr
 
       {/* Room shell and floors */}
       <rect width={SCENE_W} height={SCENE_H} fill="#D9D4CC" />
-      <rect x={12} y={12} width={SCENE_W - 24} height={SCENE_H - 24} fill="url(#fs-wood)" />
-      <rect x={612} y={12} width={376} height={96} fill="url(#fs-tile)" />
+      <rect x={12} y={12} width={SCENE_W - 24} height={SCENE_H - 24} fill={`url(#${idWood})`} />
+      <rect x={612} y={12} width={376} height={96} fill={`url(#${idTile})`} />
 
       {/* Windows on the left wall */}
       {[170, 300, 430].map((y) => (
@@ -280,7 +285,7 @@ function FloorScene({ tables, scene, queueDepth, aiMode, selected, onTable }: Pr
       <rect x={932} y={36} width={36} height={24} rx={3} fill="#D97706" opacity={0.7} />
       {/* The pass, with heat lamps over dishes ready to go */}
       <rect x={612} y={104} width={376} height={18} rx={3} fill="#CBD5E1" stroke="#94A3B8" />
-      {atPass > 0 && <ellipse cx={800} cy={113} rx={180} ry={26} fill="url(#fs-lamp)" />}
+      {atPass > 0 && <ellipse cx={800} cy={113} rx={180} ry={26} fill={`url(#${idLamp})`} />}
       {Array.from({ length: Math.min(atPass * 2, 14) }).map((_, i) => (
         <g key={i}>
           <circle cx={640 + i * 24} cy={113} r={7.5} fill="#FFFFFF" stroke="#E5E7EB" />
@@ -388,7 +393,7 @@ function FloorScene({ tables, scene, queueDepth, aiMode, selected, onTable }: Pr
 
             {/* Table top (flat offset shadow replaces expensive SVG feDropShadow filter) */}
             <rect x={b.x + 2} y={b.y + 3} width={b.w} height={b.h} rx={8} fill="#000000" opacity={0.14} />
-            <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={8} fill="url(#fs-table)" stroke="#7C5532" strokeWidth={1.5} />
+            <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={8} fill={`url(#${idTable})`} stroke="#7C5532" strokeWidth={1.5} />
             <path d={`M${b.x + 8} ${b.y + b.h * 0.35}H${b.x + b.w - 8}M${b.x + 8} ${b.y + b.h * 0.68}H${b.x + b.w - 8}`} stroke="#9A6A3F" strokeOpacity={0.35} />
 
             {/* Place items for each seat: on the table edge in front of that chair */}
