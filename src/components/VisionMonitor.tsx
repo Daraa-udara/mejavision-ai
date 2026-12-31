@@ -142,8 +142,18 @@ const sameZones = (a: Quad[], b: Quad[]) =>
   a.length === b.length && a.every((q, i) => q.every((p, j) => Math.abs(p.x - b[i][j].x) < 0.002 && Math.abs(p.y - b[i][j].y) < 0.002));
 const quadSig = (t: TableState) => `${t.id}:${quadOf(t).map((p) => `${p.x.toFixed(3)},${p.y.toFixed(3)}`).join(";")}`;
 
+import type { CameraConnectionStatus } from "@/lib/dashboard/uxHelpers";
+
 /** The AI dish check (server route). Silent on any failure: the camera works without it. */
-export default function VisionMonitor({ mode }: { mode: Mode }) {
+export default function VisionMonitor({
+  mode,
+  onCameraStatusChange,
+  hideEmbeddedAlerts = false,
+}: {
+  mode: Mode;
+  onCameraStatusChange?: (status: CameraConnectionStatus) => void;
+  hideEmbeddedAlerts?: boolean;
+}) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -1210,6 +1220,29 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
   const selTable = tables.find((t) => t.id === selected) ?? (tables.length === 1 ? tables[0] : null);
   const selSurface = selTable ? engineRef.current?.surfaceOf(selTable.id) : undefined;
 
+  // Report honest camera connection state to the dashboard header (never says "Live" without a stream).
+  useEffect(() => {
+    if (!onCameraStatusChange) return;
+    if (mode !== "webcam") {
+      onCameraStatusChange("disconnected");
+      return;
+    }
+    if (camState === "starting") {
+      onCameraStatusChange("starting");
+      return;
+    }
+    if (camState === "lost") {
+      onCameraStatusChange("lost");
+      return;
+    }
+    if (!hasVideo) {
+      const denied = Boolean(camError && /denied|blocked|permission|not allowed/i.test(camError));
+      onCameraStatusChange(denied ? "denied" : "disconnected");
+      return;
+    }
+    onCameraStatusChange(tables.length === 0 ? "no_zones" : "live");
+  }, [mode, camState, hasVideo, camError, tables.length, onCameraStatusChange]);
+
   const statusChip =
     vision.modelStatus === "ready" ? (
       <span
@@ -1217,17 +1250,20 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         title={diag?.fallback ? `Fallback model: D-FINE could not load on this device. ${diag.fallbackReason ?? ""}`.trim() : diag?.fallbackReason}
       >
         <span className={`h-1.5 w-1.5 rounded-full ${diag?.fallback ? "bg-amber-500" : "bg-emerald-600"}`} />
-        {diag?.model || "Detector"} · {diag?.backend || vision.backend}
+        {debug ? `${diag?.model || "Detector"} · ${diag?.backend || vision.backend}` : "Detector ready"}
         {diag?.fallback ? " · fallback" : ""}
       </span>
     ) : vision.modelStatus === "loading" ? (
-      <span className="chip border border-amber-300 bg-amber-50 text-amber-800">
+      <span
+        className="chip border border-amber-300 bg-amber-50 text-amber-800"
+        title={diag?.progress ?? "Loading on-device table detector"}
+      >
         <Loader2 className="h-3 w-3 animate-spin" />
-        {diag?.progress ?? "Loading model"}
+        {debug ? (diag?.progress ?? "Loading model") : "Loading table detector…"}
       </span>
     ) : vision.modelStatus === "error" ? (
       <span className="chip border border-red-300 bg-red-50 text-red-800" title={vision.error ?? ""}>
-        Model offline
+        Detector offline
         <button
           className="ml-1 font-semibold underline underline-offset-2"
           onClick={() => {
@@ -1957,7 +1993,7 @@ export default function VisionMonitor({ mode }: { mode: Mode }) {
         )}
       </div>
       )}
-      <SlaAlerts />
+      {!hideEmbeddedAlerts && <SlaAlerts />}
       {debug && hasVideo && tables.length > 0 && (
         <TableEvidence
           tables={tables}

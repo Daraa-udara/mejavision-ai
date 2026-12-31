@@ -18,11 +18,13 @@ const timeOfDay = (mins: number) => `${String(Math.floor(mins / 60) % 24).padSta
 import RushChart from "./RushChart";
 import FloorScene, { toSceneRoi } from "./FloorScene";
 
+import { TABLE_ACTION_META } from "@/lib/dashboard/uxHelpers";
+
 const ACTIONS: { ev: ManualEvent; label: string; from: TableState["status"][] }[] = [
-  { ev: "seat", label: "Seat Guests", from: ["AVAILABLE"] },
-  { ev: "serve", label: "Serve Food", from: ["WAITING", "URGENT"] },
-  { ev: "leave", label: "Guests Leave (Dirty)", from: ["DINING"] },
-  { ev: "clean", label: "Clean Table", from: ["DIRTY"] },
+  { ev: "seat", label: TABLE_ACTION_META.seat.label, from: ["AVAILABLE"] },
+  { ev: "serve", label: TABLE_ACTION_META.serve.label, from: ["WAITING", "URGENT"] },
+  { ev: "leave", label: TABLE_ACTION_META.leave.label, from: ["DINING"] },
+  { ev: "clean", label: TABLE_ACTION_META.clean.label, from: ["DIRTY"] },
 ];
 
 function Compare({ ai, manual }: { ai: SimStats; manual: SimStats }) {
@@ -236,19 +238,38 @@ function menuPlacement(roi: { x: number; y: number; w: number; h: number }): Rea
   return vars as React.CSSProperties;
 }
 
-export default function SimulationBoard() {
+export default function SimulationBoard({
+  selectedTableId,
+  onSelectTable,
+  onRequestReset,
+  startButtonRef,
+}: {
+  selectedTableId?: string | null;
+  onSelectTable?: (id: string | null) => void;
+  onRequestReset?: () => void;
+  startButtonRef?: React.RefObject<HTMLButtonElement | null>;
+} = {}) {
   const tables = useFloorStore((s) => s.tables);
   const clock = useFloorStore((s) => s.clock);
   const sim = useFloorStore((s) => s.sim);
   const settings = useFloorStore((s) => s.settings);
   const speed = settings.demoSpeed;
   const sla = settings.slaSeconds;
-  const [menu, setMenu] = useState<string | null>(null);
+  const [internalMenu, setInternalMenu] = useState<string | null>(null);
+  const controlled = onSelectTable !== undefined;
+  const activeSelection = controlled ? (selectedTableId ?? null) : internalMenu;
   const shown = sim.aiMode ? sim.ai : sim.manual;
 
-  const handleTableToggle = useCallback((id: string) => {
-    setMenu((cur) => (cur === id ? null : id));
-  }, []);
+  const handleTableToggle = useCallback(
+    (id: string) => {
+      if (controlled) {
+        onSelectTable(selectedTableId === id ? null : id);
+      } else {
+        setInternalMenu((cur) => (cur === id ? null : id));
+      }
+    },
+    [controlled, onSelectTable, selectedTableId],
+  );
 
   const sceneTables = useMemo(
     () =>
@@ -274,24 +295,28 @@ export default function SimulationBoard() {
 
   return (
     <div className="space-y-2.5">
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-2">
         <button
-          className={`${sim.running ? "btn-ghost" : "btn-primary"} !px-2.5 !py-1 !text-[11px]`}
+          ref={startButtonRef}
+          type="button"
+          className={`${sim.running ? "btn-ghost" : "btn-primary"} min-h-[36px] !px-3 !py-1.5 text-xs`}
           onClick={() => floorEngine.setSimRunning(!sim.running)}
         >
-          {sim.running ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-          {sim.running ? "Pause" : "Run Rush Sim"}
+          {sim.running ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+          {sim.running ? "Pause shift" : "Start shift"}
         </button>
 
-        <div className="flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5">
+        <div className="flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5" role="group" aria-label="Simulation speed">
           {SIM_SPEEDS.map((v) => {
             const active = speed === v;
             return (
               <button
                 key={v}
+                type="button"
                 onClick={() => updateSettings({ demoSpeed: v })}
                 title={speedHint(v)}
-                className={`relative rounded-lg px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
+                aria-pressed={active}
+                className={`relative rounded-lg px-2 py-1 font-mono text-[11px] font-semibold transition-colors ${
                   active ? "text-white" : "text-zinc-600 hover:text-zinc-950"
                 }`}
               >
@@ -308,54 +333,76 @@ export default function SimulationBoard() {
           })}
         </div>
 
-        <button className="btn-ghost !px-2.5 !py-1 !text-[11px]" onClick={() => floorEngine.resetSim()}>
-          <RotateCcw className="h-3 w-3" />
+        <button
+          type="button"
+          className="btn-ghost min-h-[36px] !px-2.5 !py-1.5 text-xs"
+          onClick={() => (onRequestReset ? onRequestReset() : floorEngine.resetSim())}
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
           Reset
         </button>
 
-        <div className="ml-auto flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5 text-[11px] font-semibold">
-          <button
-            onClick={() => floorEngine.setSimAiMode(true)}
-            title="With MejaVision AI"
-            className={`relative flex items-center gap-1 rounded-lg px-2 py-0.5 transition-colors ${
-              sim.aiMode ? "text-white" : "text-zinc-600 hover:text-zinc-950"
-            }`}
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <span className="hidden text-[11px] font-medium text-zinc-500 xl:inline">Compare view:</span>
+          <div
+            className="flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5 text-[11px] font-semibold"
+            role="radiogroup"
+            aria-label="Comparison view"
           >
-            {sim.aiMode && (
-              <motion.span
-                layoutId="sim-world-pill"
-                transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                className="absolute inset-0 rounded-lg bg-[#18181B]"
-              />
-            )}
-            <Sparkles className="relative z-10 h-3 w-3 text-[#10B981]" />
-            <span className="relative z-10">With AI</span>
-          </button>
-          <button
-            onClick={() => floorEngine.setSimAiMode(false)}
-            title="Without AI (Manual)"
-            className={`relative flex items-center gap-1 rounded-lg px-2 py-0.5 transition-colors ${
-              !sim.aiMode ? "text-white" : "text-zinc-600 hover:text-zinc-950"
-            }`}
-          >
-            {!sim.aiMode && (
-              <motion.span
-                layoutId="sim-world-pill"
-                transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                className="absolute inset-0 rounded-lg bg-[#DC2626]"
-              />
-            )}
-            <Hand className="relative z-10 h-3 w-3" />
-            <span className="relative z-10">Manual</span>
-          </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={sim.aiMode}
+              onClick={() => floorEngine.setSimAiMode(true)}
+              title="View the AI-assisted dining floor. The manual world keeps running in parallel."
+              className={`relative flex items-center gap-1 rounded-lg px-2.5 py-1 transition-colors ${
+                sim.aiMode ? "text-white" : "text-zinc-600 hover:text-zinc-950"
+              }`}
+            >
+              {sim.aiMode && (
+                <motion.span
+                  layoutId="sim-world-pill"
+                  transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 rounded-lg bg-[#18181B]"
+                />
+              )}
+              <Sparkles className="relative z-10 h-3 w-3 text-[#10B981]" />
+              <span className="relative z-10">With AI</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!sim.aiMode}
+              onClick={() => floorEngine.setSimAiMode(false)}
+              title="View the manual (no-AI) dining floor on identical arrivals. Nothing restarts."
+              className={`relative flex items-center gap-1 rounded-lg px-2.5 py-1 transition-colors ${
+                !sim.aiMode ? "text-white" : "text-zinc-600 hover:text-zinc-950"
+              }`}
+            >
+              {!sim.aiMode && (
+                <motion.span
+                  layoutId="sim-world-pill"
+                  transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 rounded-lg bg-[#DC2626]"
+                />
+              )}
+              <Hand className="relative z-10 h-3 w-3" />
+              <span className="relative z-10">Manual</span>
+            </button>
+          </div>
         </div>
       </div>
+
+      <p className="text-[11px] text-zinc-600">
+        <strong className="font-semibold text-zinc-800">Comparison view:</strong>{" "}
+        Showing the <strong>{sim.aiMode ? "With AI" : "Manual (no AI)"}</strong> dining room. Both worlds run in parallel on the same guest arrivals — switching views does not reset your shift.
+      </p>
 
       <ScenarioPanel />
       <RushStatus stats={shown} preset={settings.rush.preset} />
 
       {/* Illustrated top-down floor plan: everything on it follows the simulation */}
-      <p className="-mb-1 text-[11px] text-zinc-500 sm:hidden">Swipe sideways to see the whole floor.</p>
+      <p className="-mb-1 text-[11px] text-zinc-500 sm:hidden">Swipe sideways inside the floor plan to pan. Tap any table to inspect actions.</p>
       <div className="relative overflow-hidden rounded-xl border border-black/[0.09] bg-[#D9D4CC]">
         <div className="overflow-x-auto">
           <FloorScene
@@ -363,14 +410,14 @@ export default function SimulationBoard() {
             scene={sim.scene}
             queueDepth={sim.queueDepth}
             aiMode={sim.aiMode}
-            selected={menu}
+            selected={activeSelection}
             onTable={handleTableToggle}
           />
         </div>
 
         <AnimatePresence>
-          {menu && (() => {
-            const t = tables.find((x) => x.id === menu);
+          {!controlled && internalMenu && (() => {
+            const t = tables.find((x) => x.id === internalMenu);
             if (!t) return null;
             const disp = getDisplayStatus(t, clock, settings, sim.queueDepth);
             const meta = getStatusMeta(disp);
@@ -388,7 +435,7 @@ export default function SimulationBoard() {
                   <span>
                     {t.name} · <span style={{ color: meta.hex }}>{meta.label}</span>
                   </span>
-                  <button onClick={() => setMenu(null)} aria-label="Close menu" className="rounded px-1 text-zinc-400 hover:text-zinc-900">
+                  <button type="button" onClick={() => setInternalMenu(null)} aria-label="Close menu" className="rounded px-1 text-zinc-400 hover:text-zinc-900">
                     ✕
                   </button>
                 </div>
@@ -396,10 +443,11 @@ export default function SimulationBoard() {
                   {ACTIONS.map((a) => (
                     <button
                       key={a.ev}
+                      type="button"
                       disabled={!a.from.includes(t.status)}
                       onClick={() => {
                         sendCommand({ kind: "table", tableId: t.id, event: a.ev, actor: "manager" });
-                        setMenu(null);
+                        setInternalMenu(null);
                       }}
                       className="block w-full rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-zinc-800 transition-colors hover:bg-black/[0.06] disabled:text-zinc-300 disabled:hover:bg-transparent"
                     >

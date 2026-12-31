@@ -3,37 +3,30 @@
 import { useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  AlertTriangle,
   Bot,
   BrainCircuit,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   CircleAlert,
   Flag,
   Hand,
+  Info,
   ListTree,
   Loader2,
   PauseCircle,
   Send,
+  ShieldCheck,
   Sparkles,
   Wrench,
 } from "lucide-react";
-import type {
-  AgentAction,
-  AgentResponse,
-  AgentSession,
-  Decision,
-  PendingAction,
-  TraceKind,
-  TraceStep,
-} from "@/lib/agent/protocol";
-import { assessAction, parseBudgetIdr } from "@/lib/agent/tools";
-import { floorEngine } from "@/lib/floorEngine";
-import { audit } from "@/lib/store";
-import { useFloorStore } from "@/store/useFloorStore";
-import HitlCard, { type CardDecision } from "./HitlCard";
+import type { TraceKind, TraceStep } from "@/lib/agent/protocol";
+import { useDashboardAgent } from "@/components/dashboard/DashboardAgentContext";
+import HitlCard from "./HitlCard";
 
 const PRESETS = [
-  "Run Floor & Cashflow Audit: recover overtime low-yield tables and SLA breaches",
+  "Recover overtime low-yield tables and SLA breaches",
   "Protect SLA compliance while keeping overtime payroll under Rp300,000",
   "Clear dirty tables and handle Zone A bottlenecks with hospitality-first upsells",
 ];
@@ -56,16 +49,12 @@ function TraceRow({ s }: { s: TraceStep }) {
   const expandable = Boolean(s.detail || s.data);
 
   return (
-    <motion.li
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-      className="relative pl-6"
-    >
+    <li className="relative pl-6">
       <span className="absolute left-0 top-0.5 grid h-4 w-4 place-items-center">
         <Icon className={`h-3.5 w-3.5 ${tone}`} />
       </span>
       <button
+        type="button"
         className={`text-left text-[11px] font-medium leading-snug ${tone} ${
           expandable ? "hover:underline" : "cursor-default"
         }`}
@@ -100,253 +89,283 @@ function TraceRow({ s }: { s: TraceStep }) {
           </motion.pre>
         )}
       </AnimatePresence>
-    </motion.li>
+    </li>
   );
 }
 
-export default function AgentCopilotPanel() {
-  const [goal, setGoal] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [trace, setTrace] = useState<TraceStep[]>([]);
-  const [pending, setPending] = useState<PendingAction[]>([]);
-  const [decisions, setDecisions] = useState<Record<string, CardDecision>>({});
-  const [engine, setEngine] = useState<string | null>(null);
-  const sessionRef = useRef<AgentSession | null>(null);
-  const decisionsRef = useRef<Record<string, CardDecision>>({});
-  const resumingRef = useRef(false);
-  const budgetRef = useRef<number | null>(null);
+export default function AgentCopilotPanel({ embedded = false }: { embedded?: boolean }) {
+  const {
+    goal,
+    setGoal,
+    busy,
+    status,
+    engine,
+    trace,
+    pending,
+    decisions,
+    autoExecuted,
+    summary,
+    suggestedNextStep,
+    error,
+    lastNotice,
+    pendingReplaceGoal,
+    requestAudit,
+    cancelPendingReplace,
+    decideCard,
+    recomputeCard,
+  } = useDashboardAgent();
+
+  const [traceOpen, setTraceOpen] = useState(false);
   const listRef = useRef<HTMLOListElement>(null);
 
-  const reveal = async (steps: TraceStep[]) => {
-    for (const s of steps) {
-      setTrace((t) => [...t, s]);
-      requestAnimationFrame(() =>
-        listRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
-      );
-      await new Promise((r) => setTimeout(r, 120));
-    }
-  };
-
-  const handle = async (res: AgentResponse) => {
-    setEngine(res.engine === "local" ? "local reasoner" : (res.model ?? res.engine));
-    for (const a of res.autoActions) {
-      try {
-        const assessed = assessAction("auto", a, floorEngine.snapshot(), "", null);
-        floorEngine.applyAgentAction(a, {
-          approvedBy: "agent",
-          costIdr: 0,
-          protectedIdr: assessed.protectedIdr,
-          title: assessed.title,
-        });
-      } catch {
-        // Table vanished between planning and execution; skip safely.
-      }
-    }
-    await reveal(res.trace);
-    for (const p of res.pending) audit("agent", "hitl_drafted", `${p.title} · awaiting manager approval`);
-    sessionRef.current = res.session;
-    decisionsRef.current = {};
-    resumingRef.current = false;
-    setPending(res.pending);
-    setDecisions({});
-  };
-
-  const call = async (body: object) => {
-    const r = await fetch("/api/agent", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const json = (await r.json()) as AgentResponse | { error: string };
-    if (!("trace" in json)) throw new Error(json.error);
-    return json;
-  };
-
-  const run = async (g: string) => {
-    if (busy) return;
-    setBusy(true);
-    setTrace([]);
-    setPending([]);
-    setDecisions({});
-    budgetRef.current = parseBudgetIdr(g);
-    audit("manager", "agent_goal", g || "Run Floor & Cashflow Audit");
-    try {
-      await handle(await call({ goal: g, snapshot: floorEngine.snapshot() }));
-    } catch (e) {
-      setTrace((t) => [
-        ...t,
-        {
-          id: `e${Date.now()}`,
-          kind: "error",
-          title: "Agent request failed",
-          detail: e instanceof Error ? e.message : String(e),
-        },
-      ]);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const decide = async (p: PendingAction, d: CardDecision) => {
-    const action = d.modified ? ({ tool: p.action.tool, input: d.modified } as AgentAction) : p.action;
-    if (d.approved) {
-      const assessed = d.modified
-        ? assessAction(p.toolUseId, action, floorEngine.snapshot(), p.reasoning, budgetRef.current)
-        : p;
-      floorEngine.applyAgentAction(action, {
-        approvedBy: "manager",
-        costIdr: assessed.costIdr,
-        protectedIdr: assessed.protectedIdr,
-        title: assessed.title + (d.modified ? " (modified)" : ""),
-      });
-    } else {
-      if (d.markVipExempt && "table_id" in p.action.input) {
-        useFloorStore.getState().markVipExempt(p.action.input.table_id, true, "manager");
-      }
-      audit(
-        "manager",
-        d.markVipExempt ? "hitl_rejected_vip_exempt" : "hitl_rejected",
-        `${p.title}${d.note ? ` · "${d.note}"` : ""}`,
-      );
-    }
-
-    if (decisionsRef.current[p.toolUseId]) return;
-    const next = { ...decisionsRef.current, [p.toolUseId]: d };
-    decisionsRef.current = next;
-    setDecisions(next);
-
-    if (pending.every((x) => next[x.toolUseId]) && sessionRef.current && !resumingRef.current) {
-      resumingRef.current = true;
-      setBusy(true);
-      try {
-        const payload: Decision[] = pending.map((x) => ({
-          toolUseId: x.toolUseId,
-          approved: next[x.toolUseId].approved,
-          modifiedInput: next[x.toolUseId].modified,
-          markVipExempt: next[x.toolUseId].markVipExempt,
-          note: next[x.toolUseId].note,
-        }));
-        await handle(
-          await call({ session: sessionRef.current, decisions: payload, snapshot: floorEngine.snapshot() }),
-        );
-      } catch (e) {
-        setTrace((t) => [
-          ...t,
-          {
-            id: `r${Date.now()}`,
-            kind: "error",
-            title: "Resume failed",
-            detail: e instanceof Error ? e.message : String(e),
-          },
-        ]);
-      } finally {
-        setBusy(false);
-      }
-    }
-  };
-
-  const open = pending.filter((p) => !decisions[p.toolUseId]).length;
+  const openPendingCount = pending.filter((p) => !decisions[p.toolUseId]).length;
 
   return (
-    <section className="panel flex flex-col p-4">
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="panel-title flex items-center gap-2 !text-zinc-900">
+    <section
+      className={embedded ? "flex flex-col space-y-3" : "panel flex flex-col space-y-3 p-4"}
+      aria-label="AI Copilot and approvals"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
           <span className="grid h-6 w-6 place-items-center rounded-lg bg-[#18181B] text-white">
             <Bot className="h-3.5 w-3.5" />
           </span>
-          Agentic HITL Copilot
-        </h2>
+          <h2 className="text-xs font-bold uppercase tracking-wide text-zinc-900">
+            AI Operations Copilot
+          </h2>
+        </div>
         {engine && (
-          <span className="chip border border-black/[0.08] bg-[#F6F6F4] text-zinc-700">
+          <span className="rounded-full border border-black/[0.08] bg-[#F6F6F4] px-2 py-0.5 text-[10.5px] font-medium text-zinc-600">
             {engine}
           </span>
         )}
       </div>
 
-      <button className="btn-primary mb-2 w-full !py-2" disabled={busy} onClick={() => void run("")}>
-        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-[#EA580C]" />}
-        Run Floor &amp; Cashflow Audit
-      </button>
-
-      <form
-        className="flex gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void run(goal);
-        }}
-      >
-        <input
-          value={goal}
-          onChange={(e) => setGoal(e.target.value)}
-          placeholder="Give the agent an operational goal…"
-          aria-label="Operational goal for the agent"
-          maxLength={500}
-          className="min-w-0 flex-1 rounded-xl border border-black/[0.12] bg-[#F6F6F4] px-3 py-1.5 text-xs text-zinc-900 placeholder:text-zinc-500 outline-none transition-colors focus:border-[#18181B] focus:bg-white"
-        />
-        <button className="btn-ghost !px-2.5" disabled={busy || !goal.trim()} aria-label="Send goal">
-          <Send className="h-3.5 w-3.5" />
-        </button>
-      </form>
-
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {PRESETS.map((p) => (
-          <button
-            key={p}
-            disabled={busy}
-            onClick={() => {
-              setGoal(p);
-              void run(p);
-            }}
-            className="rounded-lg border border-black/[0.08] bg-[#F6F6F4] px-2 py-1 text-left text-[10.5px] leading-snug text-zinc-600 transition-colors hover:border-[#18181B]/30 hover:bg-white hover:text-zinc-900 disabled:opacity-40"
-          >
-            {p}
-          </button>
-        ))}
+      {/* Explicit pre-execution disclosure */}
+      <div className="rounded-xl border border-zinc-200 bg-[#F6F6F4] p-2.5 text-[11px] leading-relaxed text-zinc-700">
+        <div className="flex items-start gap-2">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#EA580C]" />
+          <div>
+            <strong className="font-semibold text-zinc-900">What happens when you run an audit:</strong>{" "}
+            AI checks all tables and may raise urgent <strong>kitchen prep priority</strong> automatically (low-stakes, reversible). Vouchers, upsells, policy reminders, and staff moves <strong>always pause for your approval</strong>.
+          </div>
+        </div>
       </div>
 
-      <AnimatePresence>
-        {open > 0 && (
-          <motion.div
-            initial={{ opacity: 0, y: -6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            className="mt-3 flex items-center gap-2 rounded-xl border border-amber-500/45 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"
-          >
-            <PauseCircle className="h-4 w-4 shrink-0 text-amber-600" />
-            HITL Gate Paused · {open} action{open > 1 ? "s" : ""} awaiting your authorization
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Primary audit trigger + goal form */}
+      <div className="space-y-2">
+        <button
+          type="button"
+          className="btn-primary min-h-[40px] w-full justify-center text-xs"
+          disabled={busy}
+          onClick={() => void requestAudit("")}
+        >
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-[#EA580C]" />}
+          {busy ? "Analyzing floor & cashflow…" : "Run Floor & Cashflow Audit"}
+        </button>
 
-      {pending.length > 0 && (
-        <div className="mt-2.5 space-y-2.5">
-          {pending.map((p) => (
-            <HitlCard
-              key={p.toolUseId}
-              p={p}
-              decision={decisions[p.toolUseId]}
-              onDecide={(d) => void decide(p, d)}
-              recompute={(a) => assessAction(p.toolUseId, a, floorEngine.snapshot(), p.reasoning, budgetRef.current)}
-            />
+        <form
+          className="flex gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void requestAudit(goal);
+          }}
+        >
+          <input
+            value={goal}
+            onChange={(e) => setGoal(e.target.value)}
+            placeholder="Optional focus (e.g. keep payroll under Rp300,000)…"
+            aria-label="Operational goal for AI Copilot"
+            maxLength={500}
+            className="min-w-0 flex-1 rounded-xl border border-black/[0.12] bg-[#F6F6F4] px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-500 outline-none transition-colors focus:border-[#18181B] focus:bg-white"
+          />
+          <button
+            type="submit"
+            className="btn-ghost min-h-[38px] !px-3"
+            disabled={busy || !goal.trim()}
+            aria-label="Run custom goal"
+          >
+            <Send className="h-3.5 w-3.5" />
+          </button>
+        </form>
+
+        <div className="flex flex-wrap gap-1.5">
+          {PRESETS.map((p) => (
+            <button
+              key={p}
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setGoal(p);
+                void requestAudit(p);
+              }}
+              className="rounded-lg border border-black/[0.08] bg-white px-2 py-1 text-left text-[10.5px] leading-snug text-zinc-600 transition-colors hover:border-[#18181B]/30 hover:bg-[#F6F6F4] hover:text-zinc-900 disabled:opacity-40"
+            >
+              {p}
+            </button>
           ))}
+        </div>
+      </div>
+
+      {/* Guard against replacing unreviewed pending decisions */}
+      {pendingReplaceGoal !== null && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-400 bg-amber-50 p-3 text-xs text-amber-950"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div className="flex-1">
+              <div className="font-semibold">
+                You still have {openPendingCount} unreviewed approval{openPendingCount === 1 ? "" : "s"}
+              </div>
+              <p className="mt-0.5 text-[11px] text-amber-900">
+                Starting a new audit will discard the pending proposals below without applying them.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={cancelPendingReplace}
+                  className="btn-ghost min-h-[34px] !bg-white px-3 text-[11px]"
+                >
+                  Keep pending approvals
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void requestAudit(pendingReplaceGoal, { force: true })}
+                  className="btn-primary min-h-[34px] px-3 text-[11px]"
+                >
+                  Discard &amp; run new audit
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
-      <div className="mt-4 flex items-center justify-between border-t border-black/[0.06] pt-3">
-        <span className="panel-title">Reasoning &amp; Tool-Call Trace</span>
-        {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#EA580C]" />}
-      </div>
+      {/* Status notices & errors */}
+      {lastNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900"
+        >
+          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+          <span>{lastNotice}</span>
+        </div>
+      )}
 
-      <ol ref={listRef} className="mt-2.5 max-h-[380px] space-y-2.5 overflow-y-auto pr-1">
-        {trace.length === 0 && !busy && (
-          <li className="rounded-xl border border-black/[0.06] bg-[#F6F6F4] p-2.5 text-[11px] leading-relaxed text-zinc-600">
-            Click <strong>Run Floor &amp; Cashflow Audit</strong> to watch the agent inspect Edge-CV telemetry, cross-check POS bills &amp; opportunity cost, and pause at HITL approval gates before committing any action.
-          </li>
+      {error && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900"
+        >
+          <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Section 1: Already done by AI */}
+      {autoExecuted.length > 0 && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-emerald-900">
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+            Already done by AI ({autoExecuted.length})
+          </div>
+          <ul className="mt-1.5 space-y-1 text-xs text-emerald-950">
+            {autoExecuted.map((item) => (
+              <li key={item.id} className="flex items-start gap-1.5">
+                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-600" aria-hidden />
+                <span>{item.summary}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Section 2: Waiting for your approval */}
+      {pending.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/70 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
+            <span className="flex items-center gap-1.5">
+              <PauseCircle className="h-4 w-4 shrink-0 text-amber-700" />
+              Waiting for your approval
+            </span>
+            <span className="rounded-full bg-amber-700 px-2 py-0.5 font-mono text-[10.5px] font-bold text-white">
+              {openPendingCount} open
+            </span>
+          </div>
+
+          <div className="space-y-2.5">
+            {pending.map((p) => (
+              <HitlCard
+                key={p.toolUseId}
+                p={p}
+                decision={decisions[p.toolUseId]}
+                onDecide={(d) => void decideCard(p, d)}
+                recompute={(a) => recomputeCard(p, a)}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Section 3: Outcome / No-action / Suggested next step */}
+      {status === "idle" && pending.length === 0 && autoExecuted.length === 0 && (
+        <div className="rounded-xl border border-dashed border-zinc-300 bg-[#F6F6F4] p-3 text-xs leading-relaxed text-zinc-600">
+          <strong className="font-semibold text-zinc-900">Ready when you are.</strong> Press{" "}
+          <strong>Run Floor &amp; Cashflow Audit</strong> to scan active tables for service delays, dirty resets, or low-spend overtime tables.
+        </div>
+      )}
+
+      {status === "analyzing" && (
+        <div className="flex items-center gap-2 rounded-xl border border-zinc-200 bg-[#F6F6F4] p-3 text-xs text-zinc-700">
+          <Loader2 className="h-4 w-4 animate-spin text-[#EA580C]" />
+          Inspecting floor timers, POS estimates, and staff roster…
+        </div>
+      )}
+
+      {(summary || suggestedNextStep) && status !== "analyzing" && (
+        <div className="rounded-xl border border-zinc-200 bg-white p-3 text-xs">
+          <div className="text-[10.5px] font-bold uppercase tracking-wide text-zinc-500">
+            {status === "no_action"
+              ? "No approval needed"
+              : status === "completed"
+                ? "Audit outcome & next step"
+                : "Suggested next step"}
+          </div>
+          {summary && <p className="mt-1 font-medium text-zinc-900">{summary}</p>}
+          {suggestedNextStep && <p className="mt-1 text-zinc-600">{suggestedNextStep}</p>}
+        </div>
+      )}
+
+      {/* Collapsible Reasoning & Tool-Call Trace (technical details on demand) */}
+      <div className="border-t border-black/[0.06] pt-2.5">
+        <button
+          type="button"
+          onClick={() => setTraceOpen((v) => !v)}
+          aria-expanded={traceOpen}
+          className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-left text-[11px] font-semibold uppercase tracking-wide text-zinc-600 hover:text-zinc-950"
+        >
+          <span className="flex items-center gap-1.5">
+            {traceOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            Reasoning &amp; tool trace ({trace.length})
+          </span>
+          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#EA580C]" />}
+        </button>
+
+        {traceOpen && (
+          <ol ref={listRef} className="mt-2 max-h-[300px] space-y-2 overflow-y-auto pr-1">
+            {trace.length === 0 ? (
+              <li className="rounded-lg bg-[#F6F6F4] p-2.5 text-[11px] text-zinc-500">
+                No tool calls recorded yet. Run an audit to inspect every tool input and result.
+              </li>
+            ) : (
+              trace.map((s) => <TraceRow key={s.id} s={s} />)
+            )}
+          </ol>
         )}
-        {trace.map((s) => (
-          <TraceRow key={s.id} s={s} />
-        ))}
-      </ol>
+      </div>
     </section>
   );
 }
