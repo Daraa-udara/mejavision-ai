@@ -47,7 +47,7 @@ function Compare({ ai, manual }: { ai: SimStats; manual: SimStats }) {
   return (
     <div className="panel-subtle p-3.5">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <span className="panel-title">Live A/B · identical guest arrivals</span>
+        <span className="panel-title !text-[13px] !text-zinc-600">Side by side · the same guests arrive in both</span>
         <span className="chip border border-emerald-300 bg-emerald-50 text-emerald-800">
           <TrendingUp className="h-3 w-3" />
           AI advantage {formatIdrShort(Math.max(0, delta))}
@@ -353,6 +353,11 @@ export default function SimulationBoard() {
 
       <ScenarioPanel />
       <RushStatus stats={shown} preset={settings.rush.preset} />
+      {!sim.running && shown.simMs === 0 && (
+        <p className="rounded-lg border border-amber-300/70 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">
+          This is an example floor, not live data. Press <b>Run Rush Sim</b> to play a 2-hour lunch rush with MejaVision and without it, then compare the results below.
+        </p>
+      )}
 
       {/* Illustrated top-down floor plan: everything on it follows the simulation */}
       <p className="-mb-1 text-[11px] text-zinc-500 sm:hidden">Swipe sideways to see the whole floor.</p>
@@ -446,7 +451,7 @@ export function SimulationAnalytics() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-full bg-[#0D9488]" />
-          <h2 className="panel-title !text-zinc-800">2D Rush A/B Comparison · With AI vs. Without AI</h2>
+          <h2 className="panel-title">Lunch rush: with MejaVision vs. without</h2>
         </div>
         <span className="font-mono text-[11px] text-zinc-500">
           Sim time {formatClock(ai.simMs)}

@@ -17,11 +17,11 @@ import { formatClock, formatIdrShort } from "@/lib/economics";
 import type { ManualEvent, Settings, TableState } from "@/lib/types";
 
 const NEXT: Partial<Record<TableState["status"], { ev: ManualEvent; label: string }>> = {
-  AVAILABLE: { ev: "seat", label: "Seat Guests" },
-  WAITING: { ev: "serve", label: "Serve Food" },
-  URGENT: { ev: "serve", label: "Serve Now" },
-  DINING: { ev: "leave", label: "Guests Left" },
-  DIRTY: { ev: "clean", label: "Clean Table" },
+  AVAILABLE: { ev: "seat", label: "Mark seated" },
+  WAITING: { ev: "serve", label: "Mark served" },
+  URGENT: { ev: "serve", label: "Mark served" },
+  DINING: { ev: "leave", label: "Mark guests left" },
+  DIRTY: { ev: "clean", label: "Mark cleaned" },
 };
 
 const TableCard = memo(function TableCard({
@@ -71,7 +71,7 @@ const TableCard = memo(function TableCard({
             {t.name}
           </div>
           <span
-            className={`chip border ${compact ? "!px-1.5 !py-0.5 !text-[9px]" : ""} ${
+            className={`chip border ${compact ? "!px-1.5 !py-0.5 !text-[10.5px]" : ""} ${
               isUrgent
                 ? "border-red-600/40 bg-red-100 text-red-800"
                 : isLowYield
@@ -100,21 +100,21 @@ const TableCard = memo(function TableCard({
               {isLowYield ? `${dwellMins}m` : formatClock(ms)}
             </div>
             {waiting && (
-              <div className="font-mono text-[9.5px] font-semibold text-zinc-600">
+              <div className="font-mono text-[11px] font-semibold text-zinc-600">
                 SLA {formatMinutes(slaMs)}
               </div>
             )}
             {overdue && (
-              <div className="text-[9.5px] font-bold text-red-700">Reset overdue ({">"}{LIMITS.resetTargetMinutes}m)</div>
+              <div className="text-[11px] font-bold text-red-700">Reset overdue ({">"}{LIMITS.resetTargetMinutes}m)</div>
             )}
             {t.posBillIdr > 0 && (
-              <div className="font-mono text-[9.5px] font-semibold text-zinc-600">
+              <div className="font-mono text-[11px] font-semibold text-zinc-600">
                 POS {t.posEstimated && <span title="No till connected: guests × average check">est. </span>}
                 {formatIdrShort(t.posBillIdr)}
               </div>
             )}
           </div>
-          <div className="text-right text-[9.5px] leading-tight text-zinc-500">
+          <div className="text-right text-[11px] leading-tight text-zinc-500">
             <div className="font-semibold text-zinc-700">Zone {t.zone}</div>
             <div className="mt-0.5 flex items-center justify-end gap-1 font-mono">
               <Users className="h-3 w-3 text-zinc-400" />
@@ -160,15 +160,11 @@ const TableCard = memo(function TableCard({
 
       {next && (
         <button
-          className={`w-full rounded-lg text-[10.5px] font-semibold transition-colors active:scale-[0.98] ${
-            compact ? "mt-1.5 py-1" : "mt-2 py-1.5"
-          } ${
-            isUrgent
-              ? "bg-[#DC2626] text-white hover:bg-red-700"
-              : "border border-black/10 bg-[#F6F6F4] text-zinc-800 hover:bg-[#18181B] hover:text-white"
-          }`}
+          className={`self-end rounded-md px-1.5 py-0.5 text-[11px] font-medium underline-offset-2 transition-colors hover:bg-black/5 hover:underline ${
+            compact ? "mt-1" : "mt-2"
+          } ${isUrgent ? "text-red-700" : "text-zinc-500 hover:text-zinc-900"}`}
           onClick={() => sendCommand({ kind: "table", tableId: t.id, event: next.ev, actor: "manager" })}
-          title="Manual override (logged to the audit trail)"
+          title="Correct the AI by hand (saved to the activity log)"
         >
           {next.label}
         </button>
@@ -191,13 +187,13 @@ export default function FloorTelemetry({ layout = "default" }: { layout?: "defau
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-[#10B981]" />
-            <h2 className="panel-title !text-zinc-800">Live Floor Telemetry</h2>
+            <h2 className="panel-title">Tables right now</h2>
           </div>
           <span className="chip border border-black/[0.07] bg-[#F6F6F4] font-mono text-zinc-700">
             {tables.length} tables
           </span>
         </div>
-        <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[9.5px] font-medium text-zinc-600">
+        <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[11px] font-medium text-zinc-600">
           {(["AVAILABLE", "WAITING", "URGENT", "DINING", "DIRTY"] as const).map((k) => (
             <span key={k} className="flex items-center gap-1">
               <span className="h-2 w-2 rounded-full" style={{ backgroundColor: STATUS_META[k].hex }} />
@@ -215,7 +211,7 @@ export default function FloorTelemetry({ layout = "default" }: { layout?: "defau
         <div className="grid flex-1 place-items-center rounded-xl border border-dashed border-black/15 bg-[#F6F6F4] p-8 text-center text-sm text-zinc-500">
           {source === "sim"
             ? "No tables."
-            : "No table zones locked yet — run Auto-Scan or draw zones on the video."}
+            : "No tables yet. The AI is looking for tables in the picture, or use + Add Table on the video."}
         </div>
       ) : (
         <div

@@ -163,7 +163,7 @@ function LiveSessionBanner() {
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 font-display text-sm font-bold text-zinc-900">
           <ShieldCheck className="h-4 w-4 text-emerald-700" />
-          Live Session Telemetry (Synced with 3D Tour, Command Center &amp; Staff View)
+          This session so far (measured, same numbers as the Command Center)
         </div>
         <span className="chip border border-emerald-500/30 bg-white text-emerald-800">
           {ledger.length} HITL Actions Executed
@@ -386,13 +386,13 @@ export default function AnalyticsPage() {
       <div className="panel flex flex-wrap items-center justify-between gap-4 p-4 md:p-5">
         <div>
           <div className="flex items-center gap-2">
-            <span className="panel-title !text-[#EA580C]">Simulated Live Telemetry · Economic Model</span>
+            <span className="panel-title !text-xs !text-[#EA580C]">Economic model · projection</span>
           </div>
           <h1 className="mt-0.5 font-display text-2xl font-bold tracking-tight text-zinc-900">
             Economic &amp; SLA Analytics
           </h1>
           <p className="mt-0.5 text-sm text-zinc-500">
-            Manual operations vs. MejaVision AI · dynamically derived from your live Zustand floor store and transparent assumptions.
+            Manual operations vs. MejaVision AI. The cards and charts below are projections from the assumptions you set here, not measurements.
           </p>
         </div>
         <div className="flex flex-wrap gap-3 text-xs">

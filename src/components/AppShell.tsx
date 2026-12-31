@@ -300,10 +300,10 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
           <div className="hidden items-center gap-2 lg:flex">
             <span
               className="chip border border-emerald-600/20 bg-emerald-50 text-emerald-800"
-              title="Edge CV runs 100% in-browser. No video frames or facial data ever leave the device."
+              title="Table detection runs in this browser. Video is never uploaded and there is no face recognition. Optional: AI Dish Verify sends one small table picture when the camera cannot see a dish."
             >
               <Lock className="h-3 w-3 text-emerald-600" />
-              Privacy-by-Design
+              On-device AI
             </span>
           </div>
 

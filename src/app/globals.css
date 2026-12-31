@@ -84,7 +84,7 @@ h3,
 }
 
 @utility panel-title {
-  @apply text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6E6761];
+  @apply text-sm font-semibold tracking-tight text-zinc-900;
 }
 
 /* ---------- UI Controls (Strict Matte Charcoal #18181B Separation) ---------- */

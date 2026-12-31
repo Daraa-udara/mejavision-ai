@@ -319,30 +319,35 @@ export function verifyAuditChain(entries: AuditEntry[]): boolean {
   return true;
 }
 
+/** Placeholder time of the start entry until the browser stamps it (see freshBootAudit). */
+export const BOOT_WALL = 0;
+
+function bootDetail(zones: number): string {
+  return zones > 0
+    ? `Floor engine online · ${zones} table zone${zones === 1 ? "" : "s"} mapped (on-device)`
+    : "Floor engine online · waiting for table zones (on-device)";
+}
+
+// The server and the browser both build the first state, so its start entry
+// carries a fixed placeholder time; the engine stamps it with the real time
+// when it starts in the browser (an entry from 2024 would sort before today's).
 function createInitialAudit(zones: number): AuditEntry[] {
-  const e1 = buildAuditEntry(
-    undefined,
-    "system",
-    "floor_bootstrapped",
-    `Edge CV telemetry online · ${zones} table zone${zones === 1 ? "" : "s"} mapped (Privacy-by-Design local mode)`,
-    1733720000000,
-  );
-  const e2 = buildAuditEntry(
-    e1,
-    "agent",
-    "cashflow_flag",
-    "Meja 2 flagged LOW_YIELD/OVERTIME · 142m dwell vs Rp28.000 POS bill (< Rp50.000/2h policy)",
-    1733720015000,
-  );
-  return [e1, e2];
+  return [buildAuditEntry(undefined, "system", "floor_bootstrapped", bootDetail(zones), BOOT_WALL)];
+}
+
+/** The start entry again, stamped now: only while the log holds nothing else. */
+export function freshBootAudit(zones: number, wall = Date.now()): AuditEntry[] {
+  return [buildAuditEntry(undefined, "system", "floor_bootstrapped", bootDetail(zones), wall)];
 }
 
 function initialStateData(): AppState {
-  const tables = buildShowcaseTables(DEFAULT_SETTINGS.tableCount, 0);
+  // A first visit opens on the café CCTV demo: its zones arrive with the
+  // video, so there are no tables yet. The simulator builds its own floor.
+  const tables: TableState[] = [];
   return {
     rev: 0,
     wall: 0,
-    source: "sim",
+    source: "demo",
     clock: 0,
     tables,
     settings: DEFAULT_SETTINGS,
@@ -350,17 +355,7 @@ function initialStateData(): AppState {
     events: [],
     ledger: [],
     audit: createInitialAudit(tables.length),
-    kpis: {
-      revenueIdr: 3_094_000,
-      lostRevenueIdr: 255_000,
-      slaMet: 12,
-      slaTotal: 14,
-      walkaways: 1,
-      turns: 14,
-      waitMsTotal: 14 * 8.5 * MINUTE,
-      dirtyIdleMsTotal: 11 * 4 * MINUTE,
-      dirtyCleanCount: 11,
-    },
+    kpis: emptyKpis(),
     sim: {
       running: false,
       aiMode: true,
@@ -539,7 +534,6 @@ export function startSync() {
         useFloorStore.setState((cur) => ({
           ...initialStateData(),
           settings,
-          tables: buildShowcaseTables(settings.tableCount, 0),
           audit: Array.isArray(saved.audit) && saved.audit.length ? saved.audit : cur.audit,
           rev: cur.rev + 1,
         }));
@@ -547,8 +541,8 @@ export function startSync() {
         const cur = useFloorStore.getState();
         useFloorStore.setState({
           ...saved,
-          // Older saves may hold a removed input mode (e.g. "upload"): fall back to the simulator.
-          source: saved.source === "demo" || saved.source === "webcam" || saved.source === "sim" ? saved.source : "sim",
+          // Older saves may hold a removed input mode (e.g. "upload"): fall back to the CCTV demo.
+          source: saved.source === "demo" || saved.source === "webcam" || saved.source === "sim" ? saved.source : "demo",
           settings: migrateSettings(saved.settings),
           // Saves from older versions lack newer simulator fields.
           sim: {

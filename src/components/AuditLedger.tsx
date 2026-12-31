@@ -63,7 +63,7 @@ export default function AuditLedger() {
                 ? "border-emerald-300 bg-emerald-50 text-emerald-800"
                 : "border-red-300 bg-red-50 text-red-800"
             }`}
-            title="Each entry hashes the previous one (FNV-1a chain)"
+            title="Each entry is sealed with the one before it, so any later edit shows up"
           >
             {valid ? <ShieldCheck className="h-3 w-3" /> : <ShieldX className="h-3 w-3" />}
             {valid ? "chain verified" : "chain broken"}

@@ -1,115 +1,73 @@
 "use client";
 
 import { useFloorStore } from "@/store/useFloorStore";
-import { isTableLowYield, tableOpportunityCostIdr } from "@/lib/status";
 import { formatClock, formatIdrShort } from "@/lib/economics";
+import { formatMinutes } from "@/lib/timing";
 
-function Kpi({
-  label,
-  value,
-  sub,
-  tone,
-  accent,
-}: {
-  label: string;
-  value: string;
-  sub?: string;
-  tone: string;
-  accent: string;
-}) {
+// Four plain-language numbers. Colour only says good (green) or bad
+// (red/amber); a number with nothing measured yet stays grey.
+function Kpi({ label, value, sub, tone = "text-zinc-900" }: { label: string; value: string; sub: string; tone?: string }) {
   return (
-    <div className="panel relative overflow-hidden !rounded-xl px-3 py-2 transition-shadow hover:shadow-md">
-      <div className={`absolute inset-x-0 top-0 h-[3px] ${accent}`} />
-      <div className="truncate text-[9.5px] font-semibold uppercase tracking-[0.08em] text-zinc-500">
-        {label}
+    <div className="panel !rounded-xl px-3.5 py-2.5">
+      <div className="truncate text-xs font-medium text-zinc-500">{label}</div>
+      <div className={`mt-0.5 font-mono text-lg font-bold tabular-nums tracking-tight ${tone}`}>{value}</div>
+      <div className="line-clamp-2 text-[11px] leading-snug text-zinc-500 lg:truncate" title={sub}>
+        {sub}
       </div>
-      <div className={`mt-0.5 font-mono text-[15px] font-bold tabular-nums tracking-tight ${tone}`}>
-        {value}
-      </div>
-      {sub && <div className="truncate text-[10px] text-zinc-500">{sub}</div>}
     </div>
   );
 }
 
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
 export default function KpiStrip() {
   const k = useFloorStore((s) => s.kpis);
   const ledger = useFloorStore((s) => s.ledger);
-  const tables = useFloorStore((s) => s.tables);
-  const clock = useFloorStore((s) => s.clock);
   const settings = useFloorStore((s) => s.settings);
-  const queueDepth = useFloorStore((s) => s.sim.queueDepth);
   const source = useFloorStore((s) => s.source);
   const allTurns = useFloorStore((s) => s.turns);
 
   const sla = k.slaTotal ? Math.round((k.slaMet / k.slaTotal) * 100) : null;
-  const avgDirty = k.dirtyCleanCount ? k.dirtyIdleMsTotal / k.dirtyCleanCount : 0;
   const cost = ledger.reduce((a, l) => a + l.costIdr, 0);
   const prot = ledger.reduce((a, l) => a + l.protectedIdr, 0);
-  const lowYieldCount = tables.filter((t) => isTableLowYield(t, clock, settings, queueDepth)).length;
-  const oppCost = tables.reduce(
-    (acc, t) => acc + tableOpportunityCostIdr(t, clock, settings, queueDepth),
-    0,
-  );
-  // Camera: completed turns measured from the video (this source only).
+  // Camera: completed visits measured from the video (this source only).
   const turns = source === "sim" ? [] : allTurns.filter((t) => t.source === source);
-  const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
-  const served = turns.filter((t) => t.served);
-  const cleaned = turns.filter((t) => t.cleaningSec > 0);
-  const breached = turns.filter((t) => t.slaBreached).length;
+  const dine = turns.filter((t) => t.served).map((t) => t.diningSec * 1000);
+  const avgDine = dine.length ? dine.reduce((a, b) => a + b, 0) / dine.length : 0;
+
+  const served =
+    source === "sim"
+      ? plural(k.turns, "table") + " served"
+      : `${plural(k.turns, "table")} served · estimated from avg bill${dine.length ? ` · avg meal ${formatClock(avgDine)}` : ""}`;
 
   return (
-    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+    <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+      <Kpi label="Revenue this session" value={formatIdrShort(k.revenueIdr)} sub={served} />
       <Kpi
-        label="Session Revenue"
-        value={formatIdrShort(k.revenueIdr)}
-        sub={source === "sim" ? `${k.turns} turns · live store` : `${k.turns} turns · est. from avg check`}
-        tone="text-emerald-700"
-        accent="bg-[#10B981]"
-      />
-      <Kpi
-        label="Walk-Away Loss"
+        label="Lost to walk-outs"
         value={formatIdrShort(k.lostRevenueIdr)}
-        sub={`${k.walkaways} walk-aways`}
-        tone="text-red-700"
-        accent="bg-[#DC2626]"
+        sub={k.walkaways ? `${plural(k.walkaways, "group")} left without a table` : "Nobody has left without a table"}
+        tone={k.lostRevenueIdr > 0 ? "text-red-700" : "text-zinc-900"}
       />
       <Kpi
-        label="SLA Compliance"
+        label="Served on time"
         value={sla === null ? "—" : `${sla}%`}
-        sub={`${k.slaMet}/${k.slaTotal} served in SLA`}
-        tone={sla === null || sla >= 85 ? "text-cyan-700" : "text-amber-700"}
-        accent={sla === null || sla >= 85 ? "bg-[#06B6D4]" : "bg-[#F59E0B]"}
+        sub={
+          k.slaTotal
+            ? `${k.slaMet} of ${k.slaTotal} tables got food within ${formatMinutes(settings.slaSeconds * 1000)}`
+            : `Target: food within ${formatMinutes(settings.slaSeconds * 1000)}`
+        }
+        tone={sla === null ? "text-zinc-400" : sla >= 85 ? "text-emerald-700" : "text-amber-700"}
       />
       <Kpi
-        label="Low-Yield Opp. Cost"
-        value={formatIdrShort(oppCost)}
-        sub={`${lowYieldCount} overtime table(s)`}
-        tone="text-violet-700"
-        accent="bg-[#7C3AED]"
-      />
-      {turns.length ? (
-        <Kpi
-          label="Camera Turns"
-          value={`${turns.length} turn${turns.length === 1 ? "" : "s"}`}
-          sub={`avg wait ${formatClock(avg(served.map((t) => t.waitSec * 1000)))} · dine ${formatClock(avg(served.map((t) => t.diningSec * 1000)))} · clean ${formatClock(avg(cleaned.map((t) => t.cleaningSec * 1000)))} · ${breached} past SLA`}
-          tone={breached ? "text-amber-800" : "text-emerald-700"}
-          accent={breached ? "bg-[#D97706]" : "bg-[#10B981]"}
-        />
-      ) : (
-        <Kpi
-          label="Avg Dirty Idle"
-          value={formatClock(avgDirty)}
-          sub={`${k.dirtyCleanCount} resets logged`}
-          tone="text-amber-800"
-          accent="bg-[#D97706]"
-        />
-      )}
-      <Kpi
-        label="Agent HITL ROI"
-        value={cost ? `${(prot / cost).toFixed(1)}×` : prot > 0 ? "∞" : "—"}
-        sub={`${formatIdrShort(cost)} → ${formatIdrShort(prot)}`}
-        tone="text-zinc-900"
-        accent="bg-[#18181B]"
+        label="Saved by the AI agent"
+        value={ledger.length ? formatIdrShort(prot) : "—"}
+        sub={
+          ledger.length
+            ? `${plural(ledger.length, "action")}${cost ? ` · cost ${formatIdrShort(cost)}` : " · no cost"}`
+            : "Run the AI agent below to see savings"
+        }
+        tone={ledger.length ? (prot > cost ? "text-emerald-700" : "text-zinc-900") : "text-zinc-400"}
       />
     </div>
   );

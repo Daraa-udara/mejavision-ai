@@ -250,12 +250,15 @@ export default function AgentCopilotPanel() {
   return (
     <section className="panel flex flex-col p-4">
       <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="panel-title flex items-center gap-2 !text-zinc-900">
-          <span className="grid h-6 w-6 place-items-center rounded-lg bg-[#18181B] text-white">
-            <Bot className="h-3.5 w-3.5" />
+        <div className="flex items-center gap-2">
+          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[#18181B] text-white">
+            <Bot className="h-4 w-4" />
           </span>
-          Agentic HITL Copilot
-        </h2>
+          <div>
+            <h2 className="panel-title">AI floor agent</h2>
+            <p className="text-xs text-zinc-500">Does free kitchen nudges itself. Asks you before anything that costs money or talks to guests.</p>
+          </div>
+        </div>
         {engine && (
           <span className="chip border border-black/[0.08] bg-[#F6F6F4] text-zinc-700">
             {engine}
@@ -333,14 +336,14 @@ export default function AgentCopilotPanel() {
       )}
 
       <div className="mt-4 flex items-center justify-between border-t border-black/[0.06] pt-3">
-        <span className="panel-title">Reasoning &amp; Tool-Call Trace</span>
+        <span className="panel-title !text-[13px] !text-zinc-600">What the agent checked and did</span>
         {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#EA580C]" />}
       </div>
 
       <ol ref={listRef} className="mt-2.5 max-h-[380px] space-y-2.5 overflow-y-auto pr-1">
         {trace.length === 0 && !busy && (
-          <li className="rounded-xl border border-black/[0.06] bg-[#F6F6F4] p-2.5 text-[11px] leading-relaxed text-zinc-600">
-            Click <strong>Run Floor &amp; Cashflow Audit</strong> to watch the agent inspect Edge-CV telemetry, cross-check POS bills &amp; opportunity cost, and pause at HITL approval gates before committing any action.
+          <li className="rounded-xl border border-black/[0.06] bg-[#F6F6F4] p-2.5 text-xs leading-relaxed text-zinc-600">
+            Press <strong>Run Floor &amp; Cashflow Audit</strong>. The agent reads what the camera sees at every table, compares it with the bills, and suggests actions. Anything that costs money or reaches guests waits here for your approval.
           </li>
         )}
         {trace.map((s) => (
