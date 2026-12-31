@@ -25,6 +25,8 @@ import {
   buildShowcaseTables,
   claimEngine,
   emptyKpis,
+  BOOT_WALL,
+  freshBootAudit,
   getState,
   registerEngine,
   setState,
@@ -116,6 +118,8 @@ class FloorEngine {
     this.epoch = performance.now();
     this.lastReal = performance.now();
     const s = getState();
+    // The start entry still has the placeholder time it was built with.
+    if (s.audit.length === 1 && s.audit[0].wall === BOOT_WALL) setState({ audit: freshBootAudit(s.tables.length) }, false);
     this.setSource(s.source, true);
     this.timer = setInterval(() => this.tick(), TICK_MS);
     setState({ engineTab: "self" });
@@ -265,7 +269,9 @@ class FloorEngine {
           : {}),
       },
     });
-    if (replay) audit("system", "tables_reset", "demo clip restarted: turns, alerts and KPIs start fresh");
+    // Only worth a log line when the restart threw something away.
+    if (replay && (s.tables.length > 0 || s.kpis.turns > 0 || s.alerts.length > 0))
+      audit("system", "tables_reset", "demo clip restarted: turns, alerts and KPIs start fresh");
     else if (!keepKpis) audit("system", "input_mode", `Switched input mode to ${mode.toUpperCase()}`);
   }
 

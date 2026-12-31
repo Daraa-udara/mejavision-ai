@@ -115,7 +115,7 @@ export default function StaffPage() {
       <div className="panel p-4">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <div className="panel-title !text-[#EA580C]">Floor Runner · Live Sync</div>
+            <div className="panel-title !text-xs !text-[#EA580C]">Floor runner · live</div>
             <h1 className="mt-0.5 font-display text-xl font-bold text-zinc-900">Task Queue</h1>
           </div>
           <div className="flex gap-1.5 text-center text-[10px] font-semibold">
@@ -313,7 +313,7 @@ export default function StaffPage() {
       )}
 
       <p className="text-center text-[11px] text-zinc-500">
-        Synced live via shared Zustand store &amp; BroadcastChannel. Every completion is hash-chained to the audit trail.
+        Updates live with the Command Center. Every task you finish is saved to the activity log.
       </p>
     </div>
   );

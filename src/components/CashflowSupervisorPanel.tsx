@@ -33,8 +33,8 @@ export default function CashflowSupervisorPanel() {
             <Coins className="h-4 w-4" />
           </span>
           <div>
-            <h2 className="panel-title !text-zinc-900">AI Cashflow Supervisor · Dwell vs. POS Spend</h2>
-            <p className="text-[10.5px] text-zinc-500">
+            <h2 className="panel-title">Spend check · long stays vs. the bill</h2>
+            <p className="text-xs text-zinc-500">
               Policy: min <span className="font-mono font-semibold text-zinc-800">{formatIdr(settings.minSpendIdr)}</span> /{" "}
               <span className="font-mono font-semibold text-zinc-800">{settings.maxDwellMins}m</span> · Queue:{" "}
               <span className="font-mono font-semibold text-zinc-800">{queueDepth}</span> parties
@@ -150,9 +150,9 @@ export default function CashflowSupervisorPanel() {
                       ? t.posItems.map((i) => `${i.qty}× ${i.name}`).join(", ")
                       : "No POS items logged"}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1 text-[10px] text-zinc-500">
+                  <div className="flex flex-wrap items-center gap-1 text-[11px] text-zinc-500">
                     <Utensils className="h-3 w-3" />
-                    <span>ROI-Zoom:</span>
+                    <span>Seen on the table:</span>
                     {ware.length > 0 ? ware.join(", ") : "no tableware"}
                   </div>
                 </div>

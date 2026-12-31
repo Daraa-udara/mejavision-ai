@@ -116,7 +116,7 @@ function RushChart() {
   return (
     <div className="panel-subtle p-3.5">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <span className="panel-title">Over the rush · same guests, two ways</span>
+        <span className="panel-title !text-[13px] !text-zinc-600">Over the rush · same guests, two ways</span>
         <div className="flex items-center gap-3 text-[11px] font-medium text-zinc-700" aria-hidden>
           <span className="inline-flex items-center gap-1.5">
             <span className="inline-block h-0.5 w-4 rounded" style={{ background: C_AI }} />
