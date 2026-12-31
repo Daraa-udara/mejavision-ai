@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  _resetWebglCoordinatorForTest,
+  getActiveWebglSlot,
+  notifyWebglResume,
+  reportWebglVisibility,
+  subscribeWebglActive,
+} from "../../components/three/webglCoordinator";
+import {
   buildPriorityQueue,
   deriveOperationalSummary,
   describeResetConsequence,
@@ -225,4 +232,67 @@ test("onboarding preference storage round-trips and degrades safely on malformed
   };
   assert.equal(loadOnboardingPreference(brokenStorage), null);
   assert.equal(saveOnboardingPreference({ dismissed: true, completedTask: true, updatedAt: 1 }, brokenStorage), false);
+});
+
+test("webglCoordinator: exact pixel overlap handoff and tab-return resume re-notification", () => {
+  _resetWebglCoordinatorForTest();
+  const seen: Array<string | null> = [];
+  const unsub = subscribeWebglActive((slot) => seen.push(slot));
+  assert.deepEqual(seen, [null]);
+
+  // Tour occupies full viewport (768px), guide not visible
+  reportWebglVisibility("tour", 768);
+  assert.equal(getActiveWebglSlot(), "tour");
+
+  // Boundary: tour shrinks to 240px, guide grows to 528px -> guide takes over
+  reportWebglVisibility("tour", 240);
+  reportWebglVisibility("guide", 528);
+  assert.equal(getActiveWebglSlot(), "guide");
+
+  // Tab hide -> return while active slot stays "guide": notifyWebglResume MUST re-notify subscribers
+  const beforeResumeCount = seen.length;
+  notifyWebglResume();
+  assert.equal(seen.length, beforeResumeCount + 1);
+  assert.equal(seen[seen.length - 1], "guide");
+
+  // Scrolled completely past both sections -> null (zero active WebGL loops)
+  reportWebglVisibility("tour", 0);
+  reportWebglVisibility("guide", 0);
+  assert.equal(getActiveWebglSlot(), null);
+
+  unsub();
+  _resetWebglCoordinatorForTest();
+});
+
+test("priority queue actionable count matches operational summary attentionCount (watch items separated)", () => {
+  const clock = 20 * MINUTE;
+  const tables: TableState[] = [
+    makeTable("T1", "Meja 1", "A", { status: "URGENT", guests: 2, waitStart: 6 * MINUTE }), // urgent
+    makeTable("T2", "Meja 2", "A", { status: "DIRTY", dirtySince: 14 * MINUTE }), // dirty
+    makeTable("T6", "Meja 6", "B", { status: "WAITING", guests: 2, waitStart: 12 * MINUTE }), // 8m waiting (watch: 67% of 12m SLA)
+    makeTable("T4", "Meja 4", "B", { status: "AVAILABLE" }),
+  ];
+
+  const summary = deriveOperationalSummary({
+    tables,
+    clock,
+    settings: BASE_SETTINGS,
+    queueDepth: 2,
+    source: "sim",
+    pendingApprovals: 0,
+  });
+  const queue = buildPriorityQueue({
+    tables,
+    clock,
+    settings: BASE_SETTINGS,
+    queueDepth: 2,
+    source: "sim",
+  });
+  const actionable = queue.filter((q) => q.severity !== "watch");
+  const watching = queue.filter((q) => q.severity === "watch");
+
+  assert.equal(summary.attentionCount, 2);
+  assert.equal(actionable.length, summary.attentionCount);
+  assert.equal(watching.length, 1);
+  assert.equal(watching[0].tableId, "T6");
 });

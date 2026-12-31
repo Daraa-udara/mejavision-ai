@@ -4,18 +4,17 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
   Bot,
   Camera,
   CheckCircle2,
   ChevronRight,
-  Clock,
   Film,
   HelpCircle,
   LayoutGrid,
   ListChecks,
   ShieldCheck,
   Table2,
-  Users,
 } from "lucide-react";
 import AgentCopilotPanel from "@/components/AgentCopilotPanel";
 import AuditLedger from "@/components/AuditLedger";
@@ -57,10 +56,10 @@ const VisionMonitor = dynamic(() => import("@/components/VisionMonitor"), {
   ),
 });
 
-const SOURCE_OPTIONS: { id: SourceMode; label: string; shortLabel: string; icon: typeof LayoutGrid }[] = [
-  { id: "sim", label: "Simulation", shortLabel: "Simulation", icon: LayoutGrid },
-  { id: "demo", label: "Recorded CCTV", shortLabel: "Recorded CCTV", icon: Film },
-  { id: "webcam", label: "Camera", shortLabel: "Camera", icon: Camera },
+const SOURCE_OPTIONS: { id: SourceMode; label: string; icon: typeof LayoutGrid }[] = [
+  { id: "sim", label: "Simulation", icon: LayoutGrid },
+  { id: "demo", label: "Recorded CCTV", icon: Film },
+  { id: "webcam", label: "Camera", icon: Camera },
 ];
 
 type RightTab = "priorities" | "ai" | "tables";
@@ -93,6 +92,7 @@ function CommandCenterContent() {
   const [mobileView, setMobileView] = useState<MobileView>("priorities");
   const [secondaryTab, setSecondaryTab] = useState<SecondaryTab>("financials");
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
+  const [hasSelectedTable, setHasSelectedTable] = useState(false);
   const [cameraStatus, setCameraStatus] = useState<CameraConnectionStatus>("disconnected");
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [showGuidedTour, setShowGuidedTour] = useState(false);
@@ -174,6 +174,20 @@ function CommandCenterContent() {
     [tables, clock, settings, queueDepth, source, alerts],
   );
 
+  // Split actionable exceptions from "watching" items so counts match the header summary 1:1.
+  const actionableItems = useMemo(
+    () => priorityQueue.filter((item) => item.severity !== "watch"),
+    [priorityQueue],
+  );
+  const watchItems = useMemo(
+    () => priorityQueue.filter((item) => item.severity === "watch"),
+    [priorityQueue],
+  );
+
+  const monitoringUnavailable =
+    (source === "webcam" && (cameraStatus !== "live" || tables.length === 0)) ||
+    (source === "demo" && visionModelStatus === "error");
+
   const selectedTable = useMemo(
     () => (selectedTableId ? tables.find((t) => t.id === selectedTableId) ?? null : null),
     [tables, selectedTableId],
@@ -251,6 +265,7 @@ function CommandCenterContent() {
         floorEngine.setSource(choice);
       }
       if (startGuide && choice === "sim") {
+        setHasSelectedTable(false);
         setShowGuidedTour(true);
       }
     },
@@ -279,6 +294,7 @@ function CommandCenterContent() {
   const handleSelectTable = useCallback((id: string | null) => {
     setSelectedTableId(id);
     if (id) {
+      setHasSelectedTable(true);
       setRightTab("priorities");
     }
   }, []);
@@ -288,7 +304,6 @@ function CommandCenterContent() {
       prefillTableReview(table.name, diagnosis);
       setRightTab("ai");
       setMobileView("ai");
-      // Close mobile sheet cleanly so user sees the AI Copilot input immediately.
       if (typeof window !== "undefined" && window.innerWidth < 1024) {
         setSelectedTableId(null);
       }
@@ -299,6 +314,13 @@ function CommandCenterContent() {
   const openAiPanel = useCallback(() => {
     setRightTab("ai");
     setMobileView("ai");
+  }, []);
+
+  const focusStartShift = useCallback(() => {
+    setMobileView("floor");
+    requestAnimationFrame(() => {
+      startButtonRef.current?.focus();
+    });
   }, []);
 
   const toneBadgeClass =
@@ -320,72 +342,133 @@ function CommandCenterContent() {
           : "bg-zinc-600";
 
   return (
-    <div className="mx-auto max-w-[1600px] space-y-3 px-3 py-3 sm:px-4 sm:py-4">
-      {/* 1. Compact Operational Header: Source, Connection/Playback State, Switch Source, Help */}
-      <header className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-black/[0.08] bg-white px-3.5 py-2.5 shadow-xs">
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <h1 className="font-display text-base font-bold tracking-tight text-[#18181B] sm:text-lg">
-            Operations Command Center
-          </h1>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${toneBadgeClass}`}
-            title={sourceBadge.detailText}
-          >
-            <span className={`h-2 w-2 rounded-full ${toneDotClass}`} aria-hidden />
-            <span>{sourceBadge.sourceLabel}</span>
-            <span className="opacity-60">·</span>
-            <span>{sourceBadge.stateLabel}</span>
-          </span>
-        </div>
+    <div className="mx-auto max-w-[1600px] space-y-2.5 px-3 py-2.5 sm:px-4 sm:py-3">
+      {/* 1. Unified Compact Operations Bar: Source Status + Key Shift Counts + Source Switcher + Help */}
+      <header className="rounded-2xl border border-black/[0.08] bg-white px-3.5 py-2.5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h1 className="sr-only">Operations Command Center</h1>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${toneBadgeClass}`}
+              title={sourceBadge.detailText}
+            >
+              <span className={`h-2 w-2 rounded-full ${toneDotClass}`} aria-hidden />
+              <span>{sourceBadge.sourceLabel}</span>
+              <span className="opacity-55">·</span>
+              <span>{sourceBadge.stateLabel}</span>
+            </span>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            role="radiogroup"
-            aria-label="Data source"
-            className="flex flex-wrap items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5"
-          >
-            {SOURCE_OPTIONS.map(({ id, label, icon: Icon }) => {
-              const active = source === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  onClick={() => requestSourceSwitch(id)}
-                  className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                    active
-                      ? "bg-[#18181B] text-white shadow-xs"
-                      : "text-zinc-600 hover:bg-white/70 hover:text-zinc-950"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
+            {/* Concise inline shift summary (zero duplicate 4-card wall!) */}
+            <div
+              aria-label="Operational summary"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-700"
+            >
+              {monitoringUnavailable ? (
+                <span className="font-medium text-amber-800">
+                  Monitoring unavailable — connect camera or add zones
+                </span>
+              ) : (
+                <>
+                  <span
+                    className={`font-semibold tabular-nums ${
+                      summary.urgentCount > 0
+                        ? "text-red-700"
+                        : actionableItems.length > 0
+                          ? "text-amber-800"
+                          : "text-zinc-900"
+                    }`}
+                  >
+                    {actionableItems.length} need action
+                    {summary.urgentCount > 0 ? ` (${summary.urgentCount} urgent)` : ""}
+                  </span>
+                  <span className="text-zinc-300" aria-hidden>
+                    |
+                  </span>
+                  <span className="tabular-nums">
+                    <strong className="font-semibold text-zinc-900">{summary.seatedWaitingGuests}</strong>{" "}
+                    seated waiting
+                  </span>
+                  <span className="text-zinc-300" aria-hidden>
+                    |
+                  </span>
+                  <span className="tabular-nums">
+                    {summary.doorQueueParties === null ? (
+                      <span className="text-zinc-500">Door queue: unknown</span>
+                    ) : (
+                      <>
+                        <strong className="font-semibold text-zinc-900">{summary.doorQueueParties}</strong>{" "}
+                        at door
+                      </>
+                    )}
+                  </span>
+                </>
+              )}
+              {openPendingCount > 0 && (
+                <>
+                  <span className="text-zinc-300" aria-hidden>
+                    |
+                  </span>
+                  <button
+                    type="button"
+                    onClick={openAiPanel}
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-950 hover:bg-amber-200"
+                  >
+                    <Bot className="h-3 w-3 text-amber-700" />
+                    {openPendingCount} AI approval{openPendingCount === 1 ? "" : "s"}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowOnboarding(true)}
-            className="btn-ghost min-h-[34px] !px-2.5 text-xs"
-            aria-label="Open setup guide and help"
-          >
-            <HelpCircle className="h-3.5 w-3.5 text-[#EA580C]" />
-            <span>Help</span>
-          </button>
-        </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div
+              role="radiogroup"
+              aria-label="Data source"
+              className="flex items-center gap-0.5 rounded-xl border border-black/[0.08] bg-[#F6F6F4] p-0.5"
+            >
+              {SOURCE_OPTIONS.map(({ id, label, icon: Icon }) => {
+                const active = source === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => requestSourceSwitch(id)}
+                    className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      active
+                        ? "bg-[#18181B] text-white shadow-xs"
+                        : "text-zinc-600 hover:bg-white/70 hover:text-zinc-950"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-        <p className="w-full text-[11px] text-zinc-500">{sourceBadge.detailText}</p>
+            <button
+              type="button"
+              onClick={() => setShowOnboarding(true)}
+              className="btn-ghost min-h-[34px] !px-2.5 text-xs"
+              aria-label="Open setup guide and help"
+            >
+              <HelpCircle className="h-3.5 w-3.5 text-[#EA580C]" />
+              <span>Help</span>
+            </button>
+          </div>
+        </div>
       </header>
 
-      {/* Optional single-task walkthrough (never auto-executes) */}
+      {/* Optional single-step walkthrough (shows one instruction at a time; never auto-executes) */}
       {showGuidedTour && (
         <GuidedTaskBanner
           source={source}
           simRunning={simRunning}
-          topIssue={priorityQueue[0] ?? null}
+          topIssue={actionableItems[0] ?? watchItems[0] ?? null}
+          hasSelectedTable={hasSelectedTable}
           pendingCount={openPendingCount}
           hasCompletedDecision={hasCompletedDecision}
           hasRunAudit={hasRunAudit}
@@ -394,131 +477,10 @@ function CommandCenterContent() {
             setMobileView("priorities");
           }}
           onOpenAiTab={openAiPanel}
-          onFocusStart={() => {
-            setMobileView("floor");
-            startButtonRef.current?.focus();
-          }}
+          onFocusStart={focusStartShift}
           onDismiss={handleDismissGuide}
         />
       )}
-
-      {/* 2. Focused Operational Summary Strip (4 calm scannable shift counts) */}
-      <section aria-label="Operational summary" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-        <button
-          type="button"
-          onClick={() => {
-            setRightTab("priorities");
-            setMobileView("priorities");
-          }}
-          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition ${
-            summary.urgentCount > 0
-              ? "border-red-300 bg-red-50/80 hover:border-red-400"
-              : summary.attentionCount > 0
-                ? "border-amber-300 bg-amber-50/75 hover:border-amber-400"
-                : "border-black/[0.08] bg-white hover:border-black/20"
-          }`}
-        >
-          <div className="min-w-0">
-            <div className="text-[11px] font-semibold text-zinc-600">Needs attention</div>
-            <div className="mt-0.5 flex items-baseline gap-1.5">
-              <span
-                className={`font-mono text-xl font-bold tabular-nums ${
-                  summary.urgentCount > 0
-                    ? "text-red-700"
-                    : summary.attentionCount > 0
-                      ? "text-amber-800"
-                      : "text-zinc-900"
-                }`}
-              >
-                {summary.attentionCount}
-              </span>
-              <span className="truncate text-[11px] text-zinc-600">
-                {summary.urgentCount > 0
-                  ? `${summary.urgentCount} urgent`
-                  : summary.dirtyCount > 0
-                    ? `${summary.dirtyCount} dirty`
-                    : summary.lowYieldCount > 0
-                      ? `${summary.lowYieldCount} low spend`
-                      : "all on track"}
-              </span>
-            </div>
-          </div>
-          <AlertTriangle
-            className={`h-4.5 w-4.5 shrink-0 ${
-              summary.urgentCount > 0
-                ? "text-red-600"
-                : summary.attentionCount > 0
-                  ? "text-amber-600"
-                  : "text-zinc-400"
-            }`}
-          />
-        </button>
-
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-black/[0.08] bg-white px-3 py-2.5">
-          <div className="min-w-0">
-            <div className="text-[11px] font-semibold text-zinc-600">Seated waiting</div>
-            <div className="mt-0.5 flex items-baseline gap-1.5">
-              <span className="font-mono text-xl font-bold tabular-nums text-zinc-900">
-                {summary.seatedWaitingGuests}
-              </span>
-              <span className="truncate text-[11px] text-zinc-600">
-                {summary.seatedWaitingTables === 0
-                  ? "guests for food"
-                  : `guests · ${summary.seatedWaitingTables} table${summary.seatedWaitingTables === 1 ? "" : "s"}`}
-              </span>
-            </div>
-          </div>
-          <Clock className="h-4.5 w-4.5 shrink-0 text-zinc-400" />
-        </div>
-
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-black/[0.08] bg-white px-3 py-2.5">
-          <div className="min-w-0">
-            <div className="text-[11px] font-semibold text-zinc-600">Door queue</div>
-            <div className="mt-0.5 flex items-baseline gap-1.5">
-              {summary.doorQueueParties === null ? (
-                <span className="text-xs font-semibold text-zinc-600">Unknown · no door camera</span>
-              ) : (
-                <>
-                  <span className="font-mono text-xl font-bold tabular-nums text-zinc-900">
-                    {summary.doorQueueParties}
-                  </span>
-                  <span className="truncate text-[11px] text-zinc-600">
-                    {summary.doorQueueParties === 1 ? "party waiting" : "parties waiting"}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-          <Users className="h-4.5 w-4.5 shrink-0 text-zinc-400" />
-        </div>
-
-        <button
-          type="button"
-          onClick={openAiPanel}
-          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition ${
-            openPendingCount > 0
-              ? "border-amber-400 bg-amber-50 hover:border-amber-500"
-              : "border-black/[0.08] bg-white hover:border-[#EA580C]/60"
-          }`}
-        >
-          <div className="min-w-0">
-            <div className="text-[11px] font-semibold text-zinc-600">AI approvals</div>
-            <div className="mt-0.5 flex items-baseline gap-1.5">
-              <span
-                className={`font-mono text-xl font-bold tabular-nums ${
-                  openPendingCount > 0 ? "text-amber-900" : "text-zinc-900"
-                }`}
-              >
-                {openPendingCount}
-              </span>
-              <span className="truncate text-[11px] text-zinc-600">
-                {openPendingCount > 0 ? "waiting for review" : "open AI Copilot"}
-              </span>
-            </div>
-          </div>
-          <Bot className={`h-4.5 w-4.5 shrink-0 ${openPendingCount > 0 ? "text-amber-700" : "text-[#EA580C]"}`} />
-        </button>
-      </section>
 
       {/* Mobile & Tablet Segmented View Switcher (< lg) */}
       <nav
@@ -527,7 +489,7 @@ function CommandCenterContent() {
       >
         {(
           [
-            { id: "priorities", label: "Priorities", badge: summary.attentionCount },
+            { id: "priorities", label: "Priorities", badge: actionableItems.length },
             { id: "floor", label: "Floor", badge: 0 },
             { id: "ai", label: "AI", badge: openPendingCount },
             { id: "tables", label: "All tables", badge: 0 },
@@ -562,12 +524,12 @@ function CommandCenterContent() {
         })}
       </nav>
 
-      {/* 3. Main Split Workspace: Floor Plan / Camera (Left) + Priorities & AI Rail (Right) */}
-      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1.25fr)_minmax(360px,0.92fr)]">
+      {/* 2. Main Split Workspace: Floor Plan / Camera (Left) + Priorities & AI Rail (Right) */}
+      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1.28fr)_minmax(350px,0.88fr)]">
         {/* Left column stays mounted across mobile tab switches so streams/simulations never restart */}
         <section
           aria-label={source === "sim" ? "Restaurant floor plan" : "Camera monitoring feed"}
-          className={`panel p-3.5 sm:p-4 ${mobileView === "floor" ? "block" : "hidden lg:block"}`}
+          className={`panel p-3 sm:p-3.5 ${mobileView === "floor" ? "block" : "hidden lg:block"}`}
         >
           {source === "sim" ? (
             <SimulationBoard
@@ -588,7 +550,7 @@ function CommandCenterContent() {
         {/* Right Operations & AI Rail */}
         <section
           aria-label="Priorities, AI approvals, and table list"
-          className={`panel flex flex-col p-3.5 sm:p-4 ${mobileView === "floor" ? "hidden lg:flex" : "flex"}`}
+          className={`panel flex flex-col p-3 sm:p-3.5 ${mobileView === "floor" ? "hidden lg:flex" : "flex"}`}
         >
           {/* Desktop rail tabs */}
           <div
@@ -601,7 +563,7 @@ function CommandCenterContent() {
               role="tab"
               aria-selected={rightTab === "priorities"}
               onClick={() => setRightTab("priorities")}
-              className={`flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+              className={`flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold transition ${
                 rightTab === "priorities"
                   ? "bg-[#18181B] text-white shadow-xs"
                   : "text-zinc-600 hover:text-zinc-950"
@@ -609,13 +571,13 @@ function CommandCenterContent() {
             >
               <ListChecks className="h-3.5 w-3.5" />
               <span>Priorities</span>
-              {priorityQueue.length > 0 && (
+              {actionableItems.length > 0 && (
                 <span
                   className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none ${
                     rightTab === "priorities" ? "bg-[#EA580C] text-white" : "bg-red-100 text-red-800"
                   }`}
                 >
-                  {priorityQueue.length}
+                  {actionableItems.length}
                 </span>
               )}
             </button>
@@ -625,7 +587,7 @@ function CommandCenterContent() {
               role="tab"
               aria-selected={rightTab === "ai"}
               onClick={() => setRightTab("ai")}
-              className={`flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+              className={`flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold transition ${
                 rightTab === "ai"
                   ? "bg-[#18181B] text-white shadow-xs"
                   : "text-zinc-600 hover:text-zinc-950"
@@ -649,7 +611,7 @@ function CommandCenterContent() {
               role="tab"
               aria-selected={rightTab === "tables"}
               onClick={() => setRightTab("tables")}
-              className={`flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+              className={`flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold transition ${
                 rightTab === "tables"
                   ? "bg-[#18181B] text-white shadow-xs"
                   : "text-zinc-600 hover:text-zinc-950"
@@ -660,7 +622,7 @@ function CommandCenterContent() {
             </button>
           </div>
 
-          {/* Tab 1: Priorities + Selected Table Detail (desktop inline) */}
+          {/* Tab 1: Priorities OR Single-Focus Desktop Table Detail */}
           <div className={rightTab === "priorities" ? "space-y-3" : "hidden"}>
             {source !== "sim" && (
               <SlaAlerts
@@ -670,9 +632,17 @@ function CommandCenterContent() {
               />
             )}
 
-            {/* Desktop inline table detail card when any table is selected */}
+            {/* Desktop single-focus view: show Back button + TableDetailCard instead of stacking everything */}
             {selectedTable && (
-              <div className="hidden lg:block">
+              <div className="hidden space-y-2 lg:block">
+                <button
+                  type="button"
+                  onClick={() => setSelectedTableId(null)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-600 hover:text-[#18181B]"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Back to priorities ({actionableItems.length})
+                </button>
                 <TableDetailCard
                   table={selectedTable}
                   onClose={() => setSelectedTableId(null)}
@@ -681,132 +651,163 @@ function CommandCenterContent() {
               </div>
             )}
 
-            {/* Ranked priority queue */}
-            {priorityQueue.length === 0 ? (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-emerald-950">
-                <div className="flex items-start gap-2.5">
-                  <CheckCircle2 className="mt-0.5 h-4.5 w-4.5 shrink-0 text-emerald-600" />
-                  <div className="space-y-1.5">
-                    <div className="font-semibold text-emerald-950">No urgent tables right now</div>
-                    <p className="leading-relaxed text-emerald-900/90">
-                      {source === "sim"
-                        ? simRunning
-                          ? "All tables are within service targets. New priority items appear automatically if waits or cleanups run long."
-                          : "The simulated shift is paused. Press Start shift on the floor plan to see a busy service rush, or tap any table to test actions."
-                        : "No service or cleanup targets have been exceeded on the active feed."}
-                    </p>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {source === "sim" && !simRunning && (
+            {/* Priority queue (hidden on desktop while inspecting a table; always visible on mobile) */}
+            <div className={selectedTable ? "space-y-2.5 lg:hidden" : "space-y-2.5"}>
+              {monitoringUnavailable ? (
+                <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-4 text-xs text-amber-950">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4.5 w-4.5 shrink-0 text-amber-700" />
+                    <div className="space-y-2">
+                      <div className="font-semibold">
+                        {source === "demo"
+                          ? "Table detector could not start"
+                          : cameraStatus === "denied"
+                            ? "Camera permission was blocked"
+                            : cameraStatus === "no_zones"
+                              ? "Camera active, but no table zones are set"
+                              : cameraStatus === "lost"
+                                ? "Camera connection lost"
+                                : "No camera is connected yet"}
+                      </div>
+                      <p className="leading-relaxed text-amber-900">
+                        {sourceBadge.detailText}
+                      </p>
+                      <div className="flex flex-wrap gap-2 pt-0.5">
                         <button
                           type="button"
-                          onClick={() => floorEngine.setSimRunning(true)}
-                          className="btn-primary min-h-[36px] px-3 text-xs"
+                          onClick={() => setMobileView("floor")}
+                          className="btn-primary min-h-[36px] px-3 text-xs lg:hidden"
                         >
-                          Start shift
+                          Open camera setup
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={openAiPanel}
-                        className="btn-ghost min-h-[36px] !bg-white px-3 text-xs"
-                      >
-                        <Bot className="h-3.5 w-3.5 text-[#EA580C]" />
-                        Open AI Copilot
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => requestSourceSwitch("sim")}
+                          className="btn-ghost min-h-[36px] !bg-white px-3 text-xs"
+                        >
+                          Switch to Simulation
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-[11px] text-zinc-500">
-                  <span className="font-semibold uppercase tracking-wide text-zinc-700">
-                    Ranked by urgency · tap a table for actions
-                  </span>
-                  <span>{priorityQueue.length} item{priorityQueue.length === 1 ? "" : "s"}</span>
-                </div>
-
-                <ul className="space-y-2 lg:max-h-[460px] lg:overflow-y-auto lg:pr-0.5">
-                  {priorityQueue.map((item) => {
-                    const isSelected = selectedTableId === item.tableId;
-                    const borderTone =
-                      item.severity === "urgent"
-                        ? "border-red-300 bg-red-50/75"
-                        : item.severity === "attention"
-                          ? "border-amber-300 bg-amber-50/65"
-                          : "border-zinc-200 bg-[#F6F6F4]/70";
-                    return (
-                      <li key={item.tableId}>
-                        <button
-                          type="button"
-                          onClick={() => handleSelectTable(item.tableId)}
-                          aria-pressed={isSelected}
-                          className={`w-full rounded-xl border p-3 text-left transition ${borderTone} ${
-                            isSelected ? "ring-2 ring-[#18181B]" : "hover:border-zinc-400"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${
-                                  item.severity === "urgent"
-                                    ? "bg-red-600"
-                                    : item.severity === "attention"
-                                      ? "bg-amber-600"
-                                      : "bg-zinc-500"
-                                }`}
-                                aria-hidden
-                              />
-                              <span className="font-display text-xs font-bold text-zinc-950">
-                                {item.tableName}
-                              </span>
-                              <span className="text-[11px] font-medium text-zinc-600">
-                                · Zone {item.zone}
-                              </span>
-                            </div>
-                            <span className="inline-flex items-center gap-1 font-mono text-xs font-bold tabular-nums text-zinc-900">
-                              {item.timerText}
-                              <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
-                            </span>
-                          </div>
-                          <p className="mt-1 text-xs font-medium leading-snug text-zinc-900">
-                            {item.diagnosis}
-                          </p>
-                          <p className="mt-1 text-[11px] text-zinc-600">{item.suggestedNextStep}</p>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
-
-            {/* Quick AI callout inside Priorities so AI assistance is always visible on the first screen */}
-            <div className="rounded-xl border border-zinc-200 bg-[#F6F6F4] p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-zinc-900">
-                    <Bot className="h-3.5 w-3.5 text-[#EA580C]" />
-                    <span>
-                      {openPendingCount > 0
-                        ? `${openPendingCount} AI approval${openPendingCount === 1 ? "" : "s"} waiting for your review`
-                        : "Need a recovery or upsell plan?"}
-                    </span>
+              ) : actionableItems.length === 0 && watchItems.length === 0 ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-emerald-950">
+                  <div className="flex items-start gap-2.5">
+                    <CheckCircle2 className="mt-0.5 h-4.5 w-4.5 shrink-0 text-emerald-600" />
+                    <div className="space-y-1.5">
+                      <div className="font-semibold text-emerald-950">All monitored tables are on track</div>
+                      <p className="leading-relaxed text-emerald-900/90">
+                        {source === "sim"
+                          ? simRunning
+                            ? "Monitoring all 8 simulated tables. Exceptions appear here if waits or cleanups run past target."
+                            : "The practice shift is paused. Start the shift to see rush exceptions, or tap any table to test actions."
+                          : `Monitoring ${tables.length} table zone${tables.length === 1 ? "" : "s"} on this device. Exceptions appear automatically when targets are exceeded.`}
+                      </p>
+                      {source === "sim" && !simRunning && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() => floorEngine.setSimRunning(true)}
+                            className="btn-primary min-h-[36px] px-3.5 text-xs"
+                          >
+                            Start shift
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <p className="mt-0.5 text-[11px] text-zinc-600">
-                    {openPendingCount > 0
-                      ? "Review proposed cost and effect before approving or rejecting."
-                      : "AI Copilot inspects timers, bills, and staff capacity, then pauses before vouchers or staff moves."}
-                  </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={openAiPanel}
-                  className="btn-primary min-h-[36px] shrink-0 px-3 text-xs"
-                >
-                  {openPendingCount > 0 ? "Review approvals" : "Open AI Copilot"}
-                </button>
-              </div>
+              ) : (
+                <>
+                  {actionableItems.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-500">
+                        <span className="font-semibold uppercase tracking-wide text-zinc-700">
+                          Needs action now · tap to inspect
+                        </span>
+                        <span className="font-mono tabular-nums">{actionableItems.length}</span>
+                      </div>
+
+                      <ul className="space-y-2 lg:max-h-[420px] lg:overflow-y-auto lg:pr-0.5">
+                        {actionableItems.map((item) => {
+                          const isSelected = selectedTableId === item.tableId;
+                          const borderTone =
+                            item.severity === "urgent"
+                              ? "border-red-300 bg-red-50/75"
+                              : "border-amber-300 bg-amber-50/65";
+                          return (
+                            <li key={item.tableId}>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectTable(item.tableId)}
+                                aria-pressed={isSelected}
+                                className={`w-full rounded-xl border p-3 text-left transition ${borderTone} ${
+                                  isSelected ? "ring-2 ring-[#18181B]" : "hover:border-zinc-400"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <span
+                                      className={`h-2 w-2 shrink-0 rounded-full ${
+                                        item.severity === "urgent" ? "bg-red-600" : "bg-amber-600"
+                                      }`}
+                                      aria-hidden
+                                    />
+                                    <span className="font-display text-xs font-bold text-zinc-950">
+                                      {item.tableName}
+                                    </span>
+                                    <span className="text-[11px] font-medium text-zinc-600">
+                                      · Zone {item.zone}
+                                    </span>
+                                  </div>
+                                  <span className="inline-flex items-center gap-1 font-mono text-xs font-bold tabular-nums text-zinc-900">
+                                    {item.timerText}
+                                    <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-xs font-medium leading-snug text-zinc-900">
+                                  {item.diagnosis}
+                                </p>
+                                <p className="mt-1 text-[11px] text-zinc-600">{item.suggestedNextStep}</p>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
+                  {watchItems.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
+                        <span>Approaching target</span>
+                        <span className="font-mono tabular-nums">{watchItems.length}</span>
+                      </div>
+                      <ul className="space-y-1.5">
+                        {watchItems.map((item) => (
+                          <li key={item.tableId}>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectTable(item.tableId)}
+                              className="flex w-full items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-[#F6F6F4]/70 px-3 py-2 text-left text-xs transition hover:border-zinc-400"
+                            >
+                              <span className="min-w-0 truncate">
+                                <strong className="font-semibold text-zinc-900">{item.tableName}</strong>{" "}
+                                <span className="text-zinc-600">· {item.headline}</span>
+                              </span>
+                              <span className="inline-flex shrink-0 items-center gap-1 font-mono font-semibold tabular-nums text-zinc-700">
+                                {item.timerText}
+                                <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           </div>
 
@@ -827,7 +828,7 @@ function CommandCenterContent() {
         </section>
       </div>
 
-      {/* 4. Secondary On-Demand Details (Financial KPIs, A/B Comparison, Policy, Audit Ledger) */}
+      {/* 3. Secondary On-Demand Details (Financial KPIs, A/B Comparison, Policy, Audit Ledger) */}
       <section
         aria-label="Financials, policy, and audit history"
         className="rounded-2xl border border-black/[0.08] bg-white p-3.5 sm:p-4"

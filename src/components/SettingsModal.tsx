@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { SlidersHorizontal, X } from "lucide-react";
 import { audit, getState, updateSettings, useStore } from "@/lib/store";
@@ -12,11 +12,17 @@ import { DEFAULT_SIM_SPEED, LIMITS, SIM_SPEEDS, isSimSpeed, speedHint } from "@/
 export default function SettingsModal({ onClose }: { onClose: () => void }) {
   const current = useStore((s) => s.settings);
   const [draft, setDraft] = useState<Settings>(current);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      prev?.focus?.();
+    };
   }, [onClose]);
 
   const save = () => {
@@ -75,7 +81,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
               <p className="text-[11px] text-zinc-500">SLA thresholds, CV filters, and Cashflow minimum-spend rules</p>
             </div>
           </div>
-          <button className="btn-ghost !h-8 !w-8 !rounded-lg !p-0" onClick={onClose} aria-label="Close">
+          <button ref={closeBtnRef} className="btn-ghost !h-8 !w-8 !rounded-lg !p-0" onClick={onClose} aria-label="Close">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -121,9 +127,9 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
           </label>
 
           {/* AI Cashflow Supervisor Minimum Order Policy */}
-          <div className="rounded-xl border border-violet-200 bg-violet-50/70 p-3.5">
-            <div className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-violet-800">
-              AI Cashflow Supervisor · Minimum Order Policy
+          <div className="rounded-xl border border-orange-200 bg-orange-50/60 p-3.5">
+            <div className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-[#C2410C]">
+              Cashflow Supervisor · Minimum Order Policy
             </div>
             <div className="grid grid-cols-2 gap-3">
               <label className="block">

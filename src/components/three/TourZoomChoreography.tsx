@@ -366,7 +366,7 @@ export const ScrollGuideHud = memo(function ScrollGuideHud({
           onClick={onSkipGuide}
           className="inline-flex items-center gap-1.5 rounded-full border border-[#DFDAD2] bg-white/92 px-3.5 py-1.5 text-xs font-semibold text-[#262321] transition-colors hover:border-[#EA580C] hover:text-[#EA580C]"
         >
-          <span>Skip Guide</span>
+          <span>Skip 3D Tour</span>
           <ArrowDown className="h-3.5 w-3.5 text-[#EA580C]" />
         </button>
       </div>

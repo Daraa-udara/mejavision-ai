@@ -31,7 +31,7 @@ import {
 import { formatIdr, formatIdrShort, summarize } from "@/lib/economics";
 import { floorEngine } from "@/lib/floorEngine";
 import { RushControl, StatusLegend, TableInspector, TourEventFeed } from "./TourPanels";
-import { reportWebglVisibility, subscribeWebglActive } from "./webglCoordinator";
+import { notifyWebglResume, reportWebglVisibility, subscribeWebglActive } from "./webglCoordinator";
 import {
   INTERIOR_ARRIVAL_PROGRESS,
   SCROLL_CHAPTERS,
@@ -80,9 +80,9 @@ const STATIONS: StationDef[] = [
   {
     id: 0,
     short: "Overview",
-    badge: "Agentic Floor and Cashflow Copilot",
-    headline: "Edge CV meets Human-in-the-Loop AI.",
-    body: "Existing CCTV runs in the browser while the copilot flags bottlenecks, prices overtime tables in Rupiah, and pauses for one-tap approval.",
+    badge: "Restaurant Floor & Cashflow Assistant",
+    headline: "See every table's status and act before guests walk out.",
+    body: "Turns existing overhead cameras into live table timers, flags delays and overdue cleanups early, and pauses every guest offer for one-tap manager approval.",
     icon: Home,
     defaultRoofOpen: false,
   },
@@ -582,7 +582,8 @@ export default function DioramaClientWrapper() {
   }, []);
 
   const skipGuide = useCallback(() => {
-    const target = document.getElementById("scroll-guide") ?? document.getElementById("capabilities");
+    // Skip past both 3D scroll sections straight to product capabilities (actual escape hatch).
+    const target = document.getElementById("capabilities");
     if (target) {
       target.scrollIntoView({ behavior: reducedMotionRef.current ? "auto" : "smooth" });
       return;
@@ -613,29 +614,46 @@ export default function DioramaClientWrapper() {
     return () => clearTimeout(id);
   }, [autoTour, station, visible, scrollActive]);
 
-  // Mutual-exclusion WebGL gating: guarantees strictly <= 1 active WebGL render loop across #tour and #scroll-guide.
+  // Mutual-exclusion WebGL gating using exact visible viewport overlap pixels (no stale tall-section IO).
   useEffect(() => {
     const el = trackRef.current;
     if (!el) return;
     let isActiveSlot = true;
     const update = () => setVisible(isActiveSlot && !document.hidden);
+
+    const measureVisibility = (force = false) => {
+      const rect = el.getBoundingClientRect();
+      const vh = window.innerHeight || 1;
+      const overlap = Math.max(0, Math.min(rect.bottom, vh) - Math.max(rect.top, 0));
+      reportWebglVisibility("tour", overlap, force);
+    };
+
     const unsub = subscribeWebglActive((slot) => {
       isActiveSlot = slot === "tour";
       update();
     });
-    const io = new IntersectionObserver(
-      ([e]) => {
-        reportWebglVisibility("tour", e.isIntersecting ? Math.max(1, e.intersectionRect.height) : 0);
-      },
-      { rootMargin: "0px", threshold: [0, 0.05, 0.15, 0.35, 0.6, 0.9] },
-    );
-    io.observe(el);
-    document.addEventListener("visibilitychange", update);
+
+    const onScrollVis = () => measureVisibility(false);
+    const onVisibility = () => {
+      if (document.hidden) {
+        update();
+      } else {
+        measureVisibility(true);
+        notifyWebglResume();
+        update();
+      }
+    };
+
+    measureVisibility(true);
+    window.addEventListener("scroll", onScrollVis, { passive: true });
+    window.addEventListener("resize", onScrollVis, { passive: true });
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      io.disconnect();
       unsub();
       reportWebglVisibility("tour", 0);
-      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("scroll", onScrollVis);
+      window.removeEventListener("resize", onScrollVis);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
@@ -701,7 +719,7 @@ export default function DioramaClientWrapper() {
       id="tour"
       ref={trackRef}
       aria-label="Interactive 3D Restaurant Tour and Exterior-to-Interior Guided Scroll"
-      className="relative h-[580vh] w-full border-b border-[#DFDAD2] bg-[#F5F3EE] text-[#18181B]"
+      className="relative h-[360vh] w-full border-b border-[#DFDAD2] bg-[#F5F3EE] text-[#18181B]"
     >
       {/* Sticky 100dvh Architectural 3D Viewport (compositor-pinned below 56px navbar) */}
       <div className="sticky top-14 h-[calc(100dvh-3.5rem)] min-h-[560px] w-full overflow-hidden bg-[#F5F3EE]">
@@ -841,20 +859,37 @@ export default function DioramaClientWrapper() {
                 {/* Live store-computed telemetry readout (isolated memo leaf) */}
                 <HeroStationTelemetryPill station={station} />
 
-                {/* Dual CTA row */}
+                {/* Dual CTA row: public no-login interactive demo + sign-in / dashboard */}
                 <div className="mt-4 flex flex-wrap items-center gap-2">
-                  <Link
-                    href={dashboardHref}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] active:scale-[0.98]"
-                  >
-                    {!authenticated && <Lock className="h-3 w-3" />}
-                    {authenticated ? "Open Live Dashboard" : "Sign In for Dashboard"}
-                  </Link>
+                  {authenticated ? (
+                    <Link
+                      href={dashboardHref}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] active:scale-[0.98]"
+                    >
+                      Open Dashboard
+                    </Link>
+                  ) : (
+                    <Link
+                      href="/chaos"
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] active:scale-[0.98]"
+                    >
+                      Try Interactive Demo
+                    </Link>
+                  )}
+                  {!authenticated && (
+                    <Link
+                      href={dashboardHref}
+                      className="inline-flex items-center justify-center gap-1 rounded-full border border-[#DFDAD2] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60 active:scale-[0.98]"
+                    >
+                      <Lock className="h-3 w-3" />
+                      Sign In
+                    </Link>
+                  )}
                   <button
                     onClick={() => goStation((station + 1) % STATIONS.length)}
-                    className="inline-flex items-center justify-center rounded-full border border-[#DFDAD2] bg-white px-4 py-2.5 text-xs font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60 active:scale-[0.98]"
+                    className="inline-flex items-center justify-center rounded-full border border-[#DFDAD2] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#262321] transition-colors hover:border-[#6E6761] hover:bg-[#EFECE7]/60 active:scale-[0.98]"
                   >
-                    {station === STATIONS.length - 1 ? "Restart Tour" : "Next Station"}
+                    {station === STATIONS.length - 1 ? "Restart" : "Next"}
                   </button>
                 </div>
               </motion.div>

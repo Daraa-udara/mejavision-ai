@@ -5,7 +5,7 @@ import Link from "next/link";
 import * as THREE from "three";
 import { ArrowDown, ArrowRight } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
-import { reportWebglVisibility, subscribeWebglActive } from "./webglCoordinator";
+import { getActiveWebglSlot, notifyWebglResume, reportWebglVisibility, subscribeWebglActive } from "./webglCoordinator";
 
 interface ChapterDef {
   id: number;
@@ -1218,23 +1218,32 @@ export default function RestaurantScrollGuide() {
       el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
     };
 
+    const scratchCamPos = new THREE.Vector3();
+    const scratchCamTgt = new THREE.Vector3();
+    const scratchRunnerPt = new THREE.Vector3();
+
     const renderFrame = () => {
-      if (!inView || document.hidden) {
+      if (!inView || document.hidden || getActiveWebglSlot() !== "guide") {
         rafId = null;
         return;
       }
 
-      // Target progress updated cleanly via passive scroll listener (zero per-frame layout reads)
+      // Crisp exponential damping (lambda=14.5 settles 95% in ~205ms instead of sluggish 600ms)
       const dt = Math.min(clock.getDelta(), 0.05);
-      const alpha = 1 - Math.exp(-5.0 * dt);
+      const alpha = 1 - Math.exp(-14.5 * dt);
       currentProgress += (targetProgress - currentProgress) * alpha;
+      if (Math.abs(targetProgress - currentProgress) < 0.00015) {
+        currentProgress = targetProgress;
+      }
 
       const p = currentProgress;
       const uPos = mapProgressToU(p, posWaypointU);
       const uTgt = mapProgressToU(p, tgtWaypointU);
 
-      camera.position.copy(cameraPosCurve.getPointAt(uPos));
-      camera.lookAt(cameraTargetCurve.getPointAt(uTgt));
+      cameraPosCurve.getPointAt(uPos, scratchCamPos);
+      cameraTargetCurve.getPointAt(uTgt, scratchCamTgt);
+      camera.position.copy(scratchCamPos);
+      camera.lookAt(scratchCamTgt);
 
       // --- Chapter 1: Storefront double doors swing open inward as we zoom inside ---
       const doorSwing = smoothstep(0.015, 0.11, p);
@@ -1363,7 +1372,7 @@ export default function RestaurantScrollGuide() {
             i < perPath ? pathACurve : i < perPath * 2 ? pathBCurve : pathCCurve;
           const localIdx = i % perPath;
           const tFlow = ((localIdx / perPath + flow) % 1 + 1) % 1;
-          const pt = curve.getPointAt(tFlow);
+          const pt = curve.getPointAt(tFlow, scratchRunnerPt);
           runnerPositions[i * 3] = pt.x;
           runnerPositions[i * 3 + 1] = pt.y + Math.sin(i * 1.3 + p * 18) * 0.03;
           runnerPositions[i * 3 + 2] = pt.z;
@@ -1424,11 +1433,17 @@ export default function RestaurantScrollGuide() {
         setActiveChapter(nextIdx);
       }
 
-      rafId = window.requestAnimationFrame(renderFrame);
+      const settled = Math.abs(targetProgress - currentProgress) < 0.0001;
+      const hasAmbientMotion = dispVis > 0.01 || slaWindow > 0.01 || roiAlpha > 0.01;
+      if (!settled || hasAmbientMotion) {
+        rafId = window.requestAnimationFrame(renderFrame);
+      } else {
+        rafId = null;
+      }
     };
 
     const startLoop = () => {
-      if (rafId !== null || !inView || document.hidden) return;
+      if (rafId !== null || !inView || document.hidden || getActiveWebglSlot() !== "guide") return;
       clock.getDelta();
       rafId = window.requestAnimationFrame(renderFrame);
     };
@@ -1438,6 +1453,23 @@ export default function RestaurantScrollGuide() {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+    };
+
+    const measureVisibilityAndWake = (force = false) => {
+      const rect = track.getBoundingClientRect();
+      const vh = window.innerHeight || 1;
+      const overlap = Math.max(0, Math.min(rect.bottom, vh) - Math.max(rect.top, 0));
+      inView = overlap > 1;
+      reportWebglVisibility("guide", overlap, force);
+      if (inView && getActiveWebglSlot() === "guide" && !document.hidden) {
+        startLoop();
+      } else if (!inView) {
+        stopLoop();
+      }
+    };
+
+    const onScrollGuideWake = () => {
+      measureVisibilityAndWake(false);
     };
 
     const unsubWebgl = subscribeWebglActive((slot) => {
@@ -1451,15 +1483,8 @@ export default function RestaurantScrollGuide() {
       }
     });
 
-    const io = new IntersectionObserver(
-      ([entry]) => {
-        inView = entry.isIntersecting;
-        reportWebglVisibility("guide", inView ? Math.max(1, entry.intersectionRect.height) : 0);
-        if (!inView) stopLoop();
-      },
-      { rootMargin: "0px", threshold: [0, 0.05, 0.15, 0.35, 0.6, 0.9] },
-    );
-    io.observe(track);
+    measureVisibilityAndWake(true);
+    window.addEventListener("scroll", onScrollGuideWake, { passive: true });
 
     const onResize = () => {
       measureTrack();
@@ -1467,12 +1492,18 @@ export default function RestaurantScrollGuide() {
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
       renderer.setSize(cachedVw, cachedVh);
+      measureVisibilityAndWake(true);
     };
 
     const onVisibility = () => {
-      if (document.hidden) stopLoop();
-      else if (inView) {
-        reportWebglVisibility("guide", 0.5);
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        measureVisibilityAndWake(true);
+        notifyWebglResume();
+        if (inView && getActiveWebglSlot() === "guide") {
+          startLoop();
+        }
       }
     };
 
@@ -1481,10 +1512,10 @@ export default function RestaurantScrollGuide() {
 
     return () => {
       stopLoop();
-      io.disconnect();
       unsubWebgl();
       reportWebglVisibility("guide", 0);
       window.removeEventListener("scroll", onScrollPassive);
+      window.removeEventListener("scroll", onScrollGuideWake);
       window.removeEventListener("resize", onResize);
       document.removeEventListener("visibilitychange", onVisibility);
       disposablesGeo.forEach((g) => g.dispose());
@@ -1510,7 +1541,7 @@ export default function RestaurantScrollGuide() {
       id="scroll-guide"
       ref={trackRef}
       aria-label="Inside MejaVision AI Guided Restaurant Scroll"
-      className="relative h-[600vh] w-full border-b border-[#DFDAD2] bg-[#F6F6F4] text-[#18181B]"
+      className="relative h-[360vh] w-full border-b border-[#DFDAD2] bg-[#F6F6F4] text-[#18181B]"
     >
       {/* Sticky 100vh Architectural Restaurant Stage (solid background, zero radial glow blobs) */}
       <div className="sticky top-0 h-screen w-full overflow-hidden bg-[#F6F6F4]">
@@ -1683,8 +1714,8 @@ export default function RestaurantScrollGuide() {
           </div>
         </div>
 
-        {/* 2. Top-Left Chapter Copy Container (clean solid typography, zero overlapping chapters) */}
-        <div className="pointer-events-none absolute inset-x-0 top-28 z-20 px-5 sm:top-32 sm:px-8">
+        {/* 2. Top-Left Chapter Copy Container (solid high-contrast card so wireframe & tags never bleed behind text) */}
+        <div className="pointer-events-none absolute inset-x-0 top-24 z-30 px-4 sm:top-28 sm:px-8">
           <div className="relative mx-auto max-w-[1280px]">
             {CHAPTERS.map((ch, idx) => (
               <div
@@ -1693,7 +1724,7 @@ export default function RestaurantScrollGuide() {
                   chapterDomRefs.current[idx] = el;
                 }}
                 style={{ opacity: idx === 0 ? 1 : 0 }}
-                className="absolute left-0 top-0 max-w-md will-change-transform sm:max-w-lg"
+                className="absolute left-0 top-0 max-w-md rounded-2xl border border-[#DFDAD2] bg-[#F6F6F4]/95 p-4 shadow-xs will-change-transform sm:max-w-lg sm:p-5"
               >
                 <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#EA580C]">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#EA580C]" />

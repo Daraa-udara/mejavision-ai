@@ -23,7 +23,7 @@ const RestaurantScrollGuide = dynamic(
       <section
         id="scroll-guide"
         aria-label="Inside MejaVision AI Guided Restaurant Scroll"
-        className="h-[600vh] w-full border-b border-[#DFDAD2] bg-[#F6F6F4]"
+        className="h-[360vh] w-full border-b border-[#DFDAD2] bg-[#F6F6F4]"
       />
     ),
   },
@@ -127,8 +127,8 @@ const WORKSPACE_MODULES = [
 const PRIVACY_PILLARS = [
   {
     icon: EyeOff,
-    title: "Zero cloud video egress",
-    desc: "Demo CCTV and live cameras run locally in memory under Permissions-Policy: camera=(self).",
+    title: "On-device video analysis",
+    desc: "Demo CCTV and live cameras run locally in memory under Permissions-Policy: camera=(self). Optional AI Dish Verify sends one small table crop only when enabled.",
   },
   {
     icon: ShieldCheck,

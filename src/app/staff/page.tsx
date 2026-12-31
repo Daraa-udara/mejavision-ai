@@ -38,17 +38,17 @@ const META: Record<
   }
 > = {
   URGENT: {
-    label: "URGENT SLA · serve now",
-    action: "Mark Food Served",
+    label: "URGENT SLA · past target",
+    action: "Mark as served",
     tone: "text-red-700",
-    card: "border-red-600/80 bg-red-50/90 urgent-pulse",
+    card: "border-red-600/80 bg-red-50/90",
     btn: "bg-[#DC2626] text-white hover:bg-red-700",
     icon: AlertTriangle,
     ev: "serve",
   },
   DIRTY: {
     label: "DIRTY · reset table",
-    action: "Mark Table Cleaned",
+    action: "Mark as cleaned",
     tone: "text-amber-800",
     card: "border-amber-600/50 bg-amber-50/85",
     btn: "bg-[#18181B] text-white hover:bg-zinc-800",
@@ -57,7 +57,7 @@ const META: Record<
   },
   SERVING: {
     label: "WAITING · order in",
-    action: "Mark Food Served",
+    action: "Mark as served",
     tone: "text-amber-700",
     card: "border-amber-500/45 bg-white",
     btn: "bg-[#18181B] text-white hover:bg-zinc-800",
@@ -67,12 +67,14 @@ const META: Record<
 };
 
 export default function StaffPage() {
+  const source = useFloorStore((s) => s.source);
   const tables = useFloorStore((s) => s.tables);
   const clock = useFloorStore((s) => s.clock);
   const staff = useFloorStore((s) => s.staff);
   const staffTasks = useFloorStore((s) => s.staffTasks);
   const [zone, setZone] = useState<"ALL" | "A" | "B">("ALL");
   const [done, setDone] = useState<string[]>([]);
+  const [lockedIds, setLockedIds] = useState<Record<string, boolean>>({});
 
   const tableTasks = useMemo(() => {
     const out: TableTask[] = [];
@@ -95,16 +97,27 @@ export default function StaffPage() {
   );
 
   const completeTableTask = (task: TableTask) => {
+    const key = `table:${task.t.id}`;
+    if (lockedIds[key]) return;
+    setLockedIds((m) => ({ ...m, [key]: true }));
     sendCommand({ kind: "table", tableId: task.t.id, event: META[task.kind].ev, actor: "staff" });
     setDone((d) => [`${task.t.name} · ${META[task.kind].action}`, ...d].slice(0, 8));
     if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(30);
+    setTimeout(() => setLockedIds((m) => ({ ...m, [key]: false })), 350);
   };
 
   const completeHitlTask = (id: string, title: string) => {
+    const key = `task:${id}`;
+    if (lockedIds[key]) return;
+    setLockedIds((m) => ({ ...m, [key]: true }));
     sendCommand({ kind: "complete_task", taskId: id });
     setDone((d) => [title, ...d].slice(0, 8));
     if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(30);
+    setTimeout(() => setLockedIds((m) => ({ ...m, [key]: false })), 350);
   };
+
+  const sourceLabel =
+    source === "sim" ? "Simulation" : source === "demo" ? "Recorded CCTV" : "Camera";
 
   const count = (k: TaskKind) => tableTasks.filter((x) => x.kind === k).length;
   const totalOpen = tableTasks.length + hitlTasks.length;
@@ -115,7 +128,7 @@ export default function StaffPage() {
       <div className="panel p-4">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <div className="panel-title !text-xs !text-[#EA580C]">Floor runner · live</div>
+            <div className="panel-title !text-xs !text-[#EA580C]">Floor runner · {sourceLabel}</div>
             <h1 className="mt-0.5 font-display text-xl font-bold text-zinc-900">Task Queue</h1>
           </div>
           <div className="flex gap-1.5 text-center text-[10px] font-semibold">

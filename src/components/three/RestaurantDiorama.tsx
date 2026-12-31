@@ -176,8 +176,8 @@ function ShadowBaker({
 
 /**
  * Smooth adaptive DPR controller: keeps DPR capped at <= 1.25 and steps down
- * smoothly (1.25 -> 1.0 -> 0.85) if sustained frame delta exceeds 18ms,
- * restoring automatically when frame times stay comfortably under 13ms.
+ * smoothly (1.25 -> 1.0 -> 0.85) only on sustained slow frames (> 24ms),
+ * and recovers cleanly on standard 60Hz displays (delta <= 17.5ms).
  */
 function AdaptiveDpr() {
   const setDpr = useThree((st) => st.setDpr);
@@ -187,18 +187,18 @@ function AdaptiveDpr() {
 
   useFrame((_, delta) => {
     const ms = Math.min(delta, 0.1) * 1000;
-    if (ms > 18.0) {
+    if (ms > 24.0) {
       highFramesRef.current++;
       lowFramesRef.current = 0;
-      if (highFramesRef.current > 12 && tierRef.current > 0) {
+      if (highFramesRef.current > 15 && tierRef.current > 0) {
         highFramesRef.current = 0;
         tierRef.current = (tierRef.current - 1) as 0 | 1;
         setDpr(tierRef.current === 1 ? 1 : 0.85);
       }
-    } else if (ms < 13.0) {
+    } else if (ms <= 17.5) {
       lowFramesRef.current++;
       highFramesRef.current = 0;
-      if (lowFramesRef.current > 90 && tierRef.current < 2) {
+      if (lowFramesRef.current > 75 && tierRef.current < 2) {
         lowFramesRef.current = 0;
         tierRef.current = (tierRef.current + 1) as 1 | 2;
         setDpr(tierRef.current === 2 ? Math.min(window.devicePixelRatio || 1, 1.25) : 1);
@@ -277,9 +277,6 @@ function CameraRig({
   onDampedFrame?: (p: number) => void;
 }) {
   const { camera, size } = useThree();
-  const tables = useFloorStore((s) => s.tables);
-  const settings = useFloorStore((s) => s.settings);
-  const queueDepth = useFloorStore((s) => s.sim.queueDepth);
 
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const pointer = useRef({ x: 0, y: 0 });
@@ -308,21 +305,25 @@ function CameraRig({
     pointer.current.y = 0;
   }, [station, focusTableId, resetTick]);
 
-  const clockNow = useFloorStore.getState().clock;
-  const lowYieldTable = tables.find(
-    (t) => getDisplayStatus(t, clockNow, settings, queueDepth) === "LOW_YIELD",
-  );
-  const focusCoords = TABLE_COORDS[lowYieldTable?.id ?? "T2"] ?? TABLE_COORDS.T2;
+  // Read low-yield focus imperatively (avoids re-rendering CameraRig on 1 Hz simulation ticks during scroll!)
+  const focusCoords = (() => {
+    if (station !== 2) return TABLE_COORDS.T2;
+    const st = useFloorStore.getState();
+    const lowYieldTable = st.tables.find(
+      (t) => getDisplayStatus(t, st.clock, st.settings, st.sim.queueDepth) === "LOW_YIELD",
+    );
+    return TABLE_COORDS[lowYieldTable?.id ?? "T2"] ?? TABLE_COORDS.T2;
+  })();
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
     const cam = camera as THREE.PerspectiveCamera;
     const controls = controlsRef.current;
 
-    // 1. Single crisp frame-rate-independent exponential damping of raw scroll progress (zero double-lag!)
+    // 1. Crisp frame-rate-independent exponential damping (lambda=16 settles 95% in ~185ms)
     const rawP = scrollProgressRef?.current ?? 0;
     let p = dampedProgressRef?.current ?? 0;
-    const dampAlpha = 1 - Math.exp(-12.5 * dt);
+    const dampAlpha = 1 - Math.exp(-16.0 * dt);
     p += (rawP - p) * dampAlpha;
     if (Math.abs(rawP - p) < 0.00015) p = rawP;
     if (rawP <= 0.0005 && p < 0.001) p = 0;
