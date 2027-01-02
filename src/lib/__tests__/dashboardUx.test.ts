@@ -296,3 +296,23 @@ test("priority queue actionable count matches operational summary attentionCount
   assert.equal(watching.length, 1);
   assert.equal(watching[0].tableId, "T6");
 });
+
+test("footage report: a recording is never called 'Live', and the empty tab asks for a video", () => {
+  const scanning = describeSourceBadge({ source: "webcam", simRunning: false, cameraStatus: "footage", tableCount: 0 });
+  assert.equal(scanning.sourceLabel, "Footage report");
+  assert.equal(scanning.stateLabel, "Looking for tables");
+  assert.equal(scanning.isLiveStream, false);
+
+  const watching = describeSourceBadge({ source: "webcam", simRunning: false, cameraStatus: "footage", tableCount: 4 });
+  assert.equal(watching.stateLabel, "Analyzing recording");
+  assert.equal(watching.tone, "recorded");
+  assert.equal(watching.isLiveStream, false);
+  assert.ok(!/live/i.test(`${watching.sourceLabel} ${watching.stateLabel}`));
+
+  const empty = describeSourceBadge({ source: "webcam", simRunning: false, cameraStatus: "disconnected", tableCount: 0 });
+  assert.equal(empty.sourceLabel, "Footage report");
+  assert.match(empty.detailText, /recording/i);
+
+  const sw = describeSourceTransition({ from: "demo", to: "webcam", simRunning: false, hasSessionData: false, pendingApprovalsCount: 0 });
+  assert.match(sw.title, /Footage report/);
+});

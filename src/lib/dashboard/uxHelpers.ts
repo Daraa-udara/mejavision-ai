@@ -22,7 +22,9 @@ export type CameraConnectionStatus =
   | "denied"
   | "no_zones"
   | "live"
-  | "lost";
+  | "lost"
+  /** Footage Report: a recorded video file is playing (never "Live"). */
+  | "footage";
 
 export type SourceStatusTone = "simulation" | "recorded" | "live" | "warning" | "neutral";
 
@@ -65,6 +67,20 @@ export function describeSourceBadge(params: {
       stateLabel: modelLabel,
       detailText: "Recorded café video analyzed in real time on this device. Footage is not live.",
       tone: visionModelStatus === "error" ? "warning" : "recorded",
+      isLiveStream: false,
+    };
+  }
+
+  // Footage Report: a recording from the owner's CCTV, analysed on this device. Not live.
+  if (cameraStatus === "footage") {
+    return {
+      sourceLabel: "Footage report",
+      stateLabel: tableCount === 0 ? "Looking for tables" : "Analyzing recording",
+      detailText:
+        tableCount === 0
+          ? "Your recording is playing. Tables are found automatically; add one by hand if none appear."
+          : "Your recording is analyzed on this device. The report appears when the clip ends. Footage is not live.",
+      tone: tableCount === 0 ? "warning" : "recorded",
       isLiveStream: false,
     };
   }
@@ -130,9 +146,9 @@ export function describeSourceBadge(params: {
   }
 
   return {
-    sourceLabel: "Camera",
+    sourceLabel: "Footage report",
     stateLabel: "Disconnected",
-    detailText: "No camera is active. Start your camera or open a local video file to monitor tables.",
+    detailText: "No video yet. Drop in a CCTV recording for a footage report, or change Input to a live camera.",
     tone: "neutral",
     isLiveStream: false,
   };
@@ -471,7 +487,7 @@ export interface TransitionConsequence {
 const SOURCE_NAMES: Record<SourceMode, string> = {
   sim: "Simulation",
   demo: "Recorded CCTV",
-  webcam: "Camera",
+  webcam: "Footage report",
 };
 
 export function describeSourceTransition(params: {
@@ -504,7 +520,7 @@ export function describeSourceTransition(params: {
     );
   }
   if (to === "webcam") {
-    consequences.push("Does not start your camera automatically — you will explicitly start capture and verify table zones.");
+    consequences.push("Does not start your camera automatically — you choose a recording for the footage report, or start a live camera yourself.");
   }
   if (to === "demo") {
     consequences.push("Loads the recorded café CCTV clip analyzed locally on your device.");

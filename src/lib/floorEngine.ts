@@ -100,9 +100,33 @@ class FloorEngine {
   /** One chart point per restaurant minute (120 points over a two-hour rush). */
   private static readonly SAMPLE_MS = 60_000;
   private eventSeq = 0;
+  /**
+   * Footage Report: the camera input is a recording. Like the demo clip, its
+   * clock stands still while it is paused or has ended, so no wait timer runs
+   * on past the end of the footage.
+   */
+  private footage = false;
 
   get active() {
     return this.timer !== null;
+  }
+
+  /**
+   * A new recording for the Footage Report: it is a session of its own. No
+   * tables (the new clip's tables are found by scanning it), and no visits,
+   * alerts or KPIs from earlier footage.
+   */
+  startFootage(clipName: string) {
+    const s = getState();
+    this.footage = true;
+    this.clearVision();
+    setState({ tables: [], kpis: emptyKpis(), events: [], turns: s.turns.filter((t) => t.source !== s.source), alerts: [] });
+    audit("manager", "footage_report", `new footage report: ${clipName.slice(0, 80)}`);
+  }
+
+  /** The input is a live picture again (camera, stream, screen): real time runs on. */
+  stopFootage() {
+    this.footage = false;
   }
 
   /** Start ticking in this tab. Idempotent. */
@@ -207,6 +231,7 @@ class FloorEngine {
     // were still sitting there while the page was closed).
     const replay = mode === "demo" && s.source === "demo";
     if (replay) keepKpis = false;
+    this.footage = false;
     this.clearVision();
     this.lastQueueLost = 0;
     this.lastQueueCount = 0;
@@ -728,7 +753,7 @@ class FloorEngine {
       clock = this.realClock();
       obs = this.visionObs;
       if (performance.now() - this.visionObsAt > VISION_STALE_MS) {
-        if (s.source === "demo") {
+        if (s.source === "demo" || this.footage) {
           // A recording that is not playing (paused, tab hidden, reloading):
           // its time stands still, so no wait timer runs on while it is stopped.
           this.epoch = performance.now() - s.clock;

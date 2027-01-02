@@ -189,3 +189,30 @@ input[type="range"].mv-slider::-moz-range-thumb {
     animation: none !important;
   }
 }
+
+/* Footage Report: "Print / save PDF" prints the report only, from the top of
+   the page: everything that is not the report, inside it, or one of its
+   containers is removed, and the containers lose their layout and chrome. */
+@media print {
+  body:has(.print-report) *:not(:has(.print-report)):not(.print-report):not(.print-report *) {
+    display: none !important;
+  }
+  body:has(.print-report) *:has(.print-report) {
+    display: block !important;
+    position: static !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: none !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    transform: none !important;
+  }
+  .print-report img {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}

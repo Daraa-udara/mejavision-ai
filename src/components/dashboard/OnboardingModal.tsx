@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Camera, Film, LayoutGrid, ShieldCheck, X } from "lucide-react";
+import { ClipboardList, Film, LayoutGrid, ShieldCheck, X } from "lucide-react";
 import type { SourceMode } from "@/lib/types";
 
 export default function OnboardingModal({
@@ -109,17 +109,17 @@ export default function OnboardingModal({
             className="group flex w-full items-start gap-3.5 rounded-xl border border-[#DFDAD2] bg-white p-3.5 text-left transition hover:border-zinc-500 hover:bg-[#F6F6F4]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]"
           >
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-zinc-100 text-zinc-800">
-              <Camera className="h-5 w-5" />
+              <ClipboardList className="h-5 w-5" />
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-bold text-[#18181B]">Connect a camera</span>
+                <span className="text-sm font-bold text-[#18181B]">Report on your own footage</span>
                 <span className="rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-semibold text-zinc-700">
-                  Manual start
+                  Your CCTV
                 </span>
               </div>
               <p className="mt-0.5 text-xs leading-relaxed text-zinc-600">
-                Opens camera setup first. Your browser will only ask for camera permission after you press Start camera, and you will confirm table zones before live monitoring begins.
+                Drop in a recording from your own CCTV. MejaVision watches it on this device and writes a one-page report: waits, slow tables, tables left dirty and money lost. A live camera is still available under Input.
               </p>
             </div>
           </button>

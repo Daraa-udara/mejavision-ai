@@ -6,9 +6,9 @@ import {
   AlertTriangle,
   ArrowLeft,
   Bot,
-  Camera,
   CheckCircle2,
   ChevronRight,
+  ClipboardList,
   Film,
   HelpCircle,
   LayoutGrid,
@@ -59,7 +59,7 @@ const VisionMonitor = dynamic(() => import("@/components/VisionMonitor"), {
 const SOURCE_OPTIONS: { id: SourceMode; label: string; icon: typeof LayoutGrid }[] = [
   { id: "sim", label: "Simulation", icon: LayoutGrid },
   { id: "demo", label: "Recorded CCTV", icon: Film },
-  { id: "webcam", label: "Camera", icon: Camera },
+  { id: "webcam", label: "Footage report", icon: ClipboardList },
 ];
 
 type RightTab = "priorities" | "ai" | "tables";
@@ -185,7 +185,7 @@ function CommandCenterContent() {
   );
 
   const monitoringUnavailable =
-    (source === "webcam" && (cameraStatus !== "live" || tables.length === 0)) ||
+    (source === "webcam" && ((cameraStatus !== "live" && cameraStatus !== "footage") || tables.length === 0)) ||
     (source === "demo" && visionModelStatus === "error");
 
   const selectedTable = useMemo(
@@ -365,7 +365,7 @@ function CommandCenterContent() {
             >
               {monitoringUnavailable ? (
                 <span className="font-medium text-amber-800">
-                  Monitoring unavailable — connect camera or add zones
+                  {source === "webcam" ? "No tables yet — drop in a recording or add zones" : "Monitoring unavailable — connect camera or add zones"}
                 </span>
               ) : (
                 <>
@@ -667,7 +667,9 @@ function CommandCenterContent() {
                               ? "Camera active, but no table zones are set"
                               : cameraStatus === "lost"
                                 ? "Camera connection lost"
-                                : "No camera is connected yet"}
+                                : cameraStatus === "footage"
+                                  ? "Looking for tables in your recording"
+                                  : "No footage loaded yet"}
                       </div>
                       <p className="leading-relaxed text-amber-900">
                         {sourceBadge.detailText}
@@ -678,7 +680,7 @@ function CommandCenterContent() {
                           onClick={() => setMobileView("floor")}
                           className="btn-primary min-h-[36px] px-3 text-xs lg:hidden"
                         >
-                          Open camera setup
+                          {source === "webcam" ? "Open footage report" : "Open camera setup"}
                         </button>
                         <button
                           type="button"

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bug,
@@ -15,7 +15,7 @@ import {
   PenLine,
   Pause,
   Play,
-  Repeat,
+  ClipboardList,
   Sparkles,
   MonitorUp,
   LayoutGrid,
@@ -44,6 +44,9 @@ import { inPoly, polyBounds, type Quad } from "@/lib/cv/geometry";
 import { MAX_ZONES, loadZones, moveQuad, moveVertex, quadAt, quadFromRect, quadsFromTables, saveZones } from "@/lib/cv/zones";
 import { PHASE_TEXT, drawOverlay, liveCounts, mainSeconds, mmss, quadOf } from "@/components/vision/drawOverlay";
 import SlaAlerts from "@/components/SlaAlerts";
+import FootageReportView from "@/components/FootageReportView";
+import { buildFootageReport } from "@/lib/footageReport";
+import { LIMITS } from "@/lib/timing";
 import { useViewMode } from "@/components/vision/useViewMode";
 import { useFloorStore } from "@/store/useFloorStore";
 import { STATUS_META } from "@/lib/status";
@@ -203,8 +206,9 @@ export default function VisionMonitor({
   }, []);
   const mountedRef = useRef(true);
   // Which picture to watch, and how hard to work on it
-  const [kind, setKind] = useState<SourceKind>("camera");
-  const kindRef = useRef<SourceKind>("camera");
+  // The "webcam" mode is the Footage Report: it starts on a recording.
+  const [kind, setKind] = useState<SourceKind>("file");
+  const kindRef = useRef<SourceKind>("file");
   kindRef.current = kind;
   const [caps, setCaps] = useState<Capabilities>({ camera: true, screen: false, secure: true });
   const [streamUrl, setStreamUrl] = useState("");
@@ -258,6 +262,11 @@ export default function VisionMonitor({
   const srcRef = useRef<HTMLDivElement>(null);
   useDismiss(srcOpen, srcRef, () => setSrcOpen(false));
   const [clip, setClip] = useState({ t: 0, dur: 0, replay: 1, paused: false, loop: true });
+  /** Footage Report: the clip played to its end, or the owner asked for the report early. */
+  const [footageEnded, setFootageEnded] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  /** Where in the video each SLA alert happened (seconds). */
+  const alertAtRef = useRef<Record<string, number>>({});
   /** Whether the server has a vision AI key (null until asked, or unknown). */
   const [aiKeyConfigured, setAiKeyConfigured] = useState<boolean | null>(null);
   const aiKeyRef = useRef<boolean | null>(null);
@@ -269,6 +278,10 @@ export default function VisionMonitor({
   const tables = useStore((s) => s.tables);
   const zoneSig = tables.map(quadSig).join(ZONE_KEY_SEP);
   const alerts = useFloorStore((s) => s.alerts);
+  const allTurns = useFloorStore((s) => s.turns);
+  const kpis = useFloorStore((s) => s.kpis);
+  const slaSec = useFloorStore((s) => s.settings.slaSeconds);
+  const avgCheckIdr = useFloorStore((s) => s.settings.avgCheckIdr);
 
   selectedRef.current = selected;
 
@@ -279,7 +292,7 @@ export default function VisionMonitor({
     try {
       setDeviceId(localStorage.getItem(CAMERA_KEY));
       const saved = JSON.parse(localStorage.getItem(SOURCE_KEY) ?? "{}") as SavedSource;
-      if (saved.kind && SOURCE_TABS.some((t) => t.kind === saved.kind)) setKind(saved.kind);
+      // The saved input kind is not restored: the Footage Report always opens on "Video file".
       if (saved.url) setStreamUrl(saved.url);
       if (saved.format) setUrlFormat(saved.format);
       if (saved.perf) setPerf(saved.perf);
@@ -375,8 +388,14 @@ export default function VisionMonitor({
   /** Whether anything can leave this device: AI Dish Verify on, and the server not known to lack a key. */
   const cloudAssist = liveUi.aiVerify && aiKeyConfigured !== false;
 
-  // The worker ends with the view.
-  useEffect(() => () => engineRef.current?.dispose(), []);
+  // The worker ends with the view (and a recording's frozen clock with it).
+  useEffect(
+    () => () => {
+      engineRef.current?.dispose();
+      floorEngine.stopFootage();
+    },
+    [],
+  );
 
   // Lite ↔ Full: the engine restarts its worker with the other model.
   useEffect(() => {
@@ -417,7 +436,8 @@ export default function VisionMonitor({
       const { quads: want, restored } = demoZones(loadZones(zoneScope(mode)));
       if (!sameZones(getState().tables.map(quadOf), want))
         floorEngine.setQuads(want, restored ? "zones restored on this device" : DEMO_CALIBRATION);
-    } else if (getState().tables.length === 0) {
+    } else if (getState().tables.length === 0 && kindRef.current !== "file") {
+      // (A new recording is scanned for its own tables: another camera's zones would sit on the wrong spots.)
       const saved = loadZones(zoneScope(mode));
       if (saved) floorEngine.setQuads(saved, "zones restored on this device");
     }
@@ -446,7 +466,7 @@ export default function VisionMonitor({
 
   // Zones are remembered on this device for this view.
   useEffect(() => {
-    if (!hasVideo || !tables.length) return;
+    if (!hasVideo || !tables.length || (mode === "webcam" && kindRef.current === "file")) return;
     saveZones(zoneScope(mode), getState().tables.map(quadOf));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoneSig, hasVideo, mode]);
@@ -468,6 +488,13 @@ export default function VisionMonitor({
       if (jpeg) useFloorStore.getState().attachAlertThumb(a.id, jpeg);
     }
   }, [alerts, hasVideo]);
+
+  // Footage Report: each alert remembers where in the video it happened.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (mode !== "webcam" || kindRef.current !== "file" || !v || !hasVideo) return;
+    for (const a of alerts) if (alertAtRef.current[a.id] === undefined) alertAtRef.current[a.id] = v.currentTime;
+  }, [alerts, hasVideo, mode]);
 
   // "Mark Cleared" on a cleaning alert: once staff step away, the cleared
   // table top is the new empty reference (no phantom dish from an old one).
@@ -543,11 +570,17 @@ export default function VisionMonitor({
       }
     };
     const onPlayState = () => setClip((c) => ({ ...c, paused: v.paused, loop: v.loop }));
+    // Footage Report: the recording played to its end.
+    const onEnded = () => {
+      if (mode === "webcam" && !v.loop) setFootageEnded(true);
+    };
+    v.addEventListener("ended", onEnded);
     v.addEventListener("timeupdate", onTime);
     v.addEventListener("play", onPlayState);
     v.addEventListener("pause", onPlayState);
     onPlayState();
     return () => {
+      v.removeEventListener("ended", onEnded);
       v.removeEventListener("timeupdate", onTime);
       v.removeEventListener("play", onPlayState);
       v.removeEventListener("pause", onPlayState);
@@ -761,6 +794,11 @@ export default function VisionMonitor({
     setCamState("starting");
     setFileName(file.name);
     replayRef.current = 1;
+    setFootageEnded(false);
+    setReportOpen(false);
+    alertAtRef.current = {};
+    // Footage Report: this recording is a session of its own (its own tables, visits and alerts).
+    floorEngine.startFootage(file.name);
     const v = videoRef.current!;
     try {
       const stop = await attachFile(v, file);
@@ -768,6 +806,9 @@ export default function VisionMonitor({
         stop();
         return;
       }
+      // Played once: the report is written when it ends.
+      v.loop = false;
+      setClip((c) => ({ ...c, loop: false }));
       cleanupRef.current = stop;
       setMirror(false);
       setCamInfo({ w: v.videoWidth, h: v.videoHeight, fps: null });
@@ -785,6 +826,9 @@ export default function VisionMonitor({
   const chooseKind = (k: SourceKind) => {
     if (k === kind) return;
     teardownSource();
+    if (k !== "file") floorEngine.stopFootage();
+    setFootageEnded(false);
+    setReportOpen(false);
     setScan(null);
     setCamState("idle");
     setCamError(null);
@@ -1240,8 +1284,13 @@ export default function VisionMonitor({
       onCameraStatusChange(denied ? "denied" : "disconnected");
       return;
     }
+    // A recording is analysed like a camera but is never called "Live".
+    if (kind === "file") {
+      onCameraStatusChange("footage");
+      return;
+    }
     onCameraStatusChange(tables.length === 0 ? "no_zones" : "live");
-  }, [mode, camState, hasVideo, camError, tables.length, onCameraStatusChange]);
+  }, [mode, camState, hasVideo, camError, tables.length, onCameraStatusChange, kind]);
 
   const statusChip =
     vision.modelStatus === "ready" ? (
@@ -1296,6 +1345,34 @@ export default function VisionMonitor({
 
   const v = videoRef.current;
   const isFile = mode === "webcam" && kind === "file" && hasVideo;
+  const showReport = mode === "webcam" && (footageEnded || reportOpen);
+  const footageTurns = useMemo(() => allTurns.filter((t) => t.source === "webcam"), [allTurns]);
+  const report = useMemo(
+    () =>
+      showReport
+        ? buildFootageReport({
+            clipName: kind === "file" ? fileName : null,
+            watchedSec: kind === "file" ? clip.t : getState().clock / 1000,
+            ended: footageEnded,
+            turns: footageTurns,
+            alerts,
+            tables,
+            kpis,
+            slaSec,
+            resetTargetSec: LIMITS.resetTargetMinutes * 60,
+            alertVideoAt: alertAtRef.current,
+          })
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [showReport, kind, fileName, footageEnded, footageTurns, alerts, tables, kpis, slaSec, Math.floor(clip.t)],
+  );
+  /** Leave the report and open another recording. */
+  const newFootage = () => {
+    setFootageEnded(false);
+    setReportOpen(false);
+    setKind("file");
+    fileInputRef.current?.click();
+  };
 
   return (
     <div className="space-y-3">
@@ -1428,6 +1505,19 @@ export default function VisionMonitor({
                 </div>
               )}
             </div>
+            {hasVideo && !showReport && (
+              <button
+                className="btn-primary !py-1.5 text-xs sm:text-sm"
+                title={kind === "file" ? "Stop watching here and write the report from what was seen so far" : "Write a report from what the camera has seen so far"}
+                onClick={() => {
+                  if (kind === "file") v?.pause();
+                  setReportOpen(true);
+                }}
+              >
+                <ClipboardList className="h-4 w-4" />
+                {kind === "file" ? "Finish report now" : "Report so far"}
+              </button>
+            )}
             {hasVideo || camState === "starting" ? (
               <button
                 className="btn-ghost !py-1.5 text-xs sm:text-sm"
@@ -1452,7 +1542,7 @@ export default function VisionMonitor({
             ) : kind === "file" ? (
               <button className="btn-primary !py-1.5 text-xs sm:text-sm" onClick={() => fileInputRef.current?.click()}>
                 <FileVideo className="h-4 w-4" />
-                Open video
+                Choose video
               </button>
             ) : null}
             {/* A camera picker only when this device has more than one camera. */}
@@ -1487,17 +1577,6 @@ export default function VisionMonitor({
                   onClick={() => (v.paused ? void v.play().catch(() => {}) : v.pause())}
                 >
                   {clip.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-                </button>
-                <button
-                  className={`${clip.loop ? "btn-primary" : "btn-ghost"} !px-2 !py-1.5 text-xs`}
-                  aria-pressed={clip.loop}
-                  title="Loop the test video"
-                  onClick={() => {
-                    v.loop = !v.loop;
-                    setClip((c) => ({ ...c, loop: v.loop }));
-                  }}
-                >
-                  <Repeat className="h-4 w-4" />
                 </button>
                 {clip.dur > 0 && (
                   <span className="font-mono text-[11px] text-zinc-600">
@@ -1805,7 +1884,25 @@ export default function VisionMonitor({
                       : kind === "screen"
                         ? "Press Share screen and pick the window that shows the camera."
                         : kind === "file"
-                          ? "Open a recording (.mp4, .webm, .mov) or drop it here. It plays in a loop and never leaves this device."
+                          ? (
+                            <span className="flex flex-col items-center gap-2.5">
+                              <FileVideo className="h-8 w-8 text-zinc-500" />
+                              <span className="text-base font-semibold text-zinc-100">Drop a CCTV recording here</span>
+                              <span className="text-xs leading-relaxed text-zinc-400">
+                                A few minutes from a fixed camera that looks down at the tables works best. MejaVision watches it once, at normal
+                                speed, then writes a report: how long guests waited, which table was slowest, tables left dirty and money lost. The
+                                video never leaves this device.
+                              </span>
+                              <button
+                                className="flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-sm font-semibold text-zinc-900 shadow-sm transition-colors hover:bg-zinc-200"
+                                onClick={() => fileInputRef.current?.click()}
+                              >
+                                <FileVideo className="h-4 w-4" />
+                                Choose video
+                              </button>
+                              <span className="text-[11px] text-zinc-500">Live camera instead? Change Input to Camera, IP stream or Screen.</span>
+                            </span>
+                          )
                           : "Start the camera. Mount a phone or webcam high up, pointing down at the tables, and keep it still. Zones snap to the tables it sees.")}
                 </span>
               ))}
@@ -1833,6 +1930,35 @@ export default function VisionMonitor({
           </div>
         )}
       </div>
+
+      {mode === "webcam" && isFile && !showReport && clip.dur > 0 && (
+        <div className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 shadow-xs">
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-zinc-800">
+              {clip.paused ? "Paused" : tables.length ? "Watching the footage" : "Looking for tables…"}
+              <span className="font-normal text-zinc-500">
+                {" "}· {footageTurns.length} visit{footageTurns.length === 1 ? "" : "s"} finished · {alerts.length} problem
+                {alerts.length === 1 ? "" : "s"} so far
+              </span>
+            </span>
+            <span className="font-mono text-[11px] text-zinc-500">
+              {formatClock(clip.t * 1000)} / {formatClock(clip.dur * 1000)} · report when it ends
+            </span>
+          </div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-zinc-100" role="progressbar" aria-label="Footage watched" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((clip.t / clip.dur) * 100)}>
+            <div className="h-full rounded-full bg-[#EA580C] transition-[width] duration-300" style={{ width: `${Math.min(100, (clip.t / clip.dur) * 100)}%` }} />
+          </div>
+        </div>
+      )}
+      {report && (
+        <FootageReportView
+          report={report}
+          slaSec={slaSec}
+          avgCheckIdr={avgCheckIdr}
+          live={kind !== "file" && hasVideo}
+          onNew={newFootage}
+        />
+      )}
 
       {debug && (
       <div className="rounded-lg border border-black/10 bg-white text-[11px] shadow-xs">
